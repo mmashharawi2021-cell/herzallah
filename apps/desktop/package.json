@@ -1,0 +1,49 @@
+{
+  "name": "@herzallah/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "حرز الله — عالم النظافة",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build:main": "esbuild src/main.ts --bundle --platform=node --format=cjs --outfile=dist/main.cjs --external:electron --external:better-sqlite3",
+    "start": "npm run build:main && electron .",
+    "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+    "dist": "npm run build -w @herzallah/web && npm run build:main && npm run rebuild:native && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "ps.herzallah.pos",
+    "productName": "حرز الله - عالم النظافة",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "web/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../packages/server/drizzle",
+        "to": "drizzle"
+      }
+    ],
+    "asarUnpack": [
+      "**/better-sqlite3/**"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "عالم النظافة"
+    }
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  }
+}

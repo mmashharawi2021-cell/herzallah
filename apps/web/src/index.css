@@ -1,0 +1,30 @@
+@import 'tailwindcss';
+
+/* Approved palette (spec §7.1): navy primary; green = pay only; red = debt/delete only; amber = selected row / low stock. */
+@theme {
+  --font-sans: 'Cairo', Tahoma, sans-serif;
+  --color-primary: #0f3d5e;
+  --color-pay: #15803d;
+  --color-danger: #b91c1c;
+  --color-highlight: #fef3c7;
+  --color-surface: #ffffff;
+  --color-canvas: #f1f5f9;
+  --color-border: #cbd5e1;
+  --color-ink: #0f172a;
+  --color-muted: #64748b;
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+.dark {
+  --color-primary: #7cb8e0;
+  --color-surface: #1e293b;
+  --color-canvas: #0f172a;
+  --color-border: #334155;
+  --color-ink: #f1f5f9;
+  --color-muted: #94a3b8;
+  --color-highlight: #422006;
+}
+
+html { font-size: 16px; }
+body { @apply bg-canvas text-ink font-sans antialiased; }

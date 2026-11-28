@@ -1,0 +1,28 @@
+# dependencies & build output
+node_modules/
+dist/
+out/
+release/
+apps/desktop/web/
+
+# local databases
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+
+# secrets
+.env
+.env.*
+
+# brainstorming companion scratch
+.superpowers/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
