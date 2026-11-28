@@ -94,11 +94,13 @@ export function issueStock(
   input: {
     productId: number;
     baseQty: number;
-    type: Extract<MovementType, 'sale'>;
+    type: Extract<MovementType, 'sale' | 'damage' | 'count'>;
     refType: string;
     refId: number | null;
     userId: number;
     allowNegative?: boolean;
+    /** Take from this batch only (damage of a specific batch). Default: FEFO across batches. */
+    batchId?: number;
   },
 ): { cogs: Agorot; allocations: BatchAllocation[] } {
   const p = loadProduct(db, input.productId);
@@ -120,9 +122,12 @@ export function issueStock(
     const open = db
       .select()
       .from(batches)
-      .where(and(eq(batches.productId, p.id), gt(batches.qtyRemaining, 0)))
+      .where(and(eq(batches.productId, p.id), gt(batches.qtyRemaining, 0), input.batchId ? eq(batches.id, input.batchId) : undefined))
       .orderBy(sql`${batches.expiryDate} IS NULL`, asc(batches.expiryDate), asc(batches.id))
       .all();
+    if (input.batchId && (open[0]?.qtyRemaining ?? 0) < input.baseQty) {
+      throw new BusinessError('الكمية المطلوبة أكبر من المتبقي في الدفعة المحددة', 'stock.batch_insufficient');
+    }
     for (const b of open) {
       if (need === 0) break;
       const take = Math.min(need, b.qtyRemaining);

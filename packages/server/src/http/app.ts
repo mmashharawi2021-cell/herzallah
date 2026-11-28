@@ -9,6 +9,7 @@ import { OwnerApprovalRequired, getActiveUser, verifyOwnerPin } from '../service
 import { closeSession, getOpenSession, openSession, sessionBoxes } from '../services/cash';
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
+import { registerCatalogRoutes } from './catalog-routes';
 
 export interface AuthUser {
   id: number;
@@ -50,7 +51,7 @@ class PinThrottle {
 }
 
 export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstance {
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
   const tokens = new Map<string, { userId: number; expires: number }>();
   const throttle = new PinThrottle();
 
@@ -176,6 +177,8 @@ export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstan
     });
 
     r.get('/api/dashboard', async (req) => getDashboard(db, req.user!.role));
+
+    registerCatalogRoutes(r, db);
   });
 
   return app;

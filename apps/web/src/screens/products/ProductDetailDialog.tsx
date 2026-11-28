@@ -1,0 +1,157 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Pencil, Power } from 'lucide-react';
+import { useState } from 'react';
+import { useAuth } from '@/auth/AuthContext';
+import { Button } from '@/components/ui/button';
+import { Badge, Tabs } from '@/components/ui/controls';
+import { Dialog } from '@/components/ui/dialog';
+import { ErrorText } from '@/components/ui/field';
+import { api } from '@/lib/api';
+import { cn, dateText, shekel, timeText, todayText } from '@/lib/format';
+import type { Movement, ProductDetail } from '@/lib/types';
+import { ProductFormDialog } from './ProductFormDialog';
+
+type Tab = 'units' | 'batches' | 'movements';
+
+export function ProductDetailDialog({ productId, onClose }: { productId: number; onClose: () => void }) {
+  const { user } = useAuth();
+  const isOwner = user?.role === 'owner';
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<Tab>('units');
+  const [editing, setEditing] = useState(false);
+  const product = useQuery({ queryKey: ['product', productId], queryFn: () => api<ProductDetail>(`/api/products/${productId}`) });
+  const movements = useQuery({ queryKey: ['product', productId, 'movements'], queryFn: () => api<Movement[]>(`/api/products/${productId}/movements`), enabled: tab === 'movements' });
+  const toggle = useMutation({
+    mutationFn: (active: boolean) => api(`/api/products/${productId}/active`, { body: { active } }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['products'] });
+      void qc.invalidateQueries({ queryKey: ['product', productId] });
+    },
+  });
+
+  const p = product.data;
+  if (editing && p) return <ProductFormDialog product={p} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} />;
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={p ? <span className="flex flex-wrap items-center gap-3">{p.name} {!p.active && <Badge tone="danger">موقوف</Badge>}</span> : '…'}
+      description={p ? `كود ${p.code}${p.category ? ` · ${p.category}` : ''} · المتوفر: ${p.qtyText}` : undefined}
+      className="w-[min(1000px,calc(100vw-32px))]"
+    >
+      {product.isError && <ErrorText>تعذر تحميل الصنف</ErrorText>}
+      {p && (
+        <>
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            <Tabs<Tab>
+              value={tab}
+              onChange={setTab}
+              items={[
+                { key: 'units', label: 'الوحدات والأسعار' },
+                { key: 'batches', label: 'دفعات الصلاحية', count: p.batches.filter((b) => b.qtyRemaining > 0).length },
+                { key: 'movements', label: 'حركة الصنف' },
+              ]}
+            />
+            {isOwner && (
+              <div className="ms-auto flex gap-2">
+                <Button variant="outline" onClick={() => toggle.mutate(!p.active)} disabled={toggle.isPending}>
+                  <Power className="size-5" /> {p.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}
+                </Button>
+                <Button onClick={() => setEditing(true)}>
+                  <Pencil className="size-5" /> تعديل
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {isOwner && (
+            <div className="mb-4 grid grid-cols-3 gap-3">
+              <div className="rounded-xl bg-canvas px-4 py-3"><div className="text-sm font-bold text-muted">متوسط التكلفة (للوحدة الأساسية)</div><div className="num text-xl font-extrabold">{shekel(p.avgCost ?? 0)}</div></div>
+              <div className="rounded-xl bg-canvas px-4 py-3"><div className="text-sm font-bold text-muted">قيمة المخزون</div><div className="num text-xl font-extrabold">{shekel(p.stockValue ?? 0)}</div></div>
+              <div className="rounded-xl bg-canvas px-4 py-3"><div className="text-sm font-bold text-muted">آخر سعر شراء</div><div className="text-xl font-extrabold"><span className="num">{shekel(p.lastCostAgorot ?? 0)}</span> <span className="text-base text-muted">لـ {p.lastCostBaseQty} وحدة</span></div></div>
+            </div>
+          )}
+
+          {tab === 'units' && (
+            <table className="w-full text-base">
+              <thead className="border-b-2 border-border text-muted">
+                <tr><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">المعامل</th><th className="py-2 text-start">مفرق</th><th className="py-2 text-start">جملة</th><th className="py-2 text-start">جملة الجملة</th><th className="py-2 text-start">الباركودات</th></tr>
+              </thead>
+              <tbody>
+                {p.units.map((u) => (
+                  <tr key={u.id} className="border-b border-border">
+                    <td className="py-2.5 font-bold">{u.name}</td>
+                    <td className="py-2.5">{u.factor}</td>
+                    <td className="py-2.5"><span className="num font-bold">{shekel(u.priceRetail)}</span></td>
+                    <td className="py-2.5"><span className="num font-bold">{shekel(u.priceWholesale)}</span></td>
+                    <td className="py-2.5"><span className="num font-bold">{shekel(u.priceSuperWholesale)}</span></td>
+                    <td className="py-2.5">
+                      <div className="flex flex-wrap gap-1">{u.barcodes.length ? u.barcodes.map((b) => <Badge key={b}><span className="num">{b}</span></Badge>) : <span className="text-muted">—</span>}</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {tab === 'batches' && (
+            p.batches.length === 0 ? (
+              <p className="py-6 text-center text-lg text-muted">{p.trackExpiry ? 'لا توجد دفعات بعد.' : 'هذا الصنف لا يتتبع الصلاحية.'}</p>
+            ) : (
+              <table className="w-full text-base">
+                <thead className="border-b-2 border-border text-muted">
+                  <tr><th className="py-2 text-start">تاريخ الانتهاء</th><th className="py-2 text-start">المستلم</th><th className="py-2 text-start">المتبقي</th><th className="py-2 text-start">المصدر</th><th className="py-2 text-start">تاريخ الإدخال</th></tr>
+                </thead>
+                <tbody>
+                  {p.batches.map((b) => {
+                    const soon = b.expiryDate && b.qtyRemaining > 0 && (new Date(b.expiryDate).getTime() - Date.now()) / 86_400_000 <= 30;
+                    return (
+                      <tr key={b.id} className={cn('border-b border-border', b.qtyRemaining === 0 && 'text-muted')}>
+                        <td className="py-2.5">{b.expiryDate ? <Badge tone={soon ? 'warn' : 'muted'}><span className="num">{dateText(b.expiryDate)}</span></Badge> : '—'}</td>
+                        <td className="py-2.5">{b.receivedText}</td>
+                        <td className="py-2.5 font-bold">{b.qtyRemaining === 0 ? 'نفدت' : b.qtyText}</td>
+                        <td className="py-2.5">{{ purchase: 'شراء', opening: 'رصيد افتتاحي', adjustment: 'جرد' }[b.sourceType] ?? b.sourceType}</td>
+                        <td className="py-2.5"><span className="num">{todayText(new Date(b.createdAt))}</span></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )
+          )}
+
+          {tab === 'movements' && (
+            <div className="max-h-[50vh] overflow-y-auto">
+              <table className="w-full text-base">
+                <thead className="sticky top-0 border-b-2 border-border bg-surface text-muted">
+                  <tr>
+                    <th className="py-2 text-start">التاريخ</th><th className="py-2 text-start">الحركة</th><th className="py-2 text-start">المستند</th>
+                    <th className="py-2 text-start">وارد</th><th className="py-2 text-start">منصرف</th><th className="py-2 text-start">الرصيد</th>
+                    {isOwner && <th className="py-2 text-start">القيمة</th>}
+                    <th className="py-2 text-start">المستخدم</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {movements.data?.map((m) => (
+                    <tr key={m.id} className="border-b border-border">
+                      <td className="py-2"><span className="num">{todayText(new Date(m.createdAt))} {timeText(m.createdAt)}</span></td>
+                      <td className="py-2 font-bold">{m.label}</td>
+                      <td className="py-2"><span className="num">{m.docNumber ?? '—'}</span></td>
+                      <td className="py-2 font-bold text-primary">{m.inText}</td>
+                      <td className="py-2 font-bold">{m.outText}</td>
+                      <td className="py-2 font-extrabold">{m.balanceText}</td>
+                      {isOwner && <td className="py-2"><span className={cn('num', (m.value ?? 0) < 0 && 'text-danger')}>{shekel(m.value ?? 0)}</span></td>}
+                      <td className="py-2 text-muted">{m.user}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {movements.data?.length === 0 && <p className="py-6 text-center text-muted">لا توجد حركات.</p>}
+            </div>
+          )}
+        </>
+      )}
+    </Dialog>
+  );
+}

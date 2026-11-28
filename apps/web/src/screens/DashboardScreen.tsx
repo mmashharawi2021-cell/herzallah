@@ -63,6 +63,7 @@ export function DashboardScreen() {
               <Line label="الربح الإجمالي" value={shekel(o.grossProfit)} />
               <Line label="المصاريف" value={shekel(o.expenses)} />
               {o.costVariance !== 0 && <Line label="فروقات التكلفة" value={shekel(o.costVariance)} />}
+              {o.stockAdjustments !== 0 && <Line label="تلف وفروقات جرد" value={shekel(o.stockAdjustments)} />}
             </Kpi>
             <Kpi title="الديون في السوق" value={shekel(o.receivables)} icon={<HandCoins className="size-5" />} tone="danger">
               <Line label="مبيعات اليوم الآجلة" value={shekel(d.sales.reduce((a, s) => a + s.onAccount, 0))} />

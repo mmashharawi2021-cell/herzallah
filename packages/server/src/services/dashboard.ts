@@ -30,6 +30,8 @@ export interface DashboardData {
     grossProfit: Agorot;
     expenses: Agorot;
     costVariance: Agorot;
+    /** Damage + stock-count differences today (negative = loss). */
+    stockAdjustments: Agorot;
     netProfit: Agorot;
     receivables: Agorot;
     payables: Agorot;
@@ -101,6 +103,8 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
   // cost_variance movements carry value = −variance: negative value = extra cost (loss).
   const costVariance = -(db.get<{ v: number | null }>(sql`
     SELECT SUM(value) AS v FROM stock_movements WHERE type = 'cost_variance' AND created_at >= ${from} AND created_at < ${to}`).v ?? 0);
+  const stockAdjustments = db.get<{ v: number | null }>(sql`
+    SELECT SUM(value) AS v FROM stock_movements WHERE type IN ('damage', 'count') AND created_at >= ${from} AND created_at < ${to}`).v ?? 0;
   const grossProfit = salesTotal - cogs;
 
   const balances = db.all<{ partyType: string; v: number }>(sql`
@@ -120,7 +124,7 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
   const count = byUser.reduce((a, u) => a + u.count, 0);
 
   data.owner = {
-    grossProfit, expenses, costVariance, netProfit: grossProfit - expenses - costVariance,
+    grossProfit, expenses, costVariance, stockAdjustments, netProfit: grossProfit - expenses - costVariance + stockAdjustments,
     receivables, payables, stockValue,
     ownerPin: { count, threshold: alerts.ownerPinDailyThreshold, alert: count >= alerts.ownerPinDailyThreshold, byUser, byAction },
   };

@@ -51,6 +51,7 @@ export interface Dashboard {
     grossProfit: number;
     expenses: number;
     costVariance: number;
+    stockAdjustments: number;
     netProfit: number;
     receivables: number;
     payables: number;
@@ -63,4 +64,76 @@ export interface Dashboard {
       byAction: { action: string; label: string; count: number }[];
     };
   };
+}
+
+export interface ProductUnit {
+  id: number;
+  name: string;
+  factor: number;
+  priceRetail: number;
+  priceWholesale: number;
+  priceSuperWholesale: number;
+  isDefaultSale: boolean;
+  isDefaultPurchase: boolean;
+  barcodes: string[];
+}
+
+export interface ProductRow {
+  id: number;
+  code: string;
+  name: string;
+  categoryId: number | null;
+  category: string | null;
+  active: boolean;
+  trackExpiry: boolean;
+  minStockBase: number;
+  stockQty: number;
+  qtyText: string;
+  low: boolean;
+  nearestExpiry: string | null;
+  expiringSoon: boolean;
+  units: ProductUnit[];
+  stockValue?: number;
+  avgCost?: number;
+}
+
+export interface Batch {
+  id: number;
+  expiryDate: string | null;
+  qtyReceived: number;
+  qtyRemaining: number;
+  qtyText: string;
+  receivedText: string;
+  sourceType: string;
+  createdAt: number;
+}
+
+export interface ProductDetail extends ProductRow {
+  notes: string | null;
+  batches: Batch[];
+  lastCostAgorot?: number;
+  lastCostBaseQty?: number;
+}
+
+export interface Movement {
+  id: number;
+  type: string;
+  label: string;
+  docNumber: number | null;
+  createdAt: number;
+  user: string;
+  qtyIn: number;
+  qtyOut: number;
+  balance: number;
+  inText: string;
+  outText: string;
+  balanceText: string;
+  value?: number;
+  valueAfter?: number;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  products: number;
 }

@@ -11,7 +11,7 @@ import { CloseDayDialog } from './SessionGate';
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
   { key: 'pos', label: 'نقطة البيع', icon: ShoppingCart, ready: false },
-  { key: 'products', label: 'الأصناف', icon: Package, ready: false },
+  { key: 'products', label: 'الأصناف', icon: Package, ready: true },
   { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: false },
   { key: 'customers', label: 'العملاء', icon: Users, ready: false },
   { key: 'suppliers', label: 'الموردين', icon: Truck, ready: false },
@@ -19,7 +19,9 @@ const NAV = [
   { key: 'reports', label: 'التقارير', icon: BarChart3, ready: false, ownerOnly: true },
 ] as const;
 
-export function AppShell({ children, theme, onToggleTheme }: { children: ReactNode; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+export type ScreenKey = (typeof NAV)[number]['key'];
+
+export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }: { children: ReactNode; theme: 'light' | 'dark'; onToggleTheme: () => void; screen: ScreenKey; onNavigate: (s: ScreenKey) => void }) {
   const { user, logout } = useAuth();
   const qc = useQueryClient();
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
@@ -41,10 +43,12 @@ export function AppShell({ children, theme, onToggleTheme }: { children: ReactNo
             <button
               key={n.key}
               disabled={!n.ready}
+              onClick={() => onNavigate(n.key)}
+              aria-current={n.key === screen ? 'page' : undefined}
               title={n.ready ? undefined : 'قريباً'}
               className={cn(
                 'flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-[15px] font-bold 2xl:px-3 2xl:text-base',
-                n.key === 'dashboard' ? 'bg-white text-bar' : 'text-white/90 hover:bg-white/10',
+                n.key === screen ? 'bg-white text-bar' : 'text-white/90 hover:bg-white/10',
                 !n.ready && 'cursor-not-allowed opacity-50',
               )}
             >

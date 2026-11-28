@@ -1,10 +1,12 @@
-import { eq } from 'drizzle-orm';
-import { assertAgorot, normalizeArabic, type Agorot } from '@herzallah/shared';
-import { categories, productUnits, products, unitBarcodes } from '../db/schema';
-import { BusinessError, type DbLike } from './context';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { assertAgorot, formatQty, matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
+import { auditLog, batches, categories, productUnits, products, unitBarcodes } from '../db/schema';
+import { BusinessError, addDays, today, type DbLike } from './context';
 import { nextNumber } from './sequences';
 
 export interface UnitInput {
+  /** Existing unit id when editing; omit for a new unit. */
+  id?: number;
   name: string;
   factor: number;
   priceRetail: Agorot;
@@ -15,45 +17,206 @@ export interface UnitInput {
   isDefaultPurchase?: boolean;
 }
 
-export function ensureCategory(db: DbLike, name: string): number {
-  const found = db.select().from(categories).where(eq(categories.name, name)).get();
-  if (found) return found.id;
-  return db.insert(categories).values({ name }).returning({ id: categories.id }).get().id;
+export interface ProductInput {
+  name: string;
+  categoryId?: number | null;
+  minStockBase?: number;
+  trackExpiry?: boolean;
+  notes?: string | null;
+  code?: string;
+  units: UnitInput[];
 }
 
-/** Creates a product with its units and barcodes. Exactly one unit must have factor 1 (the base unit). */
-export function createProduct(
-  db: DbLike,
-  input: { name: string; categoryId?: number | null; minStockBase?: number; trackExpiry?: boolean; notes?: string; code?: string; units: UnitInput[] },
-): { productId: number; unitIds: number[] } {
+// ---------------------------------------------------------------- categories
+
+export function ensureCategory(db: DbLike, name: string): number {
+  const clean = name.trim();
+  const found = db.select().from(categories).where(eq(categories.name, clean)).get();
+  if (found) return found.id;
+  return db.insert(categories).values({ name: clean }).returning({ id: categories.id }).get().id;
+}
+
+export function listCategories(db: DbLike) {
+  return db.all<{ id: number; name: string; sort: number; products: number }>(sql`
+    SELECT c.id, c.name, c.sort, COUNT(p.id) AS products FROM categories c
+    LEFT JOIN products p ON p.category_id = c.id GROUP BY c.id ORDER BY c.sort, c.name`);
+}
+
+export function renameCategory(db: DbLike, id: number, name: string) {
+  const clean = name.trim();
+  if (!clean) throw new BusinessError('اسم التصنيف مطلوب', 'category.name');
+  const dup = db.select().from(categories).where(eq(categories.name, clean)).get();
+  if (dup && dup.id !== id) throw new BusinessError('يوجد تصنيف بنفس الاسم', 'category.duplicate');
+  db.update(categories).set({ name: clean }).where(eq(categories.id, id)).run();
+}
+
+export function deleteCategory(db: DbLike, id: number) {
+  const used = db.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM products WHERE category_id = ${id}`).n;
+  if (used > 0) throw new BusinessError(`لا يمكن حذف تصنيف يحتوي على ${used} صنفاً`, 'category.in_use');
+  db.delete(categories).where(eq(categories.id, id)).run();
+}
+
+// ---------------------------------------------------------------- barcodes
+
+/** EAN-13 check digit for a 12-digit body. */
+export function ean13CheckDigit(body12: string): number {
+  const sum = [...body12].reduce((acc, d, i) => acc + Number(d) * (i % 2 === 0 ? 1 : 3), 0);
+  return (10 - (sum % 10)) % 10;
+}
+
+/**
+ * Generates a unique in-store EAN-13 barcode (prefix 200 = reserved for in-store use, never a real
+ * product) for items without a factory barcode, e.g. locally filled bulk bottles.
+ */
+export function generateBarcode(db: DbLike): string {
+  for (;;) {
+    const n = nextNumber(db, 'barcode');
+    const body = `200${String(n).padStart(9, '0')}`; // 200 + 9 digits = 12, + check digit
+    const code = body + ean13CheckDigit(body);
+    if (!db.select().from(unitBarcodes).where(eq(unitBarcodes.barcode, code)).get()) return code;
+  }
+}
+
+function cleanBarcodes(list: string[] | undefined): string[] {
+  return [...new Set((list ?? []).map((b) => b.trim()).filter(Boolean))];
+}
+
+/** Throws a clear Arabic error if any barcode is repeated in the input or used by another product. */
+function checkBarcodes(db: DbLike, units: UnitInput[], productId: number | null) {
+  const all = units.flatMap((u) => cleanBarcodes(u.barcodes));
+  const dupInInput = all.find((b, i) => all.indexOf(b) !== i);
+  if (dupInInput) throw new BusinessError(`الباركود ${dupInInput} مكرر داخل نفس الصنف`, 'barcode.duplicate');
+  if (all.length === 0) return;
+  const taken = db
+    .select({ barcode: unitBarcodes.barcode, productId: productUnits.productId, name: products.name })
+    .from(unitBarcodes)
+    .innerJoin(productUnits, eq(productUnits.id, unitBarcodes.unitId))
+    .innerJoin(products, eq(products.id, productUnits.productId))
+    .where(inArray(unitBarcodes.barcode, all))
+    .all()
+    .find((r) => r.productId !== productId);
+  if (taken) throw new BusinessError(`الباركود ${taken.barcode} مستخدم للصنف "${taken.name}"`, 'barcode.taken');
+}
+
+// ---------------------------------------------------------------- products
+
+function validate(input: ProductInput) {
+  if (!input.name?.trim()) throw new BusinessError('اسم الصنف مطلوب', 'product.name');
+  if (input.units.length === 0) throw new BusinessError('أضف وحدة واحدة على الأقل', 'product.units');
   if (input.units.filter((u) => u.factor === 1).length !== 1) {
     throw new BusinessError('يجب أن يكون للصنف وحدة أساسية واحدة بمعامل 1', 'product.base_unit');
   }
+  const names = input.units.map((u) => u.name.trim());
+  if (names.some((n) => !n)) throw new BusinessError('اسم الوحدة مطلوب', 'unit.name');
+  if (new Set(names).size !== names.length) throw new BusinessError('أسماء الوحدات مكررة', 'unit.duplicate');
+  const factors = input.units.map((u) => u.factor);
+  if (factors.some((f) => !Number.isSafeInteger(f) || f < 1)) throw new BusinessError('معامل التحويل يجب أن يكون عدداً صحيحاً ≥ 1', 'unit.factor');
+  if (new Set(factors).size !== factors.length) throw new BusinessError('لا يمكن أن تتساوى وحدتان في معامل التحويل', 'unit.factor_duplicate');
+  for (const u of input.units) for (const p of [u.priceRetail, u.priceWholesale, u.priceSuperWholesale]) {
+    assertAgorot(p, 'السعر');
+    if (p < 0) throw new BusinessError('السعر لا يكون سالباً', 'unit.price');
+  }
+  if (!Number.isSafeInteger(input.minStockBase ?? 0) || (input.minStockBase ?? 0) < 0) throw new BusinessError('حد النقص غير صالح', 'product.min');
+}
+
+function unitValues(productId: number, u: UnitInput, hasDefaultSale: boolean, hasDefaultPurchase: boolean) {
+  return {
+    productId, name: u.name.trim(), factor: u.factor, priceRetail: u.priceRetail, priceWholesale: u.priceWholesale,
+    priceSuperWholesale: u.priceSuperWholesale,
+    isDefaultSale: hasDefaultSale ? !!u.isDefaultSale : u.factor === 1,
+    isDefaultPurchase: hasDefaultPurchase ? !!u.isDefaultPurchase : false,
+    active: true,
+  };
+}
+
+/** Creates a product with its units and barcodes. Exactly one unit must have factor 1 (the base unit). */
+export function createProduct(db: DbLike, input: ProductInput): { productId: number; unitIds: number[] } {
+  validate(input);
   return db.transaction((tx) => {
-    const code = input.code ?? String(1000 + nextNumber(tx, 'product'));
+    checkBarcodes(tx, input.units, null);
+    const code = input.code?.trim() || String(1000 + nextNumber(tx, 'product'));
+    if (tx.select().from(products).where(eq(products.code, code)).get()) throw new BusinessError(`كود الصنف ${code} مستخدم`, 'product.code_taken');
     const productId = tx
       .insert(products)
       .values({
-        code, name: input.name, nameNormalized: normalizeArabic(input.name), categoryId: input.categoryId ?? null,
+        code, name: input.name.trim(), nameNormalized: normalizeArabic(input.name), categoryId: input.categoryId ?? null,
         minStockBase: input.minStockBase ?? 0, trackExpiry: input.trackExpiry ?? false, notes: input.notes ?? null,
       })
       .returning({ id: products.id })
       .get().id;
+    const hasSale = input.units.some((u) => u.isDefaultSale);
+    const hasPurchase = input.units.some((u) => u.isDefaultPurchase);
     const unitIds = input.units.map((u) => {
-      for (const p of [u.priceRetail, u.priceWholesale, u.priceSuperWholesale]) assertAgorot(p, 'السعر');
-      const unitId = tx
-        .insert(productUnits)
-        .values({
-          productId, name: u.name, factor: u.factor, priceRetail: u.priceRetail, priceWholesale: u.priceWholesale,
-          priceSuperWholesale: u.priceSuperWholesale, isDefaultSale: u.isDefaultSale ?? u.factor === 1,
-          isDefaultPurchase: u.isDefaultPurchase ?? false,
-        })
-        .returning({ id: productUnits.id })
-        .get().id;
-      for (const barcode of u.barcodes ?? []) tx.insert(unitBarcodes).values({ unitId, barcode }).run();
+      const unitId = tx.insert(productUnits).values(unitValues(productId, u, hasSale, hasPurchase)).returning({ id: productUnits.id }).get().id;
+      for (const barcode of cleanBarcodes(u.barcodes)) tx.insert(unitBarcodes).values({ unitId, barcode }).run();
       return unitId;
     });
     return { productId, unitIds };
+  });
+}
+
+/**
+ * Edits a product. Units sent with an `id` are updated, new ones inserted; units left out are deleted
+ * when never used in a document, otherwise deactivated (history keeps its factor snapshot).
+ * Barcodes of each unit are replaced by the given list. Price changes are audited.
+ */
+export function updateProduct(db: DbLike, productId: number, input: ProductInput, userId: number): void {
+  validate(input);
+  db.transaction((tx) => {
+    const before = getProductDetail(tx, productId, 'owner');
+    checkBarcodes(tx, input.units, productId);
+    if (input.code && input.code !== before.code) {
+      const dup = tx.select().from(products).where(eq(products.code, input.code.trim())).get();
+      if (dup) throw new BusinessError(`كود الصنف ${input.code} مستخدم`, 'product.code_taken');
+    }
+    const baseBefore = before.units.find((u) => u.factor === 1);
+    const baseAfter = input.units.find((u) => u.factor === 1);
+    if (baseBefore && baseAfter?.id !== baseBefore.id) {
+      throw new BusinessError('لا يمكن تغيير الوحدة الأساسية لصنف موجود', 'product.base_unit_change');
+    }
+    tx.update(products)
+      .set({
+        name: input.name.trim(), nameNormalized: normalizeArabic(input.name), categoryId: input.categoryId ?? null,
+        minStockBase: input.minStockBase ?? 0, trackExpiry: input.trackExpiry ?? false, notes: input.notes ?? null,
+        ...(input.code ? { code: input.code.trim() } : {}),
+      })
+      .where(eq(products.id, productId))
+      .run();
+
+    const keep = new Set(input.units.filter((u) => u.id).map((u) => u.id!));
+    for (const old of before.units.filter((u) => !keep.has(u.id))) {
+      tx.delete(unitBarcodes).where(eq(unitBarcodes.unitId, old.id)).run();
+      const used = tx.get<{ n: number }>(sql`
+        SELECT (SELECT COUNT(*) FROM sales_invoice_items WHERE unit_id = ${old.id}) + (SELECT COUNT(*) FROM purchase_items WHERE unit_id = ${old.id})
+             + (SELECT COUNT(*) FROM sales_return_items WHERE unit_id = ${old.id}) + (SELECT COUNT(*) FROM purchase_return_items WHERE unit_id = ${old.id}) AS n`).n;
+      // Used in documents → keep the row (history) but free its name for reuse.
+      if (used > 0) tx.update(productUnits).set({ active: false, name: `${old.name} (موقوفة #${old.id})` }).where(eq(productUnits.id, old.id)).run();
+      else tx.delete(productUnits).where(eq(productUnits.id, old.id)).run();
+    }
+    const hasSale = input.units.some((u) => u.isDefaultSale);
+    const hasPurchase = input.units.some((u) => u.isDefaultPurchase);
+    for (const u of input.units) {
+      const values = unitValues(productId, u, hasSale, hasPurchase);
+      let unitId = u.id;
+      if (unitId) {
+        if (!before.units.some((x) => x.id === unitId)) throw new BusinessError('وحدة لا تخص هذا الصنف', 'unit.mismatch');
+        tx.update(productUnits).set(values).where(eq(productUnits.id, unitId)).run();
+        tx.delete(unitBarcodes).where(eq(unitBarcodes.unitId, unitId)).run();
+      } else {
+        unitId = tx.insert(productUnits).values(values).returning({ id: productUnits.id }).get().id;
+      }
+      for (const barcode of cleanBarcodes(u.barcodes)) tx.insert(unitBarcodes).values({ unitId, barcode }).run();
+    }
+    const after = getProductDetail(tx, productId, 'owner');
+    const prices = (d: typeof before) => d.units.map((u) => ({ unit: u.name, factor: u.factor, retail: u.priceRetail, wholesale: u.priceWholesale, superWholesale: u.priceSuperWholesale }));
+    tx.insert(auditLog).values({ userId, action: 'product.update', entity: 'product', entityId: productId, before: { name: before.name, units: prices(before) }, after: { name: after.name, units: prices(after) } }).run();
+  });
+}
+
+export function setProductActive(db: DbLike, productId: number, active: boolean, userId: number) {
+  db.transaction((tx) => {
+    tx.update(products).set({ active }).where(eq(products.id, productId)).run();
+    tx.insert(auditLog).values({ userId, action: active ? 'product.activate' : 'product.deactivate', entity: 'product', entityId: productId }).run();
   });
 }
 
@@ -61,5 +224,160 @@ export function createProduct(
 export function loadUnit(db: DbLike, productId: number, unitId: number) {
   const u = db.select().from(productUnits).where(eq(productUnits.id, unitId)).get();
   if (!u || u.productId !== productId) throw new BusinessError('الوحدة لا تخص هذا الصنف', 'unit.mismatch');
+  if (!u.active) throw new BusinessError(`الوحدة "${u.name}" موقوفة`, 'unit.inactive');
   return u;
+}
+
+function unitsWithBarcodes(db: DbLike, productIds: number[]) {
+  if (productIds.length === 0) return new Map<number, ProductUnitView[]>();
+  const units = db.select().from(productUnits).where(and(inArray(productUnits.productId, productIds), eq(productUnits.active, true))).orderBy(asc(productUnits.factor)).all();
+  const codes = units.length
+    ? db.select().from(unitBarcodes).where(inArray(unitBarcodes.unitId, units.map((u) => u.id))).orderBy(asc(unitBarcodes.id)).all()
+    : [];
+  const map = new Map<number, ProductUnitView[]>();
+  for (const u of units) {
+    const view: ProductUnitView = {
+      id: u.id, name: u.name, factor: u.factor, priceRetail: u.priceRetail, priceWholesale: u.priceWholesale,
+      priceSuperWholesale: u.priceSuperWholesale, isDefaultSale: u.isDefaultSale, isDefaultPurchase: u.isDefaultPurchase,
+      barcodes: codes.filter((c) => c.unitId === u.id).map((c) => c.barcode),
+    };
+    map.set(u.productId, [...(map.get(u.productId) ?? []), view]);
+  }
+  return map;
+}
+
+export interface ProductUnitView {
+  id: number;
+  name: string;
+  factor: number;
+  priceRetail: Agorot;
+  priceWholesale: Agorot;
+  priceSuperWholesale: Agorot;
+  isDefaultSale: boolean;
+  isDefaultPurchase: boolean;
+  barcodes: string[];
+}
+
+export type ProductStatus = 'all' | 'low' | 'expiring' | 'inactive';
+
+export interface ProductRow {
+  id: number;
+  code: string;
+  name: string;
+  categoryId: number | null;
+  category: string | null;
+  active: boolean;
+  trackExpiry: boolean;
+  minStockBase: number;
+  stockQty: number;
+  qtyText: string;
+  low: boolean;
+  nearestExpiry: string | null;
+  expiringSoon: boolean;
+  units: ProductUnitView[];
+  /** Owner only. */
+  stockValue?: Agorot;
+  /** Owner only: weighted-average cost of one base unit (agorot, rounded). */
+  avgCost?: Agorot;
+}
+
+function expiryDays(db: DbLike): number {
+  const row = db.get<{ value: string } | undefined>(sql`SELECT value FROM settings WHERE key = 'alerts'`);
+  return (row ? (JSON.parse(row.value) as { expiryDays?: number }).expiryDays : undefined) ?? 60;
+}
+
+/**
+ * Product list with tokenized Arabic search over name, code and barcodes (spec §19.5).
+ * Cost fields are only included for the owner — the cashier response never contains them.
+ */
+export function listProducts(
+  db: DbLike,
+  opts: { q?: string; categoryId?: number | null; status?: ProductStatus; role: 'owner' | 'cashier'; ids?: number[] },
+): ProductRow[] {
+  const status = opts.status ?? 'all';
+  const rows = db.all<{
+    id: number; code: string; name: string; nameNormalized: string; categoryId: number | null; category: string | null; active: number;
+    trackExpiry: number; minStockBase: number; stockQty: number; stockValue: number; nearestExpiry: string | null;
+  }>(sql`
+    SELECT p.id, p.code, p.name, p.name_normalized AS nameNormalized, p.category_id AS categoryId, c.name AS category, p.active,
+      p.track_expiry AS trackExpiry, p.min_stock_base AS minStockBase, p.stock_qty AS stockQty, p.stock_value AS stockValue,
+      (SELECT MIN(b.expiry_date) FROM batches b WHERE b.product_id = p.id AND b.qty_remaining > 0 AND b.expiry_date IS NOT NULL) AS nearestExpiry
+    FROM products p LEFT JOIN categories c ON c.id = p.category_id ORDER BY p.name`);
+  const units = unitsWithBarcodes(db, rows.map((r) => r.id));
+  const limit = addDays(today(), expiryDays(db));
+  const q = opts.q?.trim();
+
+  return rows
+    .filter((r) => (opts.ids ? opts.ids.includes(r.id) : true))
+    .filter((r) => (opts.categoryId ? r.categoryId === opts.categoryId : true))
+    .filter((r) => (status === 'inactive' ? !r.active : status === 'all' ? true : !!r.active))
+    .map((r): ProductRow => {
+      const us = units.get(r.id) ?? [];
+      const row: ProductRow = {
+        id: r.id, code: r.code, name: r.name, categoryId: r.categoryId, category: r.category, active: !!r.active,
+        trackExpiry: !!r.trackExpiry, minStockBase: r.minStockBase, stockQty: r.stockQty, qtyText: formatQty(r.stockQty, us),
+        low: r.minStockBase > 0 && r.stockQty <= r.minStockBase, nearestExpiry: r.nearestExpiry,
+        expiringSoon: !!r.nearestExpiry && r.nearestExpiry <= limit, units: us,
+      };
+      if (opts.role === 'owner') {
+        row.stockValue = r.stockValue;
+        row.avgCost = r.stockQty > 0 ? Math.round(r.stockValue / r.stockQty) : 0;
+      }
+      return Object.assign(row, { _search: `${r.nameNormalized} ${r.code} ${us.flatMap((u) => u.barcodes).join(' ')}` });
+    })
+    .filter((r) => (status === 'low' ? r.low : status === 'expiring' ? r.expiringSoon : true))
+    .filter((r) => (q ? matchesAll((r as ProductRow & { _search: string })._search, q) : true))
+    .map(({ _search, ...r }: ProductRow & { _search?: string }) => r);
+}
+
+export function getProductDetail(db: DbLike, productId: number, role: 'owner' | 'cashier') {
+  const p = db.select().from(products).where(eq(products.id, productId)).get();
+  if (!p) throw new BusinessError('الصنف غير موجود', 'product.not_found');
+  const [row] = listProducts(db, { role, ids: [productId], status: p.active ? 'all' : 'inactive' });
+  const productBatches = db
+    .select()
+    .from(batches)
+    .where(eq(batches.productId, productId))
+    .orderBy(sql`${batches.qtyRemaining} = 0`, sql`${batches.expiryDate} IS NULL`, asc(batches.expiryDate), asc(batches.id))
+    .all()
+    .map((b) => ({ ...b, qtyText: formatQty(b.qtyRemaining, row!.units), receivedText: formatQty(b.qtyReceived, row!.units) }));
+  return {
+    ...row!, notes: p.notes, batches: productBatches,
+    ...(role === 'owner' ? { lastCostAgorot: p.lastCostAgorot, lastCostBaseQty: p.lastCostBaseQty } : {}),
+  };
+}
+
+/** Exact barcode lookup (scanner) → product + unit. */
+export function findByBarcode(db: DbLike, barcode: string) {
+  return db
+    .select({ productId: productUnits.productId, unitId: productUnits.id })
+    .from(unitBarcodes)
+    .innerJoin(productUnits, eq(productUnits.id, unitBarcodes.unitId))
+    .where(eq(unitBarcodes.barcode, barcode.trim()))
+    .get();
+}
+
+const MOVEMENT_LABELS: Record<string, string> = {
+  opening: 'رصيد افتتاحي', purchase: 'شراء', purchase_return: 'مرتجع شراء', sale: 'بيع', sale_return: 'مرتجع بيع',
+  sale_void: 'إلغاء فاتورة', damage: 'تلف', count: 'تسوية جرد', cost_variance: 'فرق تكلفة',
+};
+
+/** Item movement card: in / out / running balance (spec §13.8). Values only for the owner. */
+export function productMovements(db: DbLike, productId: number, role: 'owner' | 'cashier') {
+  const units = unitsWithBarcodes(db, [productId]).get(productId) ?? [];
+  const rows = db.all<{ id: number; type: string; refType: string | null; refId: number | null; qtyBase: number; value: number; qtyAfter: number; valueAfter: number; createdAt: number; user: string; docNumber: number | null }>(sql`
+    SELECT m.id, m.type, m.ref_type AS refType, m.ref_id AS refId, m.qty_base AS qtyBase, m.value, m.qty_after AS qtyAfter,
+      m.value_after AS valueAfter, m.created_at AS createdAt, u.name AS user,
+      CASE m.ref_type
+        WHEN 'sale' THEN (SELECT number FROM sales_invoices WHERE id = m.ref_id)
+        WHEN 'purchase' THEN (SELECT number FROM purchase_invoices WHERE id = m.ref_id)
+        WHEN 'adjustment' THEN (SELECT number FROM stock_adjustments WHERE id = m.ref_id)
+      END AS docNumber
+    FROM stock_movements m JOIN users u ON u.id = m.user_id WHERE m.product_id = ${productId} ORDER BY m.id`);
+  return rows.map((r) => ({
+    id: r.id, type: r.type, label: MOVEMENT_LABELS[r.type] ?? r.type, docNumber: r.docNumber, createdAt: r.createdAt, user: r.user,
+    qtyIn: r.qtyBase > 0 ? r.qtyBase : 0, qtyOut: r.qtyBase < 0 ? -r.qtyBase : 0, balance: r.qtyAfter,
+    inText: r.qtyBase > 0 ? formatQty(r.qtyBase, units) : '', outText: r.qtyBase < 0 ? formatQty(-r.qtyBase, units) : '', balanceText: formatQty(r.qtyAfter, units),
+    ...(role === 'owner' ? { value: r.value, valueAfter: r.valueAfter } : {}),
+  }));
 }

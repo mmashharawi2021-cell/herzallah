@@ -12,7 +12,8 @@ export type DocType =
   | 'expense'
   | 'transfer'
   | 'customer'
-  | 'product';
+  | 'product'
+  | 'barcode';
 
 /** Returns the next number of an independent per-document sequence (starts at 1). */
 export function nextNumber(db: DbLike, docType: DocType): number {

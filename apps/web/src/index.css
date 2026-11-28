@@ -53,4 +53,5 @@ body {
   direction: ltr;
   unicode-bidi: isolate;
   text-align: right;
+  white-space: nowrap;
 }
