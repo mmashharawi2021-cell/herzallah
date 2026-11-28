@@ -11,7 +11,7 @@ const WIPE_ORDER = [
   'purchase_return_items', 'purchase_returns', 'purchase_items', 'purchase_invoices',
   'stock_adjustment_items', 'stock_adjustments', 'stock_movements', 'batches',
   'unit_barcodes', 'product_units', 'products', 'categories',
-  'cash_transactions', 'box_transfers', 'session_counts', 'expenses', 'vouchers', 'cash_sessions',
+  'clearing_vouchers', 'cash_transactions', 'box_transfers', 'session_counts', 'expenses', 'vouchers', 'cash_sessions',
   'party_ledger', 'suppliers', 'audit_log', 'exchange_rates',
 ] as const;
 

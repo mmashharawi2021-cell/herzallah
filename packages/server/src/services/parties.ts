@@ -1,7 +1,7 @@
 import { matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { customers, suppliers, type PriceTier } from '../db/schema';
-import { today, type DbLike } from './context';
+import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { nextNumber } from './sequences';
 
@@ -68,4 +68,135 @@ export function listCustomers(db: DbLike, opts: { q?: string; includeInactive?: 
     .filter((r) => opts.includeInactive || r.active)
     .filter((r) => !q || matchesAll(`${r.nameNormalized} ${r.code.toLowerCase()} ${r.phone ?? ''}`, q))
     .map(({ nameNormalized: _, ...r }) => ({ ...r, isWalkIn: !!r.isWalkIn, active: !!r.active }));
+}
+
+// ---------------------------------------------------------------- edit
+
+function setOpeningLedger(db: DbLike, partyType: 'customer' | 'supplier', partyId: number, amount: Agorot, date: string, userId: number) {
+  db.run(sql`DELETE FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND doc_type = 'opening'`);
+  // customer: positive = owes the shop (debit); supplier: positive = shop owes (credit)
+  const owesShop = partyType === 'customer' ? amount : -amount;
+  postLedger(db, {
+    partyType, partyId, date, docType: 'opening', docId: null,
+    debit: owesShop > 0 ? owesShop : 0, credit: owesShop < 0 ? -owesShop : 0, description: 'رصيد افتتاحي', userId,
+  });
+}
+
+export function updateCustomer(
+  db: DbLike,
+  id: number,
+  input: { name: string; phone?: string | null; address?: string | null; priceTier: PriceTier; creditLimit: Agorot; openingBalance: Agorot; openingDate?: string; notes?: string | null; active?: boolean; userId: number },
+) {
+  db.transaction((tx) => {
+    const c = tx.get<{ isWalkIn: number; openingBalance: number; openingDate: string | null } | undefined>(sql`SELECT is_walk_in AS isWalkIn, opening_balance AS openingBalance, opening_date AS openingDate FROM customers WHERE id = ${id}`);
+    if (!c) throw new BusinessError('العميل غير موجود', 'customer.not_found');
+    if (c.isWalkIn && (input.creditLimit > 0 || input.openingBalance !== 0)) throw new BusinessError('الزبون النقدي لا يملك حساباً آجلاً', 'customer.walk_in');
+    const openingDate = input.openingDate ?? c.openingDate ?? today();
+    tx.update(customers).set({
+      name: input.name.trim(), nameNormalized: normalizeArabic(input.name), phone: input.phone ?? null, address: input.address ?? null,
+      priceTier: input.priceTier, creditLimit: input.creditLimit, openingBalance: input.openingBalance, openingDate, notes: input.notes ?? null,
+      ...(input.active !== undefined && !c.isWalkIn ? { active: input.active } : {}),
+    }).where(eq(customers.id, id)).run();
+    if (input.openingBalance !== c.openingBalance || openingDate !== c.openingDate) setOpeningLedger(tx, 'customer', id, input.openingBalance, openingDate, input.userId);
+  });
+}
+
+export function updateSupplier(
+  db: DbLike,
+  id: number,
+  input: { name: string; phone?: string | null; address?: string | null; openingBalance: Agorot; openingDate?: string; notes?: string | null; active?: boolean; userId: number },
+) {
+  db.transaction((tx) => {
+    const s = tx.get<{ openingBalance: number; openingDate: string | null } | undefined>(sql`SELECT opening_balance AS openingBalance, opening_date AS openingDate FROM suppliers WHERE id = ${id}`);
+    if (!s) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+    const openingDate = input.openingDate ?? s.openingDate ?? today();
+    tx.update(suppliers).set({
+      name: input.name.trim(), nameNormalized: normalizeArabic(input.name), phone: input.phone ?? null, address: input.address ?? null,
+      openingBalance: input.openingBalance, openingDate, notes: input.notes ?? null, ...(input.active !== undefined ? { active: input.active } : {}),
+    }).where(eq(suppliers.id, id)).run();
+    if (input.openingBalance !== s.openingBalance || openingDate !== s.openingDate) setOpeningLedger(tx, 'supplier', id, input.openingBalance, openingDate, input.userId);
+  });
+}
+
+/** Suppliers with balance (positive = the shop owes them). */
+export function listSuppliers(db: DbLike, opts: { q?: string; includeInactive?: boolean } = {}) {
+  const rows = db.all<{ id: number; name: string; nameNormalized: string; phone: string | null; address: string | null; active: number; openingBalance: number; balance: number; notes: string | null }>(sql`
+    SELECT s.id, s.name, s.name_normalized AS nameNormalized, s.phone, s.address, s.active, s.opening_balance AS openingBalance, s.notes,
+      COALESCE((SELECT SUM(credit - debit) FROM party_ledger l WHERE l.party_type = 'supplier' AND l.party_id = s.id), 0) AS balance
+    FROM suppliers s ORDER BY s.name`);
+  const q = opts.q?.trim();
+  return rows
+    .filter((r) => opts.includeInactive || r.active)
+    .filter((r) => !q || matchesAll(`${r.nameNormalized} ${r.phone ?? ''}`, q))
+    .map(({ nameNormalized: _, ...r }) => ({ ...r, active: !!r.active }));
+}
+
+export function getCustomer(db: DbLike, id: number) {
+  const c = db.get<{ id: number; name: string; isWalkIn: number; active: number; [k: string]: unknown } | undefined>(sql`
+    SELECT id, code, name, phone, address, price_tier AS priceTier, credit_limit AS creditLimit, opening_balance AS openingBalance,
+      opening_date AS openingDate, is_walk_in AS isWalkIn, active, notes FROM customers WHERE id = ${id}`);
+  if (!c) throw new BusinessError('العميل غير موجود', 'customer.not_found');
+  return { ...c, isWalkIn: !!c.isWalkIn, active: !!c.active };
+}
+
+export function getSupplier(db: DbLike, id: number) {
+  const s = db.get<{ id: number; name: string; active: number; [k: string]: unknown } | undefined>(sql`
+    SELECT id, name, phone, address, opening_balance AS openingBalance, opening_date AS openingDate, active, notes FROM suppliers WHERE id = ${id}`);
+  if (!s) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+  return { ...s, active: !!s.active };
+}
+
+// ---------------------------------------------------------------- statement
+
+export const DOC_LABELS: Record<string, string> = {
+  opening: 'رصيد افتتاحي', sale: 'فاتورة مبيعات', sale_payment: 'دفعة على فاتورة', sale_return: 'مرتجع مبيعات', return_refund: 'رد مبلغ مرتجع',
+  sale_void: 'إلغاء فاتورة', sale_void_refund: 'رد مدفوع فاتورة ملغاة', receipt: 'سند قبض', payment: 'سند صرف', purchase: 'فاتورة شراء',
+  purchase_payment: 'دفعة على فاتورة شراء', purchase_return: 'مرتجع مشتريات', purchase_return_refund: 'استرداد مرتجع مشتريات', clearing: 'سند مقاصة',
+};
+
+export interface StatementRow {
+  id: number;
+  date: string;
+  docType: string;
+  label: string;
+  docNumber: number | null;
+  description: string | null;
+  debit: Agorot;
+  credit: Agorot;
+  balance: Agorot;
+}
+
+/**
+ * Account statement for a period (ledger): opening balance before `from`, every movement in the period
+ * with a running balance, totals and closing balance. Customer balance = debit − credit (owes the shop);
+ * supplier balance = credit − debit (the shop owes).
+ */
+export function getStatement(db: DbLike, partyType: 'customer' | 'supplier', partyId: number, opts: { from?: string; to?: string } = {}) {
+  const party = partyType === 'customer' ? getCustomer(db, partyId) : getSupplier(db, partyId);
+  const from = opts.from ?? '0000-01-01';
+  const to = opts.to ?? '9999-12-31';
+  const sign = partyType === 'customer' ? 1 : -1;
+  const before = db.get<{ v: number | null }>(sql`
+    SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND date < ${from}`).v ?? 0;
+  const rows = db.all<Omit<StatementRow, 'label' | 'balance'>>(sql`
+    SELECT l.id, l.date, l.doc_type AS docType, l.description, l.debit, l.credit,
+      CASE
+        WHEN l.doc_type IN ('sale', 'sale_payment', 'sale_void', 'sale_void_refund') THEN (SELECT number FROM sales_invoices WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('sale_return', 'return_refund') THEN (SELECT number FROM sales_returns WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('receipt', 'payment') THEN (SELECT number FROM vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('purchase', 'purchase_payment') THEN (SELECT number FROM purchase_invoices WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('purchase_return', 'purchase_return_refund') THEN (SELECT number FROM purchase_returns WHERE id = l.doc_id)
+        WHEN l.doc_type = 'clearing' THEN (SELECT number FROM clearing_vouchers WHERE id = l.doc_id)
+      END AS docNumber
+    FROM party_ledger l
+    WHERE l.party_type = ${partyType} AND l.party_id = ${partyId} AND l.date >= ${from} AND l.date <= ${to}
+    ORDER BY l.date, l.id`);
+  let running = sign * before;
+  const out: StatementRow[] = rows.map((r) => {
+    running += sign * (r.debit - r.credit);
+    return { ...r, label: DOC_LABELS[r.docType] ?? r.docType, balance: running };
+  });
+  const totalDebit = out.reduce((a, r) => a + r.debit, 0);
+  const totalCredit = out.reduce((a, r) => a + r.credit, 0);
+  return { partyType, party, from: opts.from ?? null, to: opts.to ?? null, openingBalance: sign * before, rows: out, totalDebit, totalCredit, closingBalance: running };
 }

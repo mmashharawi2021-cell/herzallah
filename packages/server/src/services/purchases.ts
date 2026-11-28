@@ -1,12 +1,12 @@
-import { eq } from 'drizzle-orm';
-import { allocate, assertAgorot, lineTotal, sum, toBaseQty, type Agorot } from '@herzallah/shared';
-import { purchaseInvoices, purchaseItems, suppliers } from '../db/schema';
-import { resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
+import { and, eq, sql } from 'drizzle-orm';
+import { allocate, assertAgorot, lineTotal, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
+import { productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, suppliers } from '../db/schema';
+import { getOpenSession, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
-import { receiveStock } from './stock';
+import { receiveStock, removeStockAtValue } from './stock';
 
 export interface PurchaseLineInput {
   productId: number;
@@ -26,9 +26,11 @@ export function postPurchase(
     supplierId: number; supplierInvoiceNo?: string; date?: string; lines: PurchaseLineInput[];
     discount?: Agorot; payments?: PaymentInput[]; userId: number; notes?: string;
   },
-): { id: number; number: number; total: Agorot; paid: Agorot } {
+): { id: number; number: number; total: Agorot; paid: Agorot; costChanges: CostChange[] } {
   if (input.lines.length === 0) throw new BusinessError('فاتورة الشراء فارغة', 'purchase.empty');
   return db.transaction((tx) => {
+    const productIds = [...new Set(input.lines.map((l) => l.productId))];
+    const avgBefore = new Map(productIds.map((pid) => [pid, avgCost(tx, pid)]));
     if (!tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get()) {
       throw new BusinessError('المورد غير موجود', 'supplier.not_found');
     }
@@ -82,11 +84,126 @@ export function postPurchase(
     });
     if (paid > 0 && session) {
       postLedger(tx, {
-        partyType: 'supplier', partyId: input.supplierId, date, docType: 'payment', docId: id,
+        partyType: 'supplier', partyId: input.supplierId, date, docType: 'purchase_payment', docId: id,
         debit: paid, description: `دفعة على فاتورة شراء ${number}`, sessionId: session.id, userId: input.userId,
       });
       recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'purchase', docId: id, userId: input.userId, payments });
     }
-    return { id, number, total, paid };
+    const costChanges = productIds
+      .map((pid) => ({ pid, before: avgBefore.get(pid)!, after: avgCost(tx, pid) }))
+      .filter((c) => c.before !== null && c.after !== null && c.before !== c.after)
+      .map((c) => {
+        const p = tx.select().from(products).where(eq(products.id, c.pid)).get()!;
+        const units = tx.select().from(productUnits).where(and(eq(productUnits.productId, c.pid), eq(productUnits.active, true))).orderBy(productUnits.factor).all();
+        return {
+          productId: c.pid, name: p.name, avgBefore: c.before!, avgAfter: c.after!,
+          units: units.map((u) => ({ id: u.id, name: u.name, factor: u.factor, priceRetail: u.priceRetail, priceWholesale: u.priceWholesale, priceSuperWholesale: u.priceSuperWholesale, costAfter: mulDivRound(c.after!, u.factor, 1) })),
+        };
+      });
+    return { id, number, total, paid, costChanges };
+  });
+}
+
+export interface CostChange {
+  productId: number;
+  name: string;
+  /** Average cost of one base unit (agorot, rounded) before / after the purchase. */
+  avgBefore: Agorot;
+  avgAfter: Agorot;
+  units: { id: number; name: string; factor: number; priceRetail: Agorot; priceWholesale: Agorot; priceSuperWholesale: Agorot; costAfter: Agorot }[];
+}
+
+/** Rounded average cost of one base unit, or null when there is no stock. */
+function avgCost(db: DbLike, productId: number): Agorot | null {
+  const p = db.select({ q: products.stockQty, v: products.stockValue }).from(products).where(eq(products.id, productId)).get();
+  return p && p.q > 0 ? Math.round(p.v / p.q) : null;
+}
+
+export function getPurchaseDetail(db: DbLike, id: number) {
+  const inv = db.get<{ id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; subtotal: number; discount: number; total: number; paid: number; user: string; notes: string | null } | undefined>(sql`
+    SELECT pi.id, pi.number, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.subtotal, pi.discount, pi.total, pi.paid, u.name AS user, pi.notes
+    FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id WHERE pi.id = ${id}`);
+  if (!inv) throw new BusinessError('فاتورة الشراء غير موجودة', 'purchase.not_found');
+  const items = db.all<{ id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; total: number; stockCost: number; expiryDate: string | null; batchId: number | null; returnedBase: number }>(sql`
+    SELECT it.id, it.product_id AS productId, p.name AS productName, it.unit_id AS unitId, u.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty,
+      it.unit_cost AS unitCost, it.total, it.stock_cost AS stockCost, it.expiry_date AS expiryDate, it.batch_id AS batchId,
+      COALESCE((SELECT SUM(ri.base_qty) FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.return_id WHERE r.purchase_id = it.purchase_id AND ri.product_id = it.product_id AND ri.batch_id IS it.batch_id AND ri.unit_id = it.unit_id), 0) AS returnedBase
+    FROM purchase_items it JOIN products p ON p.id = it.product_id JOIN product_units u ON u.id = it.unit_id WHERE it.purchase_id = ${id} ORDER BY it.id`);
+  return { ...inv, items };
+}
+
+export function listPurchases(db: DbLike, opts: { supplierId?: number; from?: string; to?: string }) {
+  return db.all<{ id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }>(sql`
+    SELECT pi.id, pi.number, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.total, pi.paid, u.name AS user,
+      (SELECT COUNT(*) FROM purchase_returns r WHERE r.purchase_id = pi.id) AS returns
+    FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id
+    WHERE (${opts.supplierId ?? null} IS NULL OR pi.supplier_id = ${opts.supplierId ?? null})
+      AND pi.date >= ${opts.from ?? '0000-01-01'} AND pi.date <= ${opts.to ?? '9999-12-31'}
+    ORDER BY pi.date DESC, pi.id DESC LIMIT 300`);
+}
+
+export interface PurchaseReturnLine {
+  /** From a purchase line (returns to that line's batch, valued at its net cost)… */
+  purchaseItemId?: number;
+  /** …or free: product + unit, valued at the last purchase cost. */
+  productId?: number;
+  unitId?: number;
+  qty: number;
+}
+
+/**
+ * مرتجع مشتريات (spec §8): goods go back to the supplier. Stock and the batch decrease, the supplier
+ * balance decreases by the return value (debit). If the supplier refunds money instead, it enters a box.
+ */
+export function postPurchaseReturn(
+  db: DbLike,
+  input: { purchaseId?: number; supplierId: number; lines: PurchaseReturnLine[]; refund: { type: 'account' } | { type: 'cash'; methodId: number }; userId: number; notes?: string },
+): { id: number; number: number; total: Agorot } {
+  if (input.lines.length === 0) throw new BusinessError('المرتجع فارغ', 'purchase_return.empty');
+  return db.transaction((tx) => {
+    if (!tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get()) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+    const purchase = input.purchaseId ? getPurchaseDetail(tx, input.purchaseId) : null;
+    if (purchase && purchase.supplierId !== input.supplierId) throw new BusinessError('فاتورة الشراء لمورد آخر', 'purchase_return.supplier');
+    const session = input.refund.type === 'cash' ? requireOpenSession(tx) : getOpenSession(tx);
+    const number = nextNumber(tx, 'purchase_return');
+    const returnId = tx.insert(purchaseReturns).values({ number, purchaseId: purchase?.id ?? null, supplierId: input.supplierId, sessionId: session?.id ?? null, userId: input.userId, total: 0, stockValue: 0, notes: input.notes ?? null })
+      .returning({ id: purchaseReturns.id }).get().id;
+    let total = 0;
+    for (const line of input.lines) {
+      if (!Number.isSafeInteger(line.qty) || line.qty <= 0) throw new BusinessError('كمية المرتجع غير صالحة', 'purchase_return.qty');
+      let productId: number, unitId: number, factor: number, unitCost: number, value: number, batchId: number | null = null;
+      if (line.purchaseItemId) {
+        const it = purchase?.items.find((i) => i.id === line.purchaseItemId);
+        if (!it) throw new BusinessError('السطر لا يخص فاتورة الشراء', 'purchase_return.line');
+        ({ productId, unitId, factor, unitCost, batchId } = it);
+        const base = toBaseQty(line.qty, factor);
+        if (base > it.baseQty - it.returnedBase) throw new BusinessError(`الكمية أكبر من المتبقي من "${it.productName}" في الفاتورة`, 'purchase_return.too_much');
+        value = mulDivRound(it.stockCost, base, it.baseQty);
+        it.returnedBase += base;
+      } else {
+        if (!line.productId || !line.unitId) throw new BusinessError('حدد الصنف والوحدة', 'purchase_return.line');
+        const unit = loadUnit(tx, line.productId, line.unitId);
+        const p = tx.select().from(products).where(eq(products.id, line.productId)).get()!;
+        productId = p.id;
+        unitId = unit.id;
+        factor = unit.factor;
+        unitCost = mulDivRound(p.lastCostAgorot, unit.factor, p.lastCostBaseQty);
+        value = unitCost * line.qty;
+      }
+      const baseQty = toBaseQty(line.qty, factor);
+      const { allocations } = removeStockAtValue(tx, { productId, baseQty, value, refType: 'purchase_return', refId: returnId, userId: input.userId, preferBatchId: batchId });
+      tx.insert(purchaseReturnItems).values({ returnId, productId, unitId, factor, qty: line.qty, baseQty, unitCost, total: value, stockValue: value, batchId: allocations[0]?.batchId ?? batchId }).run();
+      total += value;
+    }
+    tx.update(purchaseReturns).set({ total, stockValue: total }).where(eq(purchaseReturns.id, returnId)).run();
+    const date = today();
+    postLedger(tx, { partyType: 'supplier', partyId: input.supplierId, date, docType: 'purchase_return', docId: returnId, debit: total, description: `مرتجع مشتريات ${number}${purchase ? ` (فاتورة شراء ${purchase.number})` : ''}`, sessionId: session?.id, userId: input.userId });
+    if (input.refund.type === 'cash' && total > 0) {
+      const payments = resolvePayments(tx, [{ methodId: input.refund.methodId, amount: total }]);
+      if (payments[0]!.currency !== 'ILS') throw new BusinessError('استرداد المرتجع يكون بالشيكل', 'purchase_return.currency');
+      postLedger(tx, { partyType: 'supplier', partyId: input.supplierId, date, docType: 'purchase_return_refund', docId: returnId, credit: total, description: `استرداد مبلغ مرتجع مشتريات ${number}`, sessionId: session!.id, userId: input.userId });
+      recordCash(tx, { sessionId: session!.id, direction: 'in', docType: 'purchase_return', docId: returnId, userId: input.userId, payments });
+    }
+    return { id: returnId, number, total };
   });
 }

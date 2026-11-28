@@ -381,3 +381,26 @@ export function productMovements(db: DbLike, productId: number, role: 'owner' | 
     ...(role === 'owner' ? { value: r.value, valueAfter: r.valueAfter } : {}),
   }));
 }
+
+/** Quick price update (after a purchase changed the cost). Owner only; audited with before/after. */
+export function updateUnitPrices(
+  db: DbLike,
+  productId: number,
+  units: { id: number; priceRetail: Agorot; priceWholesale: Agorot; priceSuperWholesale: Agorot }[],
+  userId: number,
+) {
+  db.transaction((tx) => {
+    const before = tx.select().from(productUnits).where(eq(productUnits.productId, productId)).all();
+    for (const u of units) {
+      const old = before.find((b) => b.id === u.id);
+      if (!old) throw new BusinessError('وحدة لا تخص هذا الصنف', 'unit.mismatch');
+      for (const p of [u.priceRetail, u.priceWholesale, u.priceSuperWholesale]) if (!Number.isSafeInteger(p) || p < 0) throw new BusinessError('سعر غير صالح', 'unit.price');
+      tx.update(productUnits).set({ priceRetail: u.priceRetail, priceWholesale: u.priceWholesale, priceSuperWholesale: u.priceSuperWholesale }).where(eq(productUnits.id, u.id)).run();
+    }
+    tx.insert(auditLog).values({
+      userId, action: 'product.prices', entity: 'product', entityId: productId,
+      before: before.map((b) => ({ unit: b.name, retail: b.priceRetail, wholesale: b.priceWholesale, superWholesale: b.priceSuperWholesale })),
+      after: units,
+    }).run();
+  });
+}

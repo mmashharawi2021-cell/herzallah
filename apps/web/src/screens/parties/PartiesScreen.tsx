@@ -1,0 +1,169 @@
+import { useQuery } from '@tanstack/react-query';
+import { ArrowLeftRight, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, Search } from 'lucide-react';
+import { useState } from 'react';
+import { useAuth } from '@/auth/AuthContext';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/controls';
+import { Card } from '@/components/ui/card';
+import { ErrorText, Input } from '@/components/ui/field';
+import { api, downloadFile } from '@/lib/api';
+import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
+import { printDoc, statementHtml } from '@/lib/print';
+import type { Customer, ShopInfo, Statement, Supplier } from '@/lib/types';
+import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+type Row = { id: number; name: string; phone: string | null; balance: number; priceTier?: Customer['priceTier']; creditLimit?: number; isWalkIn?: boolean };
+
+/** Customers or suppliers: list with balances, and the selected party's statement + vouchers. */
+export function PartiesScreen({ kind }: { kind: PartyKind }) {
+  const { user } = useAuth();
+  const isOwner = user?.role === 'owner';
+  const [q, setQ] = useState('');
+  const [selected, setSelected] = useState<number | null>(null);
+  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing'>(null);
+  const base = kind === 'customer' ? '/api/customers' : '/api/suppliers';
+  const list = useQuery({
+    queryKey: [kind === 'customer' ? 'customers' : 'suppliers', q],
+    queryFn: () => api<Row[]>(`${base}?q=${encodeURIComponent(q)}`),
+    placeholderData: (p) => p,
+  });
+  const rows = (list.data ?? []).filter((r) => !r.isWalkIn);
+  const party = rows.find((r) => r.id === selected) ?? null;
+  const totalBalance = rows.reduce((a, r) => a + Math.max(r.balance, 0), 0);
+  const label = kind === 'customer' ? 'العملاء' : 'الموردين';
+
+  return (
+    <div className="grid h-[calc(100vh-120px)] grid-cols-[380px_1fr] gap-4">
+      <Card className="flex min-h-0 flex-col">
+        <div className="space-y-3 border-b border-border p-4">
+          <div className="flex items-center justify-between">
+            <h1 className="text-2xl font-extrabold text-primary">{label}</h1>
+            {isOwner && <Button onClick={() => setDialog('new')}><Plus className="size-5" /> {kind === 'customer' ? 'عميل' : 'مورد'} جديد</Button>}
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-muted" />
+            <Input autoFocus className="ps-10" placeholder="بحث بالاسم أو الهاتف…" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div className="flex justify-between text-base"><span className="text-muted">{kind === 'customer' ? 'إجمالي الديون على العملاء' : 'إجمالي المستحق للموردين'}</span><b className="num text-danger">{shekel(totalBalance)}</b></div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {rows.map((r) => (
+            <button key={r.id} onClick={() => setSelected(r.id)} className={cn('flex w-full items-center justify-between gap-3 border-b border-border px-4 py-3 text-start', r.id === selected ? 'bg-warn-bg' : 'hover:bg-canvas')}>
+              <span>
+                <span className="block text-lg font-bold">{r.name}</span>
+                <span className="text-sm text-muted">{r.priceTier ? TIER_LABELS[r.priceTier] : ''}{r.phone ? ` · ${r.phone}` : ''}</span>
+              </span>
+              <span className={cn('num font-extrabold', r.balance > 0 ? 'text-danger' : 'text-muted')}>{shekel(r.balance)}</span>
+            </button>
+          ))}
+          {rows.length === 0 && <p className="p-6 text-center text-muted">لا توجد نتائج</p>}
+        </div>
+      </Card>
+
+      <div className="min-h-0 overflow-y-auto">
+        {party ? (
+          <PartyPanel kind={kind} party={party} isOwner={isOwner} onAction={setDialog} />
+        ) : (
+          <Card className="grid h-full place-items-center text-xl text-muted">اختر {kind === 'customer' ? 'عميلاً' : 'مورداً'} لعرض كشف الحساب</Card>
+        )}
+      </div>
+
+      {dialog === 'new' && <PartyFormDialog kind={kind} onClose={() => setDialog(null)} onSaved={(id) => { setDialog(null); setSelected(id); }} />}
+      {dialog === 'edit' && party && <EditLoader kind={kind} id={party.id} onClose={() => setDialog(null)} />}
+      {dialog === 'voucher' && party && <VoucherDialog kind={kind} party={party} onClose={() => setDialog(null)} />}
+      {dialog === 'clearing' && party && (
+        <ClearingDialog customerId={kind === 'customer' ? party.id : undefined} supplierId={kind === 'supplier' ? party.id : undefined} onClose={() => setDialog(null)} />
+      )}
+    </div>
+  );
+}
+
+function EditLoader({ kind, id, onClose }: { kind: PartyKind; id: number; onClose: () => void }) {
+  const q = useQuery({ queryKey: [kind, id], queryFn: () => api<Parameters<typeof PartyFormDialog>[0]['party']>(`/api/${kind === 'customer' ? 'customers' : 'suppliers'}/${id}`) });
+  if (!q.data) return null;
+  return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} />;
+}
+
+function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing') => void }) {
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const now = new Date();
+  const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
+  const [to, setTo] = useState(iso(now));
+  const [error, setError] = useState<string>();
+  const url = `/api/${kind === 'customer' ? 'customers' : 'suppliers'}/${party.id}/statement`;
+  const st = useQuery({ queryKey: ['statement', kind, party.id, from, to], queryFn: () => api<Statement>(`${url}?from=${from}&to=${to}`) });
+  const printStatement = () => st.data && printDoc(statementHtml(st.data, shop.data?.shop ?? null));
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-5">
+        <div className="flex flex-wrap items-start gap-4">
+          <div>
+            <h2 className="text-3xl font-extrabold">{party.name}</h2>
+            <div className="mt-1 flex flex-wrap gap-2 text-base text-muted">
+              {party.priceTier && <Badge tone="primary">{TIER_LABELS[party.priceTier]}</Badge>}
+              {party.phone && <span className="num">{party.phone}</span>}
+              {party.creditLimit !== undefined && <span>الحد الائتماني: <b className="num">{shekel(party.creditLimit)}</b></span>}
+            </div>
+          </div>
+          <div className="ms-auto text-start">
+            <div className="text-base font-bold text-muted">{kind === 'customer' ? 'الرصيد المستحق عليه' : 'المستحق له'}</div>
+            <div className={cn('num text-4xl font-extrabold', party.balance > 0 ? 'text-danger' : 'text-ink')}>{shekel(party.balance)}</div>
+          </div>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {(kind === 'customer' || isOwner) && (
+            <Button size="lg" onClick={() => onAction('voucher')}><HandCoins className="size-5" /> {kind === 'customer' ? 'سند قبض' : 'سند صرف'}</Button>
+          )}
+          {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('clearing')}><ArrowLeftRight className="size-5" /> سند مقاصة</Button>}
+          {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('edit')}><Pencil className="size-5" /> تعديل البيانات</Button>}
+        </div>
+      </Card>
+
+      <Card>
+        <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
+          <h3 className="me-auto text-xl font-bold">كشف الحساب</h3>
+          <label className="flex items-center gap-2 font-bold text-muted">من <Input type="date" className="h-11 w-44" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label className="flex items-center gap-2 font-bold text-muted">إلى <Input type="date" className="h-11 w-44" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+          <Button variant="outline" onClick={printStatement}><Printer className="size-5" /> طباعة A4</Button>
+          <Button variant="outline" onClick={printStatement} title="اختر «حفظ بصيغة PDF» في نافذة الطباعة"><FileText className="size-5" /> PDF</Button>
+          <Button variant="outline" onClick={() => void downloadFile(`${url}.xlsx?from=${from}&to=${to}`, `كشف-حساب-${party.name}.xlsx`).catch((e) => setError(e.message))}>
+            <FileSpreadsheet className="size-5" /> Excel
+          </Button>
+        </div>
+        <ErrorText>{error}</ErrorText>
+        {st.data && (
+          <table className="w-full text-base">
+            <thead className="bg-bar text-white">
+              <tr><th className="px-4 py-2.5 text-start">التاريخ</th><th className="px-3 py-2.5 text-start">المستند</th><th className="px-3 py-2.5 text-start">رقم</th><th className="px-3 py-2.5 text-start">البيان</th>
+                <th className="px-3 py-2.5 text-start">مدين</th><th className="px-3 py-2.5 text-start">دائن</th><th className="px-3 py-2.5 text-start">الرصيد</th></tr>
+            </thead>
+            <tbody>
+              <tr className="border-b border-border bg-canvas font-bold"><td className="px-4 py-2" colSpan={6}>رصيد افتتاحي للفترة</td><td className="px-3 py-2"><span className="num">{shekel(st.data.openingBalance)}</span></td></tr>
+              {st.data.rows.map((r) => (
+                <tr key={r.id} className="border-b border-border">
+                  <td className="px-4 py-2"><span className="num">{dateText(r.date)}</span></td>
+                  <td className="px-3 py-2 font-bold">{r.label}</td>
+                  <td className="px-3 py-2"><span className="num">{r.docNumber ?? ''}</span></td>
+                  <td className="px-3 py-2 text-muted">{r.description}</td>
+                  <td className="px-3 py-2"><span className="num">{r.debit ? shekel(r.debit) : ''}</span></td>
+                  <td className="px-3 py-2"><span className="num">{r.credit ? shekel(r.credit) : ''}</span></td>
+                  <td className="px-3 py-2"><span className={cn('num font-extrabold', r.balance > 0 && 'text-danger')}>{shekel(r.balance)}</span></td>
+                </tr>
+              ))}
+              <tr className="bg-canvas font-extrabold">
+                <td className="px-4 py-2.5" colSpan={4}>الإجمالي</td>
+                <td className="px-3 py-2.5"><span className="num">{shekel(st.data.totalDebit)}</span></td>
+                <td className="px-3 py-2.5"><span className="num">{shekel(st.data.totalCredit)}</span></td>
+                <td className="px-3 py-2.5"><span className={cn('num', st.data.closingBalance > 0 && 'text-danger')}>{shekel(st.data.closingBalance)}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        )}
+        {st.data?.rows.length === 0 && <p className="p-6 text-center text-muted">لا توجد حركات في هذه الفترة</p>}
+      </Card>
+    </div>
+  );
+}

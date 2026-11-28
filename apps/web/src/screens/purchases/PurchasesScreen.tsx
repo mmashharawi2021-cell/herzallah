@@ -1,0 +1,448 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, PackagePlus, RotateCcw, Save, X } from 'lucide-react';
+import { useState } from 'react';
+import { formatShekel, parseShekel } from '@herzallah/shared';
+import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
+import { Button } from '@/components/ui/button';
+import { Card, CardHeader } from '@/components/ui/card';
+import { Badge, Select, stopEnter, Tabs } from '@/components/ui/controls';
+import { Dialog } from '@/components/ui/dialog';
+import { ErrorText, Field, Input } from '@/components/ui/field';
+import { api, ApiError } from '@/lib/api';
+import { cn, dateText, shekel } from '@/lib/format';
+import type { PaymentMethod, ProductDetail, ProductRow, Supplier } from '@/lib/types';
+import { ProductPicker } from '../products/ProductPicker';
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const toText = (a: number) => formatShekel(a).replace(/,/g, '');
+const parse = (t: string) => {
+  try {
+    const v = parseShekel(t.trim() || '0');
+    return v >= 0 ? v : null;
+  } catch {
+    return null;
+  }
+};
+const errMsg = (e: unknown, f: string) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : f);
+
+interface CostChange {
+  productId: number;
+  name: string;
+  avgBefore: number;
+  avgAfter: number;
+  units: { id: number; name: string; factor: number; priceRetail: number; priceWholesale: number; priceSuperWholesale: number; costAfter: number }[];
+}
+
+type Tab = 'new' | 'list' | 'return';
+
+export function PurchasesScreen() {
+  const [tab, setTab] = useState<Tab>('new');
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-4">
+        <h1 className="text-3xl font-extrabold text-primary">المشتريات</h1>
+        <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: 'new', label: 'فاتورة شراء جديدة' }, { key: 'list', label: 'فواتير الشراء' }, { key: 'return', label: 'مرتجع مشتريات حر' }]} />
+      </div>
+      {tab === 'new' && <PurchaseForm />}
+      {tab === 'list' && <PurchasesList />}
+      {tab === 'return' && <FreePurchaseReturn />}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ new purchase
+
+interface Line {
+  key: number;
+  product: ProductDetail;
+  unitId: number;
+  qty: string;
+  cost: string;
+  expiry: string;
+}
+
+function unitCostHint(p: ProductDetail, factor: number) {
+  const last = p.lastCostAgorot && p.lastCostBaseQty ? Math.round((p.lastCostAgorot * factor) / p.lastCostBaseQty) : null;
+  const avg = p.avgCost ? p.avgCost * factor : null;
+  return { last, avg };
+}
+
+function PurchaseForm() {
+  const qc = useQueryClient();
+  const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => api<Supplier[]>('/api/suppliers') });
+  const [supplierId, setSupplierId] = useState('');
+  const [invoiceNo, setInvoiceNo] = useState('');
+  const [date, setDate] = useState(iso(new Date()));
+  const [lines, setLines] = useState<Line[]>([]);
+  const [discount, setDiscount] = useState('');
+  const [pay, setPay] = useState<{ lines: PaymentLineValue[]; totalIls: number; invalid: boolean }>({ lines: [], totalIls: 0, invalid: false });
+  const [error, setError] = useState<string>();
+  const [result, setResult] = useState<{ number: number; total: number; paid: number; costChanges: CostChange[] } | null>(null);
+  const [formKey, setFormKey] = useState(0);
+
+  const add = async (p: ProductRow) => {
+    const d = await api<ProductDetail>(`/api/products/${p.id}`);
+    const unit = d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
+    const { last } = unitCostHint(d, unit.factor);
+    setLines((ls) => [...ls, { key: Date.now(), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', expiry: '' }]);
+  };
+  const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
+  const lineTotal = (l: Line) => (parse(l.cost) ?? 0) * (Number(l.qty) || 0);
+  const subtotal = lines.reduce((a, l) => a + lineTotal(l), 0);
+  const disc = parse(discount) ?? 0;
+  const total = subtotal - disc;
+  const onAccount = total - pay.totalIls;
+
+  const save = useMutation({
+    mutationFn: () => {
+      if (!supplierId) throw new Error('اختر المورد');
+      if (lines.length === 0) throw new Error('أضف أصنافاً');
+      const body = {
+        supplierId: Number(supplierId), supplierInvoiceNo: invoiceNo || undefined, date, discount: disc, payments: pay.lines,
+        lines: lines.map((l) => {
+          const qty = Number(l.qty);
+          const cost = parse(l.cost);
+          if (!Number.isSafeInteger(qty) || qty < 1) throw new Error(`كمية غير صالحة في "${l.product.name}"`);
+          if (cost === null) throw new Error(`سعر شراء غير صالح في "${l.product.name}"`);
+          if (l.product.trackExpiry && !l.expiry) throw new Error(`أدخل تاريخ صلاحية "${l.product.name}"`);
+          return { productId: l.product.id, unitId: l.unitId, qty, unitCost: cost, expiryDate: l.expiry || null };
+        }),
+      };
+      if (pay.invalid) throw new Error('يوجد مبلغ دفع غير صالح');
+      if (pay.totalIls > total) throw new Error('المدفوع أكبر من إجمالي الفاتورة');
+      return api<{ number: number; total: number; paid: number; costChanges: CostChange[] }>('/api/purchases', { body });
+    },
+    onSuccess: (r) => {
+      setResult(r);
+      setLines([]);
+      setDiscount('');
+      setInvoiceNo('');
+      setError(undefined);
+      setFormKey((k) => k + 1);
+      void qc.invalidateQueries();
+    },
+    onError: (e) => setError(errMsg(e, 'تعذر الحفظ')),
+  });
+
+  return (
+    <div className="space-y-4" onKeyDown={stopEnter}>
+      <Card className="p-4">
+        <div className="grid grid-cols-4 gap-4">
+          <div className="col-span-2">
+            <Field label="المورد *">
+              <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+                <option value="">— اختر المورد —</option>
+                {suppliers.data?.map((s) => <option key={s.id} value={s.id}>{s.name} (له {formatShekel(s.balance)} ₪)</option>)}
+              </Select>
+            </Field>
+          </div>
+          <Field label="رقم فاتورة المورد"><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} /></Field>
+          <Field label="التاريخ"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        </div>
+      </Card>
+
+      <Card>
+        <div className="p-4"><ProductPicker onPick={(p) => void add(p)} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" /></div>
+        <table className="w-full text-base">
+          <thead className="bg-bar text-white">
+            <tr><th className="px-3 py-2.5 text-start">الصنف</th><th className="px-2 py-2.5 text-start">الوحدة</th><th className="px-2 py-2.5 text-start">الكمية</th>
+              <th className="px-2 py-2.5 text-start">سعر الشراء للوحدة</th><th className="px-2 py-2.5 text-start">للمقارنة</th><th className="px-2 py-2.5 text-start">الصلاحية</th><th className="px-2 py-2.5 text-start">الإجمالي</th><th className="w-10" /></tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => {
+              const unit = l.product.units.find((u) => u.id === l.unitId)!;
+              const hint = unitCostHint(l.product, unit.factor);
+              const cost = parse(l.cost);
+              const higher = cost !== null && hint.last !== null && cost > hint.last;
+              return (
+                <tr key={l.key} className="border-b border-border align-top">
+                  <td className="px-3 py-2 font-bold">{l.product.name}<div className="text-sm font-normal text-muted">المتوفر: {l.product.qtyText}</div></td>
+                  <td className="px-2 py-2">
+                    <Select className="h-11 w-36" value={l.unitId} onChange={(e) => {
+                      const u = l.product.units.find((x) => x.id === Number(e.target.value))!;
+                      const h = unitCostHint(l.product, u.factor);
+                      patch(l.key, { unitId: u.id, cost: h.last ? toText(h.last) : l.cost });
+                    }}>
+                      {l.product.units.map((u) => <option key={u.id} value={u.id}>{u.name}{u.factor > 1 ? ` ×${u.factor}` : ''}</option>)}
+                    </Select>
+                  </td>
+                  <td className="px-2 py-2"><Input className="h-11 w-24 text-right" dir="ltr" inputMode="numeric" value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} /></td>
+                  <td className="px-2 py-2"><Input className={cn('h-11 w-32 text-right num', cost === null && 'border-danger', higher && 'border-warn')} dir="ltr" inputMode="decimal" value={l.cost} onChange={(e) => patch(l.key, { cost: e.target.value })} /></td>
+                  <td className="px-2 py-2 text-sm">
+                    <div>آخر شراء: <b className="num">{hint.last !== null ? shekel(hint.last) : '—'}</b></div>
+                    <div className="text-muted">التكلفة الحالية: <span className="num">{hint.avg !== null ? shekel(hint.avg) : '—'}</span></div>
+                    {higher && <Badge tone="warn">أغلى من آخر شراء</Badge>}
+                  </td>
+                  <td className="px-2 py-2">{l.product.trackExpiry ? <Input type="date" className="h-11 w-44" value={l.expiry} onChange={(e) => patch(l.key, { expiry: e.target.value })} /> : <span className="text-muted">—</span>}</td>
+                  <td className="px-2 py-2"><span className="num font-extrabold">{shekel(lineTotal(l))}</span></td>
+                  <td className="px-2 py-2"><Button variant="ghost" size="icon" className="text-danger" aria-label="حذف" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}><X className="size-5" /></Button></td>
+                </tr>
+              );
+            })}
+            {lines.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-muted">ابحث عن صنف لإضافته لفاتورة الشراء</td></tr>}
+          </tbody>
+        </table>
+      </Card>
+
+      <div className="grid grid-cols-[1.4fr_1fr] gap-4">
+        <Card>
+          <CardHeader title="الدفع (اتركه فارغاً لتكون الفاتورة آجلة على المورد)" />
+          <div className="p-4"><PaymentLines key={formKey} onChange={setPay} /></div>
+        </Card>
+        <Card className="space-y-2 p-4 text-lg font-semibold">
+          <div className="flex justify-between border-b border-dashed border-border py-1.5"><span>الإجمالي</span><span className="num">{shekel(subtotal)}</span></div>
+          <div className="flex items-center justify-between py-1"><span>خصم الفاتورة</span><Input className="h-10 w-32 text-right num" dir="ltr" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" /></div>
+          <div className="flex items-center justify-between rounded-xl bg-bar px-4 py-2.5 text-white"><span className="text-xl font-bold">الصافي</span><b className="num text-3xl font-extrabold">{shekel(total)}</b></div>
+          <div className="flex justify-between py-1"><span>المدفوع</span><span className="num">{shekel(pay.totalIls)}</span></div>
+          <div className="flex justify-between py-1"><span>المتبقي على الحساب</span><span className={cn('num', onAccount > 0 && 'text-danger')}>{shekel(onAccount)}</span></div>
+          <ErrorText>{error}</ErrorText>
+          <Button size="xl" className="w-full" disabled={save.isPending} onClick={() => save.mutate()}><Save className="size-6" /> حفظ فاتورة الشراء</Button>
+        </Card>
+      </div>
+
+      {result && <CostChangesDialog result={result} onClose={() => setResult(null)} />}
+    </div>
+  );
+}
+
+/** After a purchase: optional review of products whose average cost changed (no automatic price change). */
+function CostChangesDialog({ result, onClose }: { result: { number: number; total: number; paid: number; costChanges: CostChange[] }; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [prices, setPrices] = useState<Record<number, Record<'priceRetail' | 'priceWholesale' | 'priceSuperWholesale', string>>>(() =>
+    Object.fromEntries(result.costChanges.flatMap((c) => c.units.map((u) => [u.id, { priceRetail: toText(u.priceRetail), priceWholesale: toText(u.priceWholesale), priceSuperWholesale: toText(u.priceSuperWholesale) }]))));
+  const [saved, setSaved] = useState<number[]>([]);
+  const [error, setError] = useState<string>();
+  const saveProduct = async (c: CostChange) => {
+    try {
+      const units = c.units.map((u) => {
+        const p = prices[u.id]!;
+        const vals = [p.priceRetail, p.priceWholesale, p.priceSuperWholesale].map(parse);
+        if (vals.some((v) => v === null)) throw new Error(`سعر غير صالح في "${c.name}"`);
+        return { id: u.id, priceRetail: vals[0]!, priceWholesale: vals[1]!, priceSuperWholesale: vals[2]! };
+      });
+      await api(`/api/products/${c.productId}/prices`, { method: 'PATCH', body: { units } });
+      setSaved((s) => [...s, c.productId]);
+      setError(undefined);
+      void qc.invalidateQueries({ queryKey: ['products'] });
+    } catch (e) {
+      setError(errMsg(e, 'تعذر الحفظ'));
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={`تم حفظ فاتورة الشراء رقم ${result.number}`}
+      description={`الإجمالي ${shekel(result.total)} · المدفوع ${shekel(result.paid)} · على الحساب ${shekel(result.total - result.paid)}`} className="w-[min(1100px,calc(100vw-32px))]">
+      {result.costChanges.length === 0 ? (
+        <p className="text-lg text-muted">لم تتغير تكلفة أي صنف.</p>
+      ) : (
+        <>
+          <p className="mb-3 flex items-center gap-2 rounded-xl bg-warn-bg px-4 py-3 font-bold text-warn">
+            <AlertTriangle className="size-5" /> تغيّرت تكلفة {result.costChanges.length} صنفاً بالمتوسط المرجح. راجع أسعار البيع إن أردت — لا يتغير شيء تلقائياً.
+          </p>
+          <div className="max-h-[55vh] space-y-3 overflow-y-auto" onKeyDown={stopEnter}>
+            {result.costChanges.map((c) => (
+              <div key={c.productId} className="rounded-xl border border-border p-3">
+                <div className="mb-2 flex flex-wrap items-center gap-3">
+                  <b className="text-lg">{c.name}</b>
+                  <span className="text-muted">تكلفة الوحدة الأساسية: <span className="num">{shekel(c.avgBefore)}</span> ← <b className="num text-ink">{shekel(c.avgAfter)}</b></span>
+                  <div className="ms-auto">{saved.includes(c.productId) ? <Badge tone="primary">حُفظت الأسعار</Badge> : <Button variant="outline" onClick={() => void saveProduct(c)}><Save className="size-4" /> حفظ الأسعار</Button>}</div>
+                </div>
+                <table className="w-full text-base">
+                  <thead className="text-muted"><tr><th className="py-1 text-start">الوحدة</th><th className="py-1 text-start">التكلفة الجديدة</th><th className="py-1 text-start">مفرق</th><th className="py-1 text-start">جملة</th><th className="py-1 text-start">جملة الجملة</th></tr></thead>
+                  <tbody>
+                    {c.units.map((u) => (
+                      <tr key={u.id}>
+                        <td className="py-1 font-bold">{u.name}</td>
+                        <td className="py-1"><span className="num">{shekel(u.costAfter)}</span></td>
+                        {(['priceRetail', 'priceWholesale', 'priceSuperWholesale'] as const).map((k) => {
+                          const v = parse(prices[u.id]![k]);
+                          return (
+                            <td key={k} className="py-1">
+                              <Input className={cn('h-10 w-28 text-right num', v !== null && v < u.costAfter && 'border-danger')} dir="ltr" value={prices[u.id]![k]}
+                                onChange={(e) => setPrices((p) => ({ ...p, [u.id]: { ...p[u.id]!, [k]: e.target.value } }))} />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="mt-3"><ErrorText>{error}</ErrorText></div>
+      <div className="mt-4 flex justify-end"><Button size="lg" onClick={onClose}>تم</Button></div>
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ purchases list + return from invoice
+
+interface PurchaseRow { id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }
+interface PurchaseDetail {
+  id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; subtotal: number; discount: number; total: number; paid: number; user: string;
+  items: { id: number; productName: string; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; total: number; expiryDate: string | null; returnedBase: number }[];
+}
+
+function PurchasesList() {
+  const now = new Date();
+  const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
+  const [to, setTo] = useState(iso(now));
+  const [open, setOpen] = useState<number | null>(null);
+  const list = useQuery({ queryKey: ['purchases', from, to], queryFn: () => api<PurchaseRow[]>(`/api/purchases?from=${from}&to=${to}`) });
+  return (
+    <Card>
+      <div className="flex items-center gap-3 border-b border-border p-4">
+        <label className="flex items-center gap-2 font-bold text-muted">من <Input type="date" className="h-11 w-44" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="flex items-center gap-2 font-bold text-muted">إلى <Input type="date" className="h-11 w-44" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+      </div>
+      <table className="w-full text-base">
+        <thead className="bg-bar text-white"><tr><th className="px-4 py-2.5 text-start">رقم</th><th className="px-3 py-2.5 text-start">التاريخ</th><th className="px-3 py-2.5 text-start">المورد</th><th className="px-3 py-2.5 text-start">فاتورة المورد</th><th className="px-3 py-2.5 text-start">الإجمالي</th><th className="px-3 py-2.5 text-start">المدفوع</th><th className="px-3 py-2.5 text-start">على الحساب</th></tr></thead>
+        <tbody>
+          {list.data?.map((p) => (
+            <tr key={p.id} onClick={() => setOpen(p.id)} className="cursor-pointer border-b border-border hover:bg-warn-bg/60">
+              <td className="px-4 py-2 font-bold"><span className="num">{p.number}</span> {p.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}</td>
+              <td className="px-3 py-2"><span className="num">{dateText(p.date)}</span></td>
+              <td className="px-3 py-2 font-bold">{p.supplier}</td>
+              <td className="px-3 py-2 text-muted">{p.supplierInvoiceNo ?? '—'}</td>
+              <td className="px-3 py-2"><span className="num font-extrabold">{shekel(p.total)}</span></td>
+              <td className="px-3 py-2"><span className="num">{shekel(p.paid)}</span></td>
+              <td className="px-3 py-2"><span className={cn('num', p.total - p.paid > 0 && 'font-bold text-danger')}>{shekel(p.total - p.paid)}</span></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {list.data?.length === 0 && <p className="p-6 text-center text-muted">لا توجد فواتير شراء في هذه الفترة</p>}
+      {open !== null && <PurchaseDetailDialog id={open} onClose={() => setOpen(null)} />}
+    </Card>
+  );
+}
+
+function RefundFields({ refund, setRefund, methodId, setMethodId }: { refund: string; setRefund: (v: string) => void; methodId: string; setMethodId: (v: string) => void }) {
+  const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
+  return (
+    <div className="flex flex-wrap items-end gap-3">
+      <Field label="القيمة"><Select className="w-64" value={refund} onChange={(e) => setRefund(e.target.value)}><option value="account">تُخصم من المستحق للمورد</option><option value="cash">المورد يرد المبلغ لصندوق</option></Select></Field>
+      {refund === 'cash' && (
+        <Field label="الصندوق"><Select className="w-56" value={methodId} onChange={(e) => setMethodId(e.target.value)}>
+          {methods.data?.filter((m) => m.kind !== 'credit' && m.currency === 'ILS').map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </Select></Field>
+      )}
+    </div>
+  );
+}
+
+function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const d = useQuery({ queryKey: ['purchase', id], queryFn: () => api<PurchaseDetail>(`/api/purchases/${id}`) });
+  const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
+  const [returning, setReturning] = useState(false);
+  const [qty, setQty] = useState<Record<number, string>>({});
+  const [refund, setRefund] = useState('account');
+  const [methodId, setMethodId] = useState('');
+  const [error, setError] = useState<string>();
+  const [done, setDone] = useState<string>();
+  const p = d.data;
+  const submit = async () => {
+    if (!p) return;
+    const lines = p.items.filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({ purchaseItemId: i.id, qty: Number(qty[i.id]) }));
+    if (lines.length === 0) return setError('أدخل كميات المرتجع');
+    try {
+      const mId = Number(methodId || methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS')?.id);
+      const r = await api<{ number: number; total: number }>('/api/purchase-returns', { body: { purchaseId: p.id, supplierId: p.supplierId, lines, refund: refund === 'cash' ? { type: 'cash', methodId: mId } : { type: 'account' } } });
+      setDone(`مرتجع مشتريات رقم ${r.number} بقيمة ${shekel(r.total)}`);
+      setReturning(false);
+      setQty({});
+      setError(undefined);
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر الحفظ'));
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={p ? `فاتورة شراء رقم ${p.number} — ${p.supplier}` : '…'}
+      description={p ? `التاريخ ${dateText(p.date)} · فاتورة المورد ${p.supplierInvoiceNo ?? '—'} · الإجمالي ${shekel(p.total)} · المدفوع ${shekel(p.paid)}` : undefined} className="w-[min(1000px,calc(100vw-32px))]">
+      {p && (
+        <>
+          <table className="w-full text-base" onKeyDown={stopEnter}>
+            <thead className="border-b-2 border-border text-muted"><tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">الكمية</th><th className="py-2 text-start">السعر</th><th className="py-2 text-start">الإجمالي</th><th className="py-2 text-start">الصلاحية</th><th className="py-2 text-start">مُرتجع</th>{returning && <th className="py-2 text-start">كمية المرتجع</th>}</tr></thead>
+            <tbody>
+              {p.items.map((i) => {
+                const left = (i.baseQty - i.returnedBase) / i.factor;
+                return (
+                  <tr key={i.id} className="border-b border-border">
+                    <td className="py-2 font-bold">{i.productName}</td><td className="py-2">{i.unitName}</td><td className="py-2">{i.qty}</td>
+                    <td className="py-2"><span className="num">{shekel(i.unitCost)}</span></td><td className="py-2"><span className="num">{shekel(i.total)}</span></td>
+                    <td className="py-2">{i.expiryDate ? <span className="num">{dateText(i.expiryDate)}</span> : '—'}</td>
+                    <td className="py-2 text-muted">{i.returnedBase ? i.returnedBase / i.factor : '—'}</td>
+                    {returning && <td className="py-2"><Input className="h-10 w-24 text-right" dir="ltr" disabled={left <= 0} placeholder={`≤ ${Math.floor(left)}`} value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} /></td>}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {done && <p className="mt-3 rounded-xl bg-primary/10 px-4 py-2 font-bold text-primary">{done}</p>}
+          <div className="mt-3"><ErrorText>{error}</ErrorText></div>
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
+            {returning ? <RefundFields refund={refund} setRefund={setRefund} methodId={methodId} setMethodId={setMethodId} /> : <span />}
+            {returning
+              ? <Button size="lg" onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ مرتجع المشتريات</Button>
+              : <Button size="lg" variant="outline" onClick={() => setReturning(true)}><RotateCcw className="size-5" /> مرتجع للمورد من هذه الفاتورة</Button>}
+          </div>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ free purchase return
+
+function FreePurchaseReturn() {
+  const qc = useQueryClient();
+  const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => api<Supplier[]>('/api/suppliers') });
+  const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
+  const [supplierId, setSupplierId] = useState('');
+  const [lines, setLines] = useState<{ product: ProductRow; unitId: number; qty: string }[]>([]);
+  const [refund, setRefund] = useState('account');
+  const [methodId, setMethodId] = useState('');
+  const [error, setError] = useState<string>();
+  const [done, setDone] = useState<string>();
+  const submit = async () => {
+    try {
+      if (!supplierId) throw new Error('اختر المورد');
+      const body = lines.map((l) => ({ productId: l.product.id, unitId: l.unitId, qty: Number(l.qty) }));
+      if (body.length === 0 || body.some((l) => !Number.isSafeInteger(l.qty) || l.qty < 1)) throw new Error('أدخل الأصناف والكميات');
+      const mId = Number(methodId || methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS')?.id);
+      const r = await api<{ number: number; total: number }>('/api/purchase-returns', { body: { supplierId: Number(supplierId), lines: body, refund: refund === 'cash' ? { type: 'cash', methodId: mId } : { type: 'account' } } });
+      setDone(`مرتجع مشتريات رقم ${r.number} بقيمة ${shekel(r.total)} (بآخر سعر شراء)`);
+      setLines([]);
+      setError(undefined);
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر الحفظ'));
+    }
+  };
+  return (
+    <Card className="max-w-4xl space-y-4 p-5" onKeyDown={stopEnter}>
+      <p className="text-muted">لإرجاع بضاعة لمورد دون تحديد فاتورة الشراء. تُحسب القيمة بآخر سعر شراء للصنف.</p>
+      <Field label="المورد"><Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}><option value="">— اختر المورد —</option>{suppliers.data?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></Field>
+      <ProductPicker onPick={(p) => setLines((ls) => [...ls, { product: p, unitId: p.units[p.units.length - 1]!.id, qty: '1' }])} />
+      {lines.map((l, k) => (
+        <div key={k} className="flex items-center gap-3">
+          <span className="flex-1 font-bold">{l.product.name} <span className="text-sm font-normal text-muted">المتوفر {l.product.qtyText}</span></span>
+          <Select className="h-11 w-40" value={l.unitId} onChange={(e) => setLines((ls) => ls.map((x, j) => (j === k ? { ...x, unitId: Number(e.target.value) } : x)))}>
+            {l.product.units.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </Select>
+          <Input className="h-11 w-24 text-right" dir="ltr" value={l.qty} onChange={(e) => setLines((ls) => ls.map((x, j) => (j === k ? { ...x, qty: e.target.value } : x)))} />
+          <Button variant="ghost" size="icon" className="text-danger" onClick={() => setLines((ls) => ls.filter((_, j) => j !== k))}><X className="size-5" /></Button>
+        </div>
+      ))}
+      <RefundFields refund={refund} setRefund={setRefund} methodId={methodId} setMethodId={setMethodId} />
+      {done && <p className="rounded-xl bg-primary/10 px-4 py-2 font-bold text-primary">{done}</p>}
+      <ErrorText>{error}</ErrorText>
+      <Button size="lg" onClick={() => void submit()}><PackagePlus className="size-5" /> حفظ مرتجع المشتريات</Button>
+    </Card>
+  );
+}

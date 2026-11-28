@@ -12,9 +12,9 @@ const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
   { key: 'pos', label: 'نقطة البيع', icon: ShoppingCart, ready: true },
   { key: 'products', label: 'الأصناف', icon: Package, ready: true },
-  { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: false },
-  { key: 'customers', label: 'العملاء', icon: Users, ready: false },
-  { key: 'suppliers', label: 'الموردين', icon: Truck, ready: false },
+  { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: true, ownerOnly: true },
+  { key: 'customers', label: 'العملاء', icon: Users, ready: true },
+  { key: 'suppliers', label: 'الموردين', icon: Truck, ready: true, ownerOnly: true },
   { key: 'cash', label: 'الصندوق', icon: Coins, ready: false },
   { key: 'reports', label: 'التقارير', icon: BarChart3, ready: false, ownerOnly: true },
 ] as const;

@@ -39,7 +39,7 @@ describe('database', () => {
   it('creates every table of the schema', () => {
     expect(tables().sort()).toEqual(
       [
-        'audit_log', 'backups', 'batches', 'box_transfers', 'cash_sessions', 'cash_transactions', 'categories',
+        'audit_log', 'backups', 'batches', 'box_transfers', 'cash_sessions', 'cash_transactions', 'categories', 'clearing_vouchers',
         'customers', 'doc_sequences', 'exchange_rates', 'expense_categories', 'expenses', 'invoice_item_batches',
         'party_ledger', 'payment_methods', 'product_units', 'products', 'purchase_invoices', 'purchase_items',
         'purchase_return_items', 'purchase_returns', 'return_item_batches', 'sales_invoice_items', 'sales_invoices',

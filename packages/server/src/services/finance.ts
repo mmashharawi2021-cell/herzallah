@@ -1,7 +1,7 @@
-import { eq } from 'drizzle-orm';
-import { sum, type Agorot } from '@herzallah/shared';
-import { customers, expenses, suppliers, vouchers } from '../db/schema';
-import { recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
+import { eq, sql } from 'drizzle-orm';
+import { sum, type Agorot, type Currency } from '@herzallah/shared';
+import { auditLog, clearingVouchers, customers, expenses, suppliers, vouchers } from '../db/schema';
+import { getOpenSession, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { nextNumber } from './sequences';
@@ -81,4 +81,98 @@ export function postExpense(
     recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'expense', docId: id, userId: input.userId, payments });
     return { id, number, amount };
   });
+}
+
+/**
+ * سند مقاصة: the customer transfers money directly to one of the shop's suppliers (bank app / wallet).
+ * One document → customer credited (owes less) and supplier debited (the shop owes less).
+ * Deliberately writes NO cash_transactions row: no shop box is involved, so the daily close is unaffected.
+ */
+export function postClearing(
+  db: DbLike,
+  input: { customerId: number; supplierId: number; amount: Agorot; reference?: string; date?: string; notes?: string; userId: number },
+): { id: number; number: number; amount: Agorot } {
+  if (!Number.isSafeInteger(input.amount) || input.amount <= 0) throw new BusinessError('مبلغ المقاصة يجب أن يكون أكبر من صفر', 'clearing.amount');
+  return db.transaction((tx) => {
+    const customer = tx.select().from(customers).where(eq(customers.id, input.customerId)).get();
+    if (!customer) throw new BusinessError('العميل غير موجود', 'customer.not_found');
+    if (customer.isWalkIn) throw new BusinessError('المقاصة تكون لعميل مسجل', 'clearing.walk_in');
+    const supplier = tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get();
+    if (!supplier) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+    const date = input.date ?? today();
+    const number = nextNumber(tx, 'clearing');
+    const sessionId = getOpenSession(tx)?.id ?? null;
+    const id = tx.insert(clearingVouchers).values({
+      number, customerId: customer.id, supplierId: supplier.id, date, amount: input.amount, reference: input.reference?.trim() || null,
+      sessionId, userId: input.userId, notes: input.notes ?? null,
+    }).returning({ id: clearingVouchers.id }).get().id;
+    const ref = input.reference?.trim() ? ` — حوالة ${input.reference.trim()}` : '';
+    postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'clearing', docId: id, credit: input.amount, description: `سند مقاصة ${number}: تحويل مباشر للمورد ${supplier.name}${ref}`, sessionId, userId: input.userId });
+    postLedger(tx, { partyType: 'supplier', partyId: supplier.id, date, docType: 'clearing', docId: id, debit: input.amount, description: `سند مقاصة ${number}: تحويل مباشر من العميل ${customer.name}${ref}`, sessionId, userId: input.userId });
+    tx.insert(auditLog).values({ userId: input.userId, sessionId, action: 'voucher.clearing', entity: 'clearing_voucher', entityId: id, after: { number, customer: customer.name, supplier: supplier.name, amount: input.amount, reference: input.reference ?? null } }).run();
+    return { id, number, amount: input.amount };
+  });
+}
+
+/** Balance of a party right after a given ledger document (for printing "الرصيد بعد السند"). */
+function balanceAfter(db: DbLike, partyType: 'customer' | 'supplier', partyId: number, docType: string, docId: number): Agorot {
+  const last = db.get<{ id: number | null }>(sql`SELECT MAX(id) AS id FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND doc_type = ${docType} AND doc_id = ${docId}`).id;
+  if (!last) return 0;
+  const v = db.get<{ v: number | null }>(sql`SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND id <= ${last}`).v ?? 0;
+  return partyType === 'customer' ? v : -v;
+}
+
+export interface VoucherDetail {
+  id: number;
+  type: 'receipt' | 'payment';
+  number: number;
+  date: string;
+  createdAt: number;
+  party: { type: 'customer' | 'supplier'; id: number; name: string; phone: string | null } | null;
+  amountIls: Agorot;
+  lines: { method: string; currency: Currency; amount: number; rateMicro: number; ilsAmount: Agorot; reference: string | null }[];
+  balanceAfter: Agorot | null;
+  user: string;
+  notes: string | null;
+}
+
+export function getVoucherDetail(db: DbLike, id: number): VoucherDetail {
+  const v = db.get<{ id: number; type: 'receipt' | 'payment'; number: number; date: string; createdAt: number; partyType: 'customer' | 'supplier' | null; partyId: number | null; amountIls: number; user: string; notes: string | null } | undefined>(sql`
+    SELECT v.id, v.type, v.number, v.date, v.created_at AS createdAt, v.party_type AS partyType, v.party_id AS partyId, v.amount_ils AS amountIls, u.name AS user, v.notes
+    FROM vouchers v JOIN users u ON u.id = v.user_id WHERE v.id = ${id}`);
+  if (!v) throw new BusinessError('السند غير موجود', 'voucher.not_found');
+  const party = v.partyType && v.partyId
+    ? { type: v.partyType, id: v.partyId, ...db.get<{ name: string; phone: string | null }>(sql.raw(`SELECT name, phone FROM ${v.partyType === 'customer' ? 'customers' : 'suppliers'} WHERE id = ${Number(v.partyId)}`)) }
+    : null;
+  const lines = db.all<VoucherDetail['lines'][number]>(sql`
+    SELECT m.name AS method, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro, t.ils_amount AS ilsAmount, t.reference
+    FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id WHERE t.doc_type = ${v.type} AND t.doc_id = ${id} ORDER BY t.id`);
+  const { partyType, partyId, ...rest } = v;
+  return { ...rest, party, lines, balanceAfter: partyType && partyId ? balanceAfter(db, partyType, partyId, v.type, id) : null };
+}
+
+export interface ClearingDetail {
+  id: number;
+  number: number;
+  date: string;
+  createdAt: number;
+  amount: Agorot;
+  reference: string | null;
+  customer: { id: number; name: string; balanceAfter: Agorot };
+  supplier: { id: number; name: string; balanceAfter: Agorot };
+  user: string;
+  notes: string | null;
+}
+
+export function getClearingDetail(db: DbLike, id: number): ClearingDetail {
+  const c = db.get<{ id: number; number: number; date: string; createdAt: number; amount: number; reference: string | null; customerId: number; customerName: string; supplierId: number; supplierName: string; user: string; notes: string | null } | undefined>(sql`
+    SELECT cv.id, cv.number, cv.date, cv.created_at AS createdAt, cv.amount, cv.reference, cv.customer_id AS customerId, c.name AS customerName,
+      cv.supplier_id AS supplierId, s.name AS supplierName, u.name AS user, cv.notes
+    FROM clearing_vouchers cv JOIN customers c ON c.id = cv.customer_id JOIN suppliers s ON s.id = cv.supplier_id JOIN users u ON u.id = cv.user_id WHERE cv.id = ${id}`);
+  if (!c) throw new BusinessError('سند المقاصة غير موجود', 'clearing.not_found');
+  return {
+    id: c.id, number: c.number, date: c.date, createdAt: c.createdAt, amount: c.amount, reference: c.reference, user: c.user, notes: c.notes,
+    customer: { id: c.customerId, name: c.customerName, balanceAfter: balanceAfter(db, 'customer', c.customerId, 'clearing', id) },
+    supplier: { id: c.supplierId, name: c.supplierName, balanceAfter: balanceAfter(db, 'supplier', c.supplierId, 'clearing', id) },
+  };
 }

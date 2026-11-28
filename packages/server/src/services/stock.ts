@@ -165,3 +165,50 @@ export function returnStock(
     db.update(batches).set({ qtyRemaining: sql`${batches.qtyRemaining} + ${a.qtyBase}` }).where(eq(batches.id, a.batchId)).run();
   }
 }
+
+/** Takes `baseQty` from expiry batches: the given batch first (if it holds enough), otherwise FEFO. */
+export function consumeBatches(db: DbLike, productId: number, baseQty: number, preferBatchId?: number | null): BatchAllocation[] {
+  const open = db.select().from(batches).where(and(eq(batches.productId, productId), gt(batches.qtyRemaining, 0)))
+    .orderBy(sql`${batches.expiryDate} IS NULL`, asc(batches.expiryDate), asc(batches.id)).all();
+  const preferred = preferBatchId ? open.find((b) => b.id === preferBatchId) : undefined;
+  const ordered = preferred && preferred.qtyRemaining >= baseQty ? [preferred] : open;
+  const out: BatchAllocation[] = [];
+  let need = baseQty;
+  for (const b of ordered) {
+    if (need === 0) break;
+    const take = Math.min(need, b.qtyRemaining);
+    db.update(batches).set({ qtyRemaining: b.qtyRemaining - take }).where(eq(batches.id, b.id)).run();
+    out.push({ batchId: b.id, qtyBase: take });
+    need -= take;
+  }
+  return out;
+}
+
+/**
+ * Purchase return: goods leave stock at their purchase value (what the supplier credits), not at the
+ * average, so supplier balance and stock value stay consistent. If that empties the stock or would make
+ * the value negative, the residue is booked as a cost_variance movement. Never allows negative stock.
+ */
+export function removeStockAtValue(
+  db: DbLike,
+  input: { productId: number; baseQty: number; value: Agorot; refType: string; refId: number; userId: number; preferBatchId?: number | null },
+): { allocations: BatchAllocation[]; variance: Agorot } {
+  const p = loadProduct(db, input.productId);
+  if (input.baseQty > p.stockQty) throw new BusinessError(`الكمية المرتجعة أكبر من المتوفر من "${p.name}" (${p.stockQty})`, 'stock.insufficient');
+  const qty = p.stockQty - input.baseQty;
+  let value = p.stockValue - input.value;
+  let variance = 0;
+  if (qty === 0 || value < 0) {
+    variance = value; // positive: value left with no stock → loss; negative: removed more than held → gain
+    value = qty === 0 ? 0 : 0;
+  }
+  recordMovement(db, {
+    productId: p.id, type: 'purchase_return', refType: input.refType, refId: input.refId,
+    qtyBase: -input.baseQty, value: -input.value, qtyAfter: qty, valueAfter: p.stockValue - input.value, userId: input.userId,
+  });
+  if (variance !== 0) {
+    recordMovement(db, { productId: p.id, type: 'cost_variance', refType: input.refType, refId: input.refId, qtyBase: 0, value: -variance, qtyAfter: qty, valueAfter: value, userId: input.userId });
+  }
+  db.update(products).set({ stockQty: qty, stockValue: value }).where(eq(products.id, p.id)).run();
+  return { allocations: p.trackExpiry ? consumeBatches(db, p.id, input.baseQty, input.preferBatchId) : [], variance };
+}

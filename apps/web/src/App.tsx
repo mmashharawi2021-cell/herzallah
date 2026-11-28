@@ -4,7 +4,9 @@ import { useTheme } from '@/lib/theme';
 import { AppShell, type ScreenKey } from '@/screens/AppShell';
 import { DashboardScreen } from '@/screens/DashboardScreen';
 import { LoginScreen } from '@/screens/LoginScreen';
+import { PartiesScreen } from '@/screens/parties/PartiesScreen';
 import { PosScreen } from '@/screens/pos/PosScreen';
+import { PurchasesScreen } from '@/screens/purchases/PurchasesScreen';
 import { ProductsScreen } from '@/screens/products/ProductsScreen';
 import { SessionGate } from '@/screens/SessionGate';
 
@@ -21,6 +23,9 @@ export function App() {
         {screen === 'dashboard' && <DashboardScreen />}
         {screen === 'pos' && <PosScreen />}
         {screen === 'products' && <ProductsScreen />}
+        {screen === 'customers' && <PartiesScreen key="customers" kind="customer" />}
+        {screen === 'suppliers' && <PartiesScreen key="suppliers" kind="supplier" />}
+        {screen === 'purchases' && <PurchasesScreen />}
       </SessionGate>
     </AppShell>
   );

@@ -210,3 +210,65 @@ export interface ReturnDetail {
   total: number;
   notes: string | null;
 }
+
+export interface VoucherDetail {
+  id: number;
+  type: 'receipt' | 'payment';
+  number: number;
+  date: string;
+  createdAt: number;
+  party: { type: 'customer' | 'supplier'; id: number; name: string; phone: string | null } | null;
+  amountIls: number;
+  lines: { method: string; currency: Currency; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
+  balanceAfter: number | null;
+  user: string;
+  notes: string | null;
+}
+
+export interface ClearingDetail {
+  id: number;
+  number: number;
+  date: string;
+  createdAt: number;
+  amount: number;
+  reference: string | null;
+  customer: { id: number; name: string; balanceAfter: number };
+  supplier: { id: number; name: string; balanceAfter: number };
+  user: string;
+  notes: string | null;
+}
+
+export interface StatementRow {
+  id: number;
+  date: string;
+  docType: string;
+  label: string;
+  docNumber: number | null;
+  description: string | null;
+  debit: number;
+  credit: number;
+  balance: number;
+}
+
+export interface Statement {
+  partyType: 'customer' | 'supplier';
+  party: { id: number; name: string; phone?: string | null; creditLimit?: number; priceTier?: PriceTier };
+  from: string | null;
+  to: string | null;
+  openingBalance: number;
+  rows: StatementRow[];
+  totalDebit: number;
+  totalCredit: number;
+  closingBalance: number;
+}
+
+export interface Supplier {
+  id: number;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  active: boolean;
+  openingBalance: number;
+  balance: number;
+  notes: string | null;
+}

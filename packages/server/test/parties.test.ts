@@ -1,0 +1,236 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import ExcelJS from 'exceljs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type Database from 'better-sqlite3';
+import type { FastifyInstance } from 'fastify';
+import { openDb, type Db } from '../src/db/client';
+import { buildApp } from '../src/http/app';
+import { addDays, today } from '../src/services/context';
+import { DEFAULT_PINS } from '../src/seed/defaults';
+import { seedDemo } from '../src/seed/demo';
+
+let dir: string;
+let db: Db;
+let sqlite: Database.Database;
+let app: FastifyInstance;
+let owner: string;
+let cashier: string;
+
+const one = <T>(q: string, ...p: unknown[]) => sqlite.prepare(q).get(...p) as T;
+const all = <T>(q: string, ...p: unknown[]) => sqlite.prepare(q).all(...p) as T[];
+async function login(role: 'owner' | 'cashier') {
+  const users = (await app.inject({ method: 'GET', url: '/api/auth/users' })).json() as { id: number; role: string }[];
+  return (await app.inject({ method: 'POST', url: '/api/auth/login', payload: { userId: users.find((u) => u.role === role)!.id, pin: DEFAULT_PINS[role] } })).json().token as string;
+}
+const call = (token: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) =>
+  app.inject({ method, url, payload: payload as object, headers: { authorization: `Bearer ${token}` } });
+
+beforeEach(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'herzallah-parties-'));
+  ({ db, sqlite } = openDb(path.join(dir, 'shop.db')));
+  seedDemo(db);
+  app = buildApp(db);
+  owner = await login('owner');
+  cashier = await login('cashier');
+});
+afterEach(async () => {
+  await app.close();
+  sqlite.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const cust = (name: string) => one<{ id: number }>(`SELECT id FROM customers WHERE name=?`, name).id;
+const supp = (name: string) => one<{ id: number }>(`SELECT id FROM suppliers WHERE name=?`, name).id;
+const method = (name: string) => one<{ id: number }>(`SELECT id FROM payment_methods WHERE name=?`, name).id;
+const AMAL = 'سوبرماركت الأمل';
+const NOUR_DIST = 'موزع النور للمنظفات';
+const SUPPLIER_A = 'شركة النور للتوزيع';
+const SUPPLIER_B = 'مصنع الأمل للمنظفات';
+const cashCount = () => one<{ n: number }>(`SELECT COUNT(*) n FROM cash_transactions`).n;
+const boxes = async () => ((await call(owner, 'GET', '/api/session')).json().boxes as { methodId: number; expected: number }[]).map((b) => [b.methodId, b.expected]);
+
+describe('clearing voucher (customer pays the supplier directly)', () => {
+  it('credits the customer, debits the supplier, touches no box, and the daily close still balances', async () => {
+    const c = cust(NOUR_DIST);
+    const s = supp(SUPPLIER_B);
+    const customerBefore = (await call(owner, 'GET', `/api/customers/${c}/statement`)).json().closingBalance;
+    const supplierBefore = (await call(owner, 'GET', `/api/suppliers/${s}/statement`)).json().closingBalance;
+    const txBefore = cashCount();
+    const boxesBefore = await boxes();
+
+    const r = await call(owner, 'POST', '/api/vouchers/clearing', { customerId: c, supplierId: s, amount: 250000, reference: 'BOP-99812' });
+    expect(r.statusCode).toBe(200);
+    const v = r.json();
+    expect(v).toMatchObject({ amount: 250000, reference: 'BOP-99812' });
+    expect(v.customer.balanceAfter).toBe(customerBefore - 250000);
+    expect(v.supplier.balanceAfter).toBe(supplierBefore - 250000);
+
+    // no cash movement, every box unchanged
+    expect(cashCount()).toBe(txBefore);
+    expect(await boxes()).toEqual(boxesBefore);
+
+    // statements show it on both sides
+    const cs = (await call(owner, 'GET', `/api/customers/${c}/statement`)).json();
+    expect(cs.rows.at(-1)).toMatchObject({ docType: 'clearing', label: 'سند مقاصة', docNumber: v.number, credit: 250000, debit: 0, balance: customerBefore - 250000 });
+    expect(cs.rows.at(-1).description).toContain(SUPPLIER_B);
+    const ss = (await call(owner, 'GET', `/api/suppliers/${s}/statement`)).json();
+    expect(ss.rows.at(-1)).toMatchObject({ docType: 'clearing', debit: 250000, credit: 0, balance: supplierBefore - 250000 });
+
+    // closing the day with exactly the expected amounts gives zero variance in every box
+    const counts = (await call(owner, 'GET', '/api/session')).json().boxes.map((b: { methodId: number; expected: number }) => ({ methodId: b.methodId, counted: b.expected }));
+    const closed = (await call(owner, 'POST', '/api/session/close', { counts })).json();
+    expect(closed.boxes.every((b: { variance: number }) => b.variance === 0)).toBe(true);
+  });
+
+  it('is owner-only, refuses the walk-in customer and non-positive amounts', async () => {
+    const body = { customerId: cust(AMAL), supplierId: supp(SUPPLIER_A), amount: 1000 };
+    expect((await call(cashier, 'POST', '/api/vouchers/clearing', body)).statusCode).toBe(403);
+    const walkIn = one<{ id: number }>(`SELECT id FROM customers WHERE is_walk_in=1`).id;
+    expect((await call(owner, 'POST', '/api/vouchers/clearing', { ...body, customerId: walkIn })).json().error.code).toBe('clearing.walk_in');
+    expect((await call(owner, 'POST', '/api/vouchers/clearing', { ...body, amount: 0 })).statusCode).toBe(400);
+  });
+});
+
+describe('receipt and payment vouchers', () => {
+  it('receives from a customer in shekels + dollars and prints the balance after', async () => {
+    const c = cust(AMAL); // balance 307 ₪
+    const v = (await call(cashier, 'POST', '/api/vouchers/receipt', {
+      customerId: c,
+      payments: [{ methodId: method('نقدي شيكل'), amount: 10000 }, { methodId: method('نقدي دولار'), amount: 2000, rateMicro: 3_600_000 }],
+    })).json();
+    expect(v).toMatchObject({ type: 'receipt', amountIls: 10000 + 7200, balanceAfter: 30700 - 17200 });
+    expect(v.lines.map((l: { method: string; amount: number; ilsAmount: number }) => [l.method, l.amount, l.ilsAmount])).toEqual([['نقدي شيكل', 10000, 10000], ['نقدي دولار', 2000, 7200]]);
+    expect(v.party.name).toBe(AMAL);
+  });
+
+  it('pays a supplier from the bank (owner only) and the box goes down', async () => {
+    const s = supp(SUPPLIER_B);
+    const body = { supplierId: s, payments: [{ methodId: method('بنك فلسطين'), amount: 100000, reference: 'TR-1' }] };
+    expect((await call(cashier, 'POST', '/api/vouchers/payment', body)).statusCode).toBe(403);
+    const bankBefore = (await boxes()).find(([m]) => m === method('بنك فلسطين'))![1]!;
+    const v = (await call(owner, 'POST', '/api/vouchers/payment', body)).json();
+    expect(v.type).toBe('payment');
+    expect((await boxes()).find(([m]) => m === method('بنك فلسطين'))![1]).toBe(bankBefore - 100000);
+    const ss = (await call(owner, 'GET', `/api/suppliers/${s}/statement`)).json();
+    expect(ss.rows.at(-1)).toMatchObject({ label: 'سند صرف', docNumber: v.number, debit: 100000 });
+  });
+});
+
+describe('account statement', () => {
+  it('starts with the opening balance, keeps a running balance and matches the party balance', async () => {
+    const c = cust(AMAL);
+    const st = (await call(owner, 'GET', `/api/customers/${c}/statement`)).json();
+    expect(st.openingBalance).toBe(0);
+    expect(st.rows.map((r: { label: string }) => r.label)).toEqual(['فاتورة مبيعات', 'دفعة على فاتورة', 'سند قبض']);
+    expect(st.rows.map((r: { balance: number }) => r.balance)).toEqual([75700, 45700, 30700]);
+    expect(st.closingBalance).toBe(30700);
+    expect(st.totalDebit - st.totalCredit).toBe(30700);
+    const list = (await call(owner, 'GET', '/api/customers')).json();
+    expect(list.find((x: { id: number }) => x.id === c).balance).toBe(st.closingBalance);
+  });
+
+  it('filters by period: movements before `from` roll into the opening balance', async () => {
+    const c = cust(AMAL);
+    sqlite.prepare(`UPDATE party_ledger SET date=? WHERE party_type='customer' AND party_id=? AND doc_type IN ('sale','sale_payment')`).run(addDays(today(), -10), c);
+    const st = (await call(owner, 'GET', `/api/customers/${c}/statement?from=${addDays(today(), -2)}&to=${today()}`)).json();
+    expect(st.openingBalance).toBe(45700);
+    expect(st.rows).toHaveLength(1);
+    expect(st.rows[0]).toMatchObject({ label: 'سند قبض', balance: 30700 });
+  });
+
+  it('labels purchase payments separately from payment vouchers (supplier side)', async () => {
+    const st = (await call(owner, 'GET', `/api/suppliers/${supp(SUPPLIER_A)}/statement`)).json();
+    expect(st.rows.map((r: { label: string }) => r.label)).toEqual(['فاتورة شراء', 'دفعة على فاتورة شراء']);
+    expect(st.rows.at(-1).docNumber).toBe(1);
+    expect(st.closingBalance).toBe(one<{ v: number }>(`SELECT total - paid v FROM purchase_invoices WHERE number=1`).v);
+  });
+
+  it('exports the statement to an RTL Excel sheet', async () => {
+    const r = await call(owner, 'GET', `/api/customers/${cust(AMAL)}/statement.xlsx`);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(r.rawPayload as unknown as ArrayBuffer);
+    const ws = wb.getWorksheet('كشف حساب')!;
+    expect(ws.views[0]!.rightToLeft).toBe(true);
+    expect(String(ws.getCell('A1').value)).toContain(AMAL);
+    expect(ws.getRow(ws.actualRowCount).getCell(7).value).toBe(307);
+  });
+
+  it('edits a customer opening balance and the statement follows', async () => {
+    const c = cust(AMAL);
+    const before = (await call(owner, 'GET', `/api/customers/${c}`)).json();
+    expect((await call(cashier, 'PUT', `/api/customers/${c}`, { ...before, openingBalance: 5000 })).statusCode).toBe(403);
+    await call(owner, 'PUT', `/api/customers/${c}`, { name: before.name, priceTier: 'super_wholesale', creditLimit: 500000, openingBalance: 5000, openingDate: addDays(today(), -30) });
+    const st = (await call(owner, 'GET', `/api/customers/${c}/statement`)).json();
+    expect(st.rows[0]).toMatchObject({ label: 'رصيد افتتاحي', debit: 5000 });
+    expect(st.closingBalance).toBe(30700 + 5000);
+    expect((await call(owner, 'GET', `/api/customers/${c}`)).json()).toMatchObject({ priceTier: 'super_wholesale', creditLimit: 500000 });
+  });
+});
+
+describe('purchases and purchase returns', () => {
+  const unitOf = (product: string, factor: number) =>
+    one<{ productId: number; unitId: number }>(`SELECT p.id productId, u.id unitId FROM products p JOIN product_units u ON u.product_id=p.id WHERE p.name=? AND u.factor=?`, product, factor);
+
+  it('posts a purchase with mixed payment and reports products whose average cost changed', async () => {
+    const tide = unitOf('مسحوق غسيل تايد يدوي 1 كغ', 12);
+    const before = one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, tide.productId);
+    const r = (await call(owner, 'POST', '/api/purchases', {
+      supplierId: supp(SUPPLIER_A), supplierInvoiceNo: 'N-6000', discount: 1000,
+      lines: [{ ...tide, qty: 4, unitCost: 15000, expiryDate: addDays(today(), 500) }],
+      payments: [{ methodId: method('نقدي شيكل'), amount: 20000 }],
+    })).json();
+    expect(r).toMatchObject({ total: 59000, paid: 20000 });
+    const after = one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, tide.productId);
+    expect(after).toEqual({ q: before.q + 48, v: before.v + 59000 });
+    expect(r.costChanges).toHaveLength(1);
+    expect(r.costChanges[0]).toMatchObject({ productId: tide.productId, avgBefore: Math.round(before.v / before.q), avgAfter: Math.round(after.v / after.q) });
+    expect(r.costChanges[0].units.find((u: { factor: number }) => u.factor === 12).costAfter).toBe(Math.round(after.v / after.q) * 12);
+    // owner updates prices from the alert, audited
+    const units = r.costChanges[0].units.map((u: { id: number; priceRetail: number; priceWholesale: number; priceSuperWholesale: number }) => ({ id: u.id, priceRetail: u.priceRetail + 100, priceWholesale: u.priceWholesale, priceSuperWholesale: u.priceSuperWholesale }));
+    expect((await call(owner, 'PATCH', `/api/products/${tide.productId}/prices`, { units })).statusCode).toBe(200);
+    expect(one<{ action: string }>(`SELECT action FROM audit_log ORDER BY id DESC`).action).toBe('product.prices');
+    expect((await call(cashier, 'POST', '/api/purchases', {})).statusCode).toBe(403);
+  });
+
+  it('returns goods to the supplier from a purchase line: stock, batch and supplier balance go down', async () => {
+    const p = one<{ id: number }>(`SELECT id FROM purchase_invoices WHERE number=2`).id; // supplier B, unpaid
+    const detail = (await call(owner, 'GET', `/api/purchases/${p}`)).json();
+    const line = detail.items.find((i: { productName: string }) => i.productName === 'منظف أرضيات صنوبر 4 لتر'); // 8 cartons ×4, batch Y2
+    const prod = one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, line.productId);
+    const batch = one<{ r: number }>(`SELECT qty_remaining r FROM batches WHERE id=?`, line.batchId).r;
+    const supBefore = (await call(owner, 'GET', `/api/suppliers/${supp(SUPPLIER_B)}/statement`)).json().closingBalance;
+
+    const r = (await call(owner, 'POST', '/api/purchase-returns', { purchaseId: p, supplierId: supp(SUPPLIER_B), lines: [{ purchaseItemId: line.id, qty: 2 }], refund: { type: 'account' } })).json();
+    const value = Math.round((line.stockCost * 8) / line.baseQty);
+    expect(r.total).toBe(value);
+    expect(one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, line.productId)).toEqual({ q: prod.q - 8, v: prod.v - value });
+    expect(one<{ r: number }>(`SELECT qty_remaining r FROM batches WHERE id=?`, line.batchId).r).toBe(batch - 8);
+    const st = (await call(owner, 'GET', `/api/suppliers/${supp(SUPPLIER_B)}/statement`)).json();
+    expect(st.rows.at(-1)).toMatchObject({ label: 'مرتجع مشتريات', debit: value });
+    expect(st.closingBalance).toBe(supBefore - value);
+    // stock still reconciles with its movements
+    const m = one<{ q: number; v: number }>(`SELECT SUM(qty_base) q, SUM(value) v FROM stock_movements WHERE product_id=?`, line.productId);
+    expect(m).toEqual(one(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, line.productId));
+    // more than purchased − returned is refused
+    expect((await call(owner, 'POST', '/api/purchase-returns', { purchaseId: p, supplierId: supp(SUPPLIER_B), lines: [{ purchaseItemId: line.id, qty: 7 }], refund: { type: 'account' } })).json().error.code).toBe('purchase_return.too_much');
+  });
+
+  it('a supplier cash refund enters the box and nets out on the supplier account', async () => {
+    const p = one<{ id: number }>(`SELECT id FROM purchase_invoices WHERE number=1`).id;
+    const line = (await call(owner, 'GET', `/api/purchases/${p}`)).json().items.find((i: { productName: string }) => i.productName === 'جل غسيل برسيل 2.5 لتر');
+    const cash = method('نقدي شيكل');
+    const boxBefore = (await boxes()).find(([m]) => m === cash)![1]!;
+    const supBefore = (await call(owner, 'GET', `/api/suppliers/${supp(SUPPLIER_A)}/statement`)).json().closingBalance;
+    const r = (await call(owner, 'POST', '/api/purchase-returns', { purchaseId: p, supplierId: supp(SUPPLIER_A), lines: [{ purchaseItemId: line.id, qty: 1 }], refund: { type: 'cash', methodId: cash } })).json();
+    expect((await boxes()).find(([m]) => m === cash)![1]).toBe(boxBefore + r.total);
+    expect((await call(owner, 'GET', `/api/suppliers/${supp(SUPPLIER_A)}/statement`)).json().closingBalance).toBe(supBefore);
+  });
+
+  it('lists purchases per supplier', async () => {
+    const list = (await call(owner, 'GET', `/api/purchases?supplierId=${supp(SUPPLIER_A)}`)).json();
+    expect(list.map((x: { number: number }) => x.number)).toEqual([1]);
+    expect(all(`SELECT id FROM purchase_invoices`)).toHaveLength(2);
+  });
+});

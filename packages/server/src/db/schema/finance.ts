@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { bool, createdAt, id, inList, money } from './_common';
 import { cashSessions } from './cash';
-import { PARTY_TYPES } from './parties';
+import { PARTY_TYPES, customers, suppliers } from './parties';
 import { users } from './system';
 
 export const expenseCategories = sqliteTable('expense_categories', {
@@ -65,5 +65,33 @@ export const vouchers = sqliteTable(
     uniqueIndex('vouchers_type_number_uq').on(t.type, t.number),
     check('vouchers_type_chk', sql`${t.type} IN (${inList(VOUCHER_TYPES)})`),
     check('vouchers_amount_chk', sql`${t.amountIls} > 0`),
+  ],
+);
+
+/**
+ * سند مقاصة / تحويل مباشر من عميل إلى مورد (spec amendment, phase 3 part 4): the customer pays the
+ * shop's supplier directly (bank app / wallet). Credits the customer ledger and debits the supplier
+ * ledger in one document. No cash_transactions row — no shop box is touched.
+ */
+export const clearingVouchers = sqliteTable(
+  'clearing_vouchers',
+  {
+    id: id(),
+    number: integer('number').notNull().unique(),
+    customerId: integer('customer_id').notNull().references(() => customers.id),
+    supplierId: integer('supplier_id').notNull().references(() => suppliers.id),
+    date: text('date').notNull(),
+    amount: money('amount'),
+    reference: text('reference'),
+    status: text('status', { enum: ['posted', 'voided'] }).notNull().default('posted'),
+    sessionId: integer('session_id').references(() => cashSessions.id),
+    userId: integer('user_id').notNull().references(() => users.id),
+    notes: text('notes'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('clearing_customer_idx').on(t.customerId),
+    index('clearing_supplier_idx').on(t.supplierId),
+    check('clearing_amount_chk', sql`${t.amount} > 0`),
   ],
 );

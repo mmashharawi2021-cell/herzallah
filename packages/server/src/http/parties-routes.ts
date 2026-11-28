@@ -1,0 +1,139 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Db } from '../db/client';
+import { exportStatement } from '../services/excel';
+import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
+import { createCustomer, createSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
+import { updateUnitPrices } from '../services/products';
+import { getPurchaseDetail, listPurchases, postPurchase, postPurchaseReturn } from '../services/purchases';
+import { requireOwner } from './catalog-routes';
+
+const id = z.object({ id: z.coerce.number().int() });
+const money = z.number().int();
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const payments = z.array(z.object({
+  methodId: z.number().int(), amount: z.number().int().positive(), rateMicro: z.number().int().positive().optional(), reference: z.string().max(60).optional(),
+})).max(10);
+const customerBody = z.object({
+  name: z.string().trim().min(1).max(100), phone: z.string().max(30).nullable().optional(), address: z.string().max(200).nullable().optional(),
+  priceTier: z.enum(['retail', 'wholesale', 'super_wholesale']).default('retail'), creditLimit: money.min(0).default(0),
+  openingBalance: money.default(0), openingDate: date.optional(), notes: z.string().max(500).nullable().optional(), active: z.boolean().optional(),
+});
+const supplierBody = z.object({
+  name: z.string().trim().min(1).max(100), phone: z.string().max(30).nullable().optional(), address: z.string().max(200).nullable().optional(),
+  openingBalance: money.default(0), openingDate: date.optional(), notes: z.string().max(500).nullable().optional(), active: z.boolean().optional(),
+});
+const period = z.object({ from: date.optional(), to: date.optional() });
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
+  // ---- customers
+  r.get('/api/customers/:id', async (req) => getCustomer(db, id.parse(req.params).id));
+  r.post('/api/customers', async (req) => {
+    requireOwner(req);
+    const b = customerBody.parse(req.body);
+    return { id: createCustomer(db, { ...b, phone: b.phone ?? undefined, address: b.address ?? undefined, notes: b.notes ?? undefined, userId: req.user!.id }) };
+  });
+  r.put('/api/customers/:id', async (req) => {
+    requireOwner(req);
+    updateCustomer(db, id.parse(req.params).id, { ...customerBody.parse(req.body), userId: req.user!.id });
+    return { ok: true };
+  });
+  r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
+  r.get('/api/customers/:id/statement.xlsx', async (req, reply) => {
+    const buf = await exportStatement(getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
+    return reply.header('content-type', XLSX).send(buf);
+  });
+
+  // ---- suppliers (owner)
+  r.get('/api/suppliers', async (req) => {
+    requireOwner(req);
+    return listSuppliers(db, z.object({ q: z.string().max(100).optional() }).parse(req.query));
+  });
+  r.get('/api/suppliers/:id', async (req) => {
+    requireOwner(req);
+    return getSupplier(db, id.parse(req.params).id);
+  });
+  r.post('/api/suppliers', async (req) => {
+    requireOwner(req);
+    const b = supplierBody.parse(req.body);
+    return { id: createSupplier(db, { ...b, phone: b.phone ?? undefined, address: b.address ?? undefined, notes: b.notes ?? undefined, userId: req.user!.id }) };
+  });
+  r.put('/api/suppliers/:id', async (req) => {
+    requireOwner(req);
+    updateSupplier(db, id.parse(req.params).id, { ...supplierBody.parse(req.body), userId: req.user!.id });
+    return { ok: true };
+  });
+  r.get('/api/suppliers/:id/statement', async (req) => {
+    requireOwner(req);
+    return getStatement(db, 'supplier', id.parse(req.params).id, period.parse(req.query));
+  });
+  r.get('/api/suppliers/:id/statement.xlsx', async (req, reply) => {
+    requireOwner(req);
+    const buf = await exportStatement(getStatement(db, 'supplier', id.parse(req.params).id, period.parse(req.query)));
+    return reply.header('content-type', XLSX).send(buf);
+  });
+
+  // ---- vouchers
+  /** سند قبض — owner and cashier. */
+  r.post('/api/vouchers/receipt', async (req) => {
+    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional() }).parse(req.body);
+    const v = postReceipt(db, { ...b, userId: req.user!.id });
+    return getVoucherDetail(db, v.id);
+  });
+  /** سند صرف لمورد — owner. */
+  r.post('/api/vouchers/payment', async (req) => {
+    requireOwner(req);
+    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional() }).parse(req.body);
+    const v = postSupplierPayment(db, { ...b, userId: req.user!.id });
+    return getVoucherDetail(db, v.id);
+  });
+  r.get('/api/vouchers/:id', async (req) => getVoucherDetail(db, id.parse(req.params).id));
+  /** سند مقاصة (customer → supplier, no shop box) — owner. */
+  r.post('/api/vouchers/clearing', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      customerId: z.number().int(), supplierId: z.number().int(), amount: money.positive(), reference: z.string().max(60).optional(),
+      date: date.optional(), notes: z.string().max(500).optional(),
+    }).parse(req.body);
+    const c = postClearing(db, { ...b, userId: req.user!.id });
+    return getClearingDetail(db, c.id);
+  });
+  r.get('/api/vouchers/clearing/:id', async (req) => getClearingDetail(db, id.parse(req.params).id));
+
+  // ---- purchases (owner)
+  r.get('/api/purchases', async (req) => {
+    requireOwner(req);
+    return listPurchases(db, z.object({ supplierId: z.coerce.number().int().optional(), from: date.optional(), to: date.optional() }).parse(req.query));
+  });
+  r.get('/api/purchases/:id', async (req) => {
+    requireOwner(req);
+    return getPurchaseDetail(db, id.parse(req.params).id);
+  });
+  r.post('/api/purchases', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
+      notes: z.string().max(500).optional(), payments: payments.default([]),
+      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().int().positive(), unitCost: money.min(0), expiryDate: date.nullable().optional() })).min(1).max(500),
+    }).parse(req.body);
+    const res = postPurchase(db, { ...b, userId: req.user!.id });
+    return { ...res, purchase: getPurchaseDetail(db, res.id) };
+  });
+  r.post('/api/purchase-returns', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      purchaseId: z.number().int().optional(), supplierId: z.number().int(), notes: z.string().max(500).optional(),
+      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: z.number().int().positive() })).min(1),
+      refund: z.discriminatedUnion('type', [z.object({ type: z.literal('account') }), z.object({ type: z.literal('cash'), methodId: z.number().int() })]),
+    }).parse(req.body);
+    return postPurchaseReturn(db, { ...b, userId: req.user!.id });
+  });
+  r.patch('/api/products/:id/prices', async (req) => {
+    requireOwner(req);
+    const { units } = z.object({ units: z.array(z.object({ id: z.number().int(), priceRetail: money.min(0), priceWholesale: money.min(0), priceSuperWholesale: money.min(0) })).min(1) }).parse(req.body);
+    updateUnitPrices(db, id.parse(req.params).id, units, req.user!.id);
+    return { ok: true };
+  });
+}
+

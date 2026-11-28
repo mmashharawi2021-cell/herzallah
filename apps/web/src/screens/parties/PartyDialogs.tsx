@@ -1,0 +1,228 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeftRight, HandCoins, Printer, Save } from 'lucide-react';
+import { useState } from 'react';
+import { formatShekel, parseShekel } from '@herzallah/shared';
+import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
+import { Button } from '@/components/ui/button';
+import { Select, stopEnter } from '@/components/ui/controls';
+import { Dialog } from '@/components/ui/dialog';
+import { ErrorText, Field, Input } from '@/components/ui/field';
+import { api, ApiError } from '@/lib/api';
+import { shekel } from '@/lib/format';
+import { clearingHtml, printDoc, voucherHtml, type PrintTemplate } from '@/lib/print';
+import type { ClearingDetail, Customer, PriceTier, ShopInfo, Supplier, VoucherDetail } from '@/lib/types';
+
+export type PartyKind = 'customer' | 'supplier';
+const msg = (e: unknown, f: string) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : f);
+const parseMoney = (t: string, allowNegative = false) => {
+  const v = parseShekel(t.trim() || '0');
+  if (!allowNegative && v < 0) throw new Error('المبلغ لا يكون سالباً');
+  return v;
+};
+const toText = (a: number | undefined) => (a ? formatShekel(a).replace(/,/g, '') : '');
+
+// ------------------------------------------------------------------ add / edit
+
+interface PartyRecord {
+  id: number;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  priceTier?: PriceTier;
+  creditLimit?: number;
+  openingBalance: number;
+  openingDate?: string | null;
+  notes: string | null;
+  isWalkIn?: boolean;
+}
+
+export function PartyFormDialog({ kind, party, onClose, onSaved }: { kind: PartyKind; party?: PartyRecord; onClose: () => void; onSaved: (id: number) => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(party?.name ?? '');
+  const [phone, setPhone] = useState(party?.phone ?? '');
+  const [address, setAddress] = useState(party?.address ?? '');
+  const [tier, setTier] = useState<PriceTier>(party?.priceTier ?? 'wholesale');
+  const [limit, setLimit] = useState(toText(party?.creditLimit));
+  const [opening, setOpening] = useState(toText(party?.openingBalance));
+  const [notes, setNotes] = useState(party?.notes ?? '');
+  const [error, setError] = useState<string>();
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!name.trim()) throw new Error('الاسم مطلوب');
+      const body = {
+        name, phone: phone || null, address: address || null, notes: notes || null, openingBalance: parseMoney(opening, true),
+        ...(kind === 'customer' ? { priceTier: tier, creditLimit: parseMoney(limit) } : {}),
+      };
+      const base = kind === 'customer' ? '/api/customers' : '/api/suppliers';
+      if (party) {
+        await api(`${base}/${party.id}`, { method: 'PUT', body });
+        return party.id;
+      }
+      return (await api<{ id: number }>(base, { body })).id;
+    },
+    onSuccess: (id) => {
+      void qc.invalidateQueries({ queryKey: [kind === 'customer' ? 'customers' : 'suppliers'] });
+      void qc.invalidateQueries({ queryKey: ['statement'] });
+      onSaved(id);
+    },
+    onError: (e) => setError(msg(e, 'تعذر الحفظ')),
+  });
+
+  const label = kind === 'customer' ? 'عميل' : 'مورد';
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={party ? `تعديل ${label}: ${party.name}` : `${label} جديد`} className="w-[min(760px,calc(100vw-32px))]">
+      <div className="grid grid-cols-2 gap-4" onKeyDown={stopEnter}>
+        <Field label="الاسم *"><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="الهاتف"><Input dir="ltr" className="text-right" value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>
+        <div className="col-span-2"><Field label="العنوان"><Input value={address} onChange={(e) => setAddress(e.target.value)} /></Field></div>
+        {kind === 'customer' && !party?.isWalkIn && (
+          <>
+            <Field label="الشريحة السعرية الافتراضية">
+              <Select value={tier} onChange={(e) => setTier(e.target.value as PriceTier)}>
+                <option value="retail">مفرق</option><option value="wholesale">جملة</option><option value="super_wholesale">جملة الجملة</option>
+              </Select>
+            </Field>
+            <Field label="الحد الائتماني ₪" hint="0 = لا بيع آجل بدون رمز المالك"><Input dir="ltr" className="text-right num" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></Field>
+          </>
+        )}
+        {!party?.isWalkIn && (
+          <Field label="الرصيد الافتتاحي ₪" hint={kind === 'customer' ? 'موجب = على العميل للمحل' : 'موجب = على المحل للمورد'}>
+            <Input dir="ltr" className="text-right num" inputMode="decimal" value={opening} onChange={(e) => setOpening(e.target.value)} />
+          </Field>
+        )}
+        <div className="col-span-2"><Field label="ملاحظات"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field></div>
+      </div>
+      <div className="mt-4"><ErrorText>{error}</ErrorText></div>
+      <div className="mt-4 flex justify-end gap-3">
+        <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
+        <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><Save className="size-5" /> حفظ</Button>
+      </div>
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ printed result
+
+function PrintChoice({ title, text, html, onClose }: { title: string; text: string; html: (t: PrintTemplate) => string; onClose: () => void }) {
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={title} className="w-[min(560px,calc(100vw-32px))]">
+      <p className="mb-5 text-lg font-bold text-primary">{text}</p>
+      <div className="flex flex-wrap justify-end gap-3">
+        <Button variant="outline" size="lg" onClick={() => void printDoc(html('thermal'))}><Printer className="size-5" /> طباعة 80mm</Button>
+        <Button variant="outline" size="lg" onClick={() => void printDoc(html('a4'))}><Printer className="size-5" /> طباعة A4</Button>
+        <Button size="lg" data-autofocus="" onClick={onClose}>إغلاق</Button>
+      </div>
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ receipt / payment voucher
+
+export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party: { id: number; name: string; balance: number }; onClose: () => void }) {
+  const qc = useQueryClient();
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const [pay, setPay] = useState<{ lines: PaymentLineValue[]; totalIls: number; invalid: boolean }>({ lines: [], totalIls: 0, invalid: false });
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState<VoucherDetail | null>(null);
+  const receipt = kind === 'customer';
+
+  const save = useMutation({
+    mutationFn: () => {
+      if (pay.invalid) throw new Error('يوجد مبلغ أو سعر صرف غير صالح');
+      if (pay.totalIls <= 0) throw new Error('أدخل مبلغ السند');
+      return api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
+        body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined },
+      });
+    },
+    onSuccess: (v) => {
+      setSaved(v);
+      void qc.invalidateQueries();
+    },
+    onError: (e) => setError(msg(e, 'تعذر الحفظ')),
+  });
+
+  if (saved) {
+    return <PrintChoice title="تم حفظ السند" text={`${receipt ? 'سند قبض' : 'سند صرف'} رقم ${saved.number} بمبلغ ${shekel(saved.amountIls)}`} html={(t) => voucherHtml(saved, shop.data?.shop ?? null, t)} onClose={onClose} />;
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={`${receipt ? 'سند قبض من' : 'سند صرف إلى'}: ${party.name}`}
+      description={`${receipt ? 'الرصيد المستحق على العميل' : 'المستحق للمورد'}: ${shekel(party.balance)}`} className="w-[min(860px,calc(100vw-32px))]">
+      <div onKeyDown={stopEnter}>
+        <PaymentLines autoFocus onChange={setPay} />
+        <div className="mt-3"><Field label="البيان"><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={receipt ? 'دفعة من الحساب' : 'دفعة على الحساب'} /></Field></div>
+      </div>
+      {pay.totalIls > 0 && <p className="mt-3 text-base text-muted">الرصيد بعد السند: <b className="num">{shekel(party.balance - pay.totalIls)}</b></p>}
+      <div className="mt-3"><ErrorText>{error}</ErrorText></div>
+      <div className="mt-4 flex justify-end gap-3">
+        <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
+        <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><HandCoins className="size-5" /> حفظ السند</Button>
+      </div>
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ clearing (customer → supplier)
+
+export function ClearingDialog({ customerId, supplierId, onClose }: { customerId?: number; supplierId?: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const customers = useQuery({ queryKey: ['customers'], queryFn: () => api<Customer[]>('/api/customers') });
+  const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => api<Supplier[]>('/api/suppliers') });
+  const [cId, setCId] = useState(customerId ? String(customerId) : '');
+  const [sId, setSId] = useState(supplierId ? String(supplierId) : '');
+  const [amount, setAmount] = useState('');
+  const [reference, setReference] = useState('');
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState<ClearingDetail | null>(null);
+  const c = customers.data?.find((x) => x.id === Number(cId));
+  const s = suppliers.data?.find((x) => x.id === Number(sId));
+
+  const save = useMutation({
+    mutationFn: () => {
+      if (!c || !s) throw new Error('اختر العميل والمورد');
+      const a = parseMoney(amount);
+      if (a <= 0) throw new Error('أدخل المبلغ');
+      return api<ClearingDetail>('/api/vouchers/clearing', { body: { customerId: c.id, supplierId: s.id, amount: a, reference: reference || undefined, notes: notes || undefined } });
+    },
+    onSuccess: (v) => {
+      setSaved(v);
+      void qc.invalidateQueries();
+    },
+    onError: (e) => setError(msg(e, 'تعذر الحفظ')),
+  });
+
+  if (saved) {
+    return <PrintChoice title="تم حفظ سند المقاصة" text={`سند مقاصة رقم ${saved.number}: ${saved.customer.name} ← ${saved.supplier.name} بمبلغ ${shekel(saved.amount)}`} html={(t) => clearingHtml(saved, shop.data?.shop ?? null, t)} onClose={onClose} />;
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={<span className="flex items-center gap-2"><ArrowLeftRight className="size-7" /> سند مقاصة: تحويل مباشر من عميل إلى مورد</span>}
+      description="العميل يحوّل المبلغ مباشرة لحساب المورد (تطبيق بنكي أو محفظة). يُخصم من ذمة العميل ومن المستحق للمورد، ولا يتأثر أي صندوق في المحل."
+      className="w-[min(820px,calc(100vw-32px))]">
+      <div className="grid grid-cols-2 gap-4" onKeyDown={stopEnter}>
+        <Field label="العميل (المحوِّل)" hint={c ? `عليه: ${shekel(c.balance)}` : undefined}>
+          <Select value={cId} onChange={(e) => setCId(e.target.value)}>
+            <option value="">— اختر العميل —</option>
+            {customers.data?.filter((x) => !x.isWalkIn).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="المورد (المستفيد)" hint={s ? `له: ${shekel(s.balance)}` : undefined}>
+          <Select value={sId} onChange={(e) => setSId(e.target.value)}>
+            <option value="">— اختر المورد —</option>
+            {suppliers.data?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="المبلغ ₪"><Input data-autofocus="" dir="ltr" className="text-right num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label="رقم الحوالة (اختياري)"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+        <div className="col-span-2"><Field label="ملاحظات"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field></div>
+      </div>
+      <div className="mt-4"><ErrorText>{error}</ErrorText></div>
+      <div className="mt-4 flex justify-end gap-3">
+        <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
+        <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><ArrowLeftRight className="size-5" /> حفظ سند المقاصة</Button>
+      </div>
+    </Dialog>
+  );
+}
