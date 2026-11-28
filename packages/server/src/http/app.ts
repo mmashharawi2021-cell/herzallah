@@ -13,6 +13,7 @@ import { registerCatalogRoutes } from './catalog-routes';
 import { registerCashRoutes } from './cash-routes';
 import { registerPartiesRoutes } from './parties-routes';
 import { registerPosRoutes } from './pos-routes';
+import { registerReportRoutes } from './report-routes';
 
 export interface AuthUser {
   id: number;
@@ -185,6 +186,7 @@ export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstan
     registerPosRoutes(r, db);
     registerPartiesRoutes(r, db);
     registerCashRoutes(r, db);
+    registerReportRoutes(r, db);
   });
 
   return app;

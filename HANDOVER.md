@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS (state at commit `ed2694c`, 2026-11-28)
+# HANDOVER — Herzallah POS (state after roadmap step 2, 2026-11-28)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **108 tests pass, typecheck and web build are clean.**
+where it lives, how it behaves, and exactly what is left. **119 tests pass, typecheck and web build are clean.**
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -58,11 +58,12 @@ data/demo.db               local dev DB (git-ignored)
 | `returns.ts` | `postSalesReturn` (from invoice ≤ remaining, net of invoice-discount share, original cogs & batches; free return owner-only; `toDamaged` = no restock; refund cash or account), `getReturnDetail`, `listReturns` |
 | `purchases.ts` | `postPurchase` (discount spread into stock cost, returns `costChanges`), `getPurchaseDetail`, `listPurchases`, `postPurchaseReturn` |
 | `parties.ts` | `createCustomer` / `updateCustomer` / `createSupplier` / `updateSupplier` (opening balance = ledger row `opening`), `listCustomers`, `listSuppliers`, `getStatement` (opening before period + running balance), `DOC_LABELS` |
-| `finance.ts` | `postReceipt`, `postSupplierPayment`, `postExpense` (service exists, **no UI yet**), `postClearing` (customer credit + supplier debit, **no cash rows**), `getVoucherDetail`, `getClearingDetail` |
+| `finance.ts` | `postReceipt`, `postSupplierPayment`, `postExpense`, `postClearing` (customer credit + supplier debit, **no cash rows**), `getVoucherDetail`, `getClearingDetail` |
 | `dashboard.ts` | `getDashboard(role)`: sales by tier, returns, gross/net profit (sales − returns − (cogs − restocked cogs) − expenses − cost variance + damage/count), receivables, payables, stock value, boxes, low stock, expiring, recent invoices, owner-PIN usage counter (owner only) |
+| `reports.ts` | All 13 date-filtered reports, FIFO debt aging, report RBAC, and generic RTL Excel export |
 
 Ledger `doc_type` values: `opening, sale, sale_payment, sale_return, return_refund, sale_void, sale_void_refund, receipt, payment, purchase, purchase_payment, purchase_return, purchase_return_refund, clearing`.
-`cash_transactions.doc_type`: `sale, sale_void, sale_return, receipt, payment, expense, purchase, purchase_return, transfer(planned)`.
+`cash_transactions.doc_type`: `sale, sale_void, sale_return, receipt, payment, expense, purchase, purchase_return, transfer, owner_deposit, owner_withdrawal`.
 Settings keys (JSON in `settings`): `shop, priceTierNames, permissions, alerts {expiryDays, ownerPinDailyThreshold}, printers, backup, theme`, `demo.seeded` flag.
 
 ## 4. HTTP API (all JSON; `Authorization: Bearer <token>` except the first four)
@@ -90,6 +91,7 @@ POST /api/drafts/:id/hold · POST /api/drafts/:id/resume · POST /api/drafts/:id
 GET  /api/sales?date&q · GET /api/sales/by-number/:number · GET /api/sales/:id
 POST /api/sales/:id/void · POST /api/sales/:id/edit (owner)
 POST /api/returns · GET /api/returns?date · GET /api/returns/:id
+GET  /api/reports/:id?from&to[...] · GET /api/reports/:id.xlsx?from&to[...]
 ```
 Errors: 400 `BusinessError`, 401 `auth.required`, 403 `auth.forbidden` or `auth.owner_required` (+`actions`).
 Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, payment & clearing vouchers, customer edits, invoice edit.
@@ -98,9 +100,9 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 
 - `lib/api.ts` (fetch client; uses `http://127.0.0.1:4317` when loaded from `file://`), `lib/print.ts` (all print templates: invoice thermal/A4, return, receipt/payment voucher, clearing voucher, A4 statement; `printHtml` via hidden iframe), `lib/format.ts`, `lib/types.ts`, `lib/theme.ts`.
 - `components/`: `ui/` (button, card, dialog, field, controls), `PinPad`, `OwnerPinDialog` (`useOwnerApproval`), `PaymentLines` (mixed payments + FX).
-- `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`.
+- `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`, `cash/CashScreen`, `reports/ReportsScreen`.
 - POS keys: F1 new (auto-holds a non-empty invoice) · F2 scan · F3 customer · F4 tier · F6 return · F7 previous invoices · F8 hold · F9 held · F10 save (never prints) · F12 save & print · Del line · ↑↓ line · +/− qty.
-- Cash screen: `screens/cash/CashScreen`. Nav still disabled: **التقارير** (and there is no settings screen yet).
+- Cash and Reports navigation items are active. There is no settings screen yet.
 
 ## 6. Roadmap for the next agent (in this order)
 
@@ -111,10 +113,12 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - The cash screen and header share daily closing and the 80 mm report. The backup hook belongs to 6.3.
 - Integration tests cover posting, authorization, rollback, filtering, and daily reconciliation with zero variance.
 
-### 6.2 Reports — التقارير (owner; enable nav item `reports`)
-Spec §13 list (13 reports), all filterable by period, printable A4 (reuse `a4Frame` in `lib/print.ts`) and exportable to Excel (reuse `excel.ts` helpers):
-1 P&L (formula = `dashboard.ts`, per day/month, by tier) · **2 Debt aging with FIFO (§19.6)**: per customer, allocate all credits (receipts, returns, clearing, sale payments) to the oldest debits first, bucket the remaining open debits by age 0–30 / 31–60 / 61–90 / 90+; same for suppliers (what the shop owes) · 3 Stock & value (+ low, dormant, expiring by batch) · 4 Best sellers / most profitable (items & customers) and slow movers · 5 Audit log viewer · 6 Close variances per day · 7 Sales by payment method (wallet reconciliation) · 8 Item movement (exists: `productMovements`) · 9 Statements (exists) · 10 Purchases by supplier · 11 Returns, damage, count differences · 12 Daily cash movement · 13 Reorder suggestion (below min, qty from average daily sales).
-PDF: in Electron use `webContents.printToPDF`; in the browser the print dialog's "Save as PDF".
+### 6.2 Reports — التقارير (complete)
+- `reports.ts` implements the 13 reports from spec §13 with a common typed result contract and `from` / `to` filtering. P&L supports daily/monthly grouping and tier splits. Debt aging applies every ledger credit FIFO against the oldest debit as of the report end date.
+- P&L and inventory valuation return 403 to cashiers from both JSON and Excel endpoints. Top-performance and item-movement responses strip profit/value fields for cashiers in the service layer.
+- `ReportsScreen` provides categorized RTL navigation, Today/Week/Month/custom periods, report-specific filters, A4 printing, and protected `.xlsx` downloads. Every workbook is RTL with frozen/filterable headers and true ILS numeric cells.
+- Tests cover FIFO partial allocations across receipts, returns and clearing entries, P&L reconciliation from frozen COGS, sensitive report RBAC, all 13 JSON endpoints, and every owner Excel export.
+- Browser printing provides PDF through the print dialog. Native Electron `printToPDF` remains part of 6.4.
 
 ### 6.3 Settings & backup — الإعدادات (owner)
 - Shop info (name, subtitle, activity, address, phone, logo, invoice footer) → `settings.shop`; tier display names; permissions (`cashierMaxDiscountPercent`, `ownerPinRequired` list, …); alert thresholds; printers per template; exchange rates; payment methods (activate/deactivate, sort); users (add cashier, change PIN — **force change of default PINs 1234/1111**).

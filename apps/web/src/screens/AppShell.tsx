@@ -16,7 +16,7 @@ const NAV = [
   { key: 'customers', label: 'العملاء', icon: Users, ready: true },
   { key: 'suppliers', label: 'الموردين', icon: Truck, ready: true, ownerOnly: true },
   { key: 'cash', label: 'الصندوق', icon: Coins, ready: true },
-  { key: 'reports', label: 'التقارير', icon: BarChart3, ready: false, ownerOnly: true },
+  { key: 'reports', label: 'التقارير', icon: BarChart3, ready: true },
 ] as const;
 
 export type ScreenKey = (typeof NAV)[number]['key'];

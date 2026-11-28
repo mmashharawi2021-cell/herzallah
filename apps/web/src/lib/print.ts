@@ -201,6 +201,31 @@ function a4Frame(shop: ShopInfo['shop'], title: string, body: string, signatures
   </div></body></html>`;
 }
 
+export interface PrintableReport {
+  title: string;
+  from: string;
+  to: string;
+  columns: { key: string; label: string; type?: string }[];
+  rows: Record<string, string | number | null>[];
+  summary?: Record<string, number>;
+  note?: string;
+}
+
+export function reportHtml(report: PrintableReport, shop: ShopInfo['shop']) {
+  const summaryLabels: Record<string, string> = { sales: 'المبيعات', returns: 'المرتجعات', cogs: 'تكلفة البضاعة', grossProfit: 'مجمل الربح', expenses: 'المصاريف', adjustments: 'التلف وفروقات الجرد', netProfit: 'صافي الربح', stockValue: 'قيمة المخزون' };
+  const cell = (value: string | number | null, type?: string) => {
+    if (value === null || value === '') return '—';
+    if (type === 'money' && typeof value === 'number') return esc(`${formatShekel(value)} ₪`);
+    if (type === 'date' && typeof value === 'string' && /^\d{4}-\d{2}(-\d{2})?$/.test(value)) return esc(value.length === 7 ? value : dateText(value));
+    if (type === 'datetime' && typeof value === 'number') return `<span class="num">${new Date(value).toLocaleString('en-GB')}</span>`;
+    return esc(String(value));
+  };
+  const rows = report.rows.map((row) => `<tr>${report.columns.map((c) => `<td class="${['money', 'number', 'qty'].includes(c.type ?? '') ? 'num' : ''}">${cell(row[c.key] ?? null, c.type)}</td>`).join('')}</tr>`).join('');
+  const summary = report.summary ? `<div class="box">${Object.entries(report.summary).map(([key, value]) => `<div><span>${esc(summaryLabels[key] ?? key)}</span><b class="num">${esc(`${formatShekel(value)} ₪`)}</b></div>`).join('')}</div>` : '';
+  return a4Frame(shop, report.title, `<div class="meta"><div><b>من:</b> <span class="num">${dateText(report.from)}</span></div><div><b>إلى:</b> <span class="num">${dateText(report.to)}</span></div></div>
+    ${report.note ? `<p>${esc(report.note)}</p>` : ''}<table><thead><tr>${report.columns.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>${summary}`, []);
+}
+
 const when = (ms: number) => {
   const d = new Date(ms);
   const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
