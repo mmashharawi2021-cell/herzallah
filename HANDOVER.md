@@ -100,16 +100,16 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - `components/`: `ui/` (button, card, dialog, field, controls), `PinPad`, `OwnerPinDialog` (`useOwnerApproval`), `PaymentLines` (mixed payments + FX).
 - `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`.
 - POS keys: F1 new (auto-holds a non-empty invoice) · F2 scan · F3 customer · F4 tier · F6 return · F7 previous invoices · F8 hold · F9 held · F10 save (never prints) · F12 save & print · Del line · ↑↓ line · +/− qty.
-- Nav still disabled: **الصندوق**, **التقارير** (and there is no settings screen yet).
+- Cash screen: `screens/cash/CashScreen`. Nav still disabled: **التقارير** (and there is no settings screen yet).
 
 ## 6. Roadmap for the next agent (in this order)
 
-### 6.1 Cash screen — الصندوق (enable nav item `cash`)
-- Uses the open session (`cash_sessions`). Show each box (`sessionBoxes`) with opening/in/out/expected; list today's `cash_transactions` with document links.
-- **Expenses**: UI for `postExpense` (category from `expense_categories`, box, amount, notes; print optional). Add route `POST /api/expenses` (owner or cashier per settings) + list.
-- **Box transfers** (`box_transfers` table exists, no service yet): `postTransfer(from, to, amount, rate?)` writes two `cash_transactions` rows (`doc_type 'transfer'`, out/in) in one transaction; cross-currency transfer stores both `foreign_amount`s and the rate. Owner withdrawal = transfer to "خارج الصندوق"? → model as expense category or a dedicated box; decide and document.
-- Move the "إغلاق اليوم" flow here too (keep the header shortcut); print the close report on 80mm (expected/counted/variance per box). Closing already triggers nothing else — add backup hook later (6.3).
-- Tests: boxes reconcile after expense + transfer; close with counted = expected → zero variance.
+### 6.1 Cash screen — الصندوق (complete)
+- The open session shows opening, incoming, outgoing and expected amounts in each box's own currency. The movement log supports box and type filters and opens the cash entries for each referenced document.
+- `GET /api/expense-categories`, `GET|POST /api/expenses`, `GET /api/cash-movements`, and `POST /api/box-transfers` require authentication. Owners can post expenses. Cashiers can post expenses with an owner PIN when `expense.post` is listed in `permissions.ownerPinRequired`.
+- An internal transfer requires two distinct boxes in the same currency and sufficient funds in the source. A withdrawal or deposit uses a single cash box and a null endpoint for the owner's outside funds. Only owners can post these movements. They share the transfer document sequence and use `owner_withdrawal` or `owner_deposit` in the cash and audit logs. They do not affect shop expenses.
+- The cash screen and header share daily closing and the 80 mm report. The backup hook belongs to 6.3.
+- Integration tests cover posting, authorization, rollback, filtering, and daily reconciliation with zero variance.
 
 ### 6.2 Reports — التقارير (owner; enable nav item `reports`)
 Spec §13 list (13 reports), all filterable by period, printable A4 (reuse `a4Frame` in `lib/print.ts`) and exportable to Excel (reuse `excel.ts` helpers):

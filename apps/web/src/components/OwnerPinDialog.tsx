@@ -14,6 +14,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'stock.negative': 'البيع بدون مخزون كافٍ',
   'sale.return': 'مرتجع مبيعات',
   'invoice.void': 'إلغاء فاتورة',
+  'expense.post': 'تسجيل مصروف',
 };
 
 /**

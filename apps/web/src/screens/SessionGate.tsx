@@ -7,7 +7,8 @@ import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, currencyLabel, dateText, money } from '@/lib/format';
-import type { Currency, PaymentMethod, SessionState } from '@/lib/types';
+import { closeDayHtml, printHtml } from '@/lib/print';
+import type { Currency, PaymentMethod, SessionState, ShopInfo } from '@/lib/types';
 
 /** Parses a typed amount in a currency; returns null when invalid, 0 when empty. */
 function parseAmount(text: string, currency: Currency): number | null {
@@ -75,8 +76,9 @@ function OpenDayDialog({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** Close-day dialog with counting. Used for a stale day (mandatory) and later from the cash screen. */
+/** Close-day dialog shared by the cash screen, header and stale-day gate. */
 export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: SessionState; mandatory?: boolean; onDone: () => void; onCancel?: () => void }) {
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
   const [values, setValues] = useState<Record<number, string>>({});
   const [error, setError] = useState<string>();
   const rows = state.boxes.map((b) => {
@@ -86,8 +88,16 @@ export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: 
   const ready = rows.every((r) => r.filled && r.counted !== null);
 
   const close = useMutation({
-    mutationFn: () => api('/api/session/close', { body: { counts: rows.map((r) => ({ methodId: r.b.methodId, counted: r.counted })) } }),
-    onSuccess: onDone,
+    mutationFn: () => api<{ boxes: { methodId: number; expected: number; counted: number; variance: number }[] }>(
+      '/api/session/close', { body: { counts: rows.map((r) => ({ methodId: r.b.methodId, counted: r.counted })) } }),
+    onSuccess: (result) => {
+      const boxes = result.boxes.flatMap((count) => {
+        const box = state.boxes.find((b) => b.methodId === count.methodId);
+        return box ? [{ ...box, ...count }] : [];
+      });
+      if (state.session) void printHtml(closeDayHtml(shop.data?.shop ?? null, state.session.businessDate, boxes));
+      onDone();
+    },
     onError: (e) => setError(e instanceof ApiError ? e.message : 'تعذر إغلاق اليوم'),
   });
 

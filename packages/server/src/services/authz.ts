@@ -13,6 +13,7 @@ export const GUARDED_ACTIONS = {
   'stock.negative': 'البيع بدون مخزون كافٍ',
   'sale.return': 'مرتجع مبيعات',
   'invoice.void': 'إلغاء فاتورة',
+  'expense.post': 'تسجيل مصروف',
 } as const;
 export type GuardedAction = keyof typeof GUARDED_ACTIONS;
 
@@ -27,7 +28,7 @@ const FALLBACK: Permissions = {
   cashierMaxDiscountPercent: 5,
   cashierCanSellOnCredit: true,
   cashierCanAddPaymentMethod: true,
-  ownerPinRequired: Object.keys(GUARDED_ACTIONS),
+  ownerPinRequired: Object.keys(GUARDED_ACTIONS).filter((action) => action !== 'expense.post'),
 };
 
 export function getPermissions(db: DbLike): Permissions {

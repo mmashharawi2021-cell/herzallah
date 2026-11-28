@@ -28,6 +28,8 @@ export interface SessionBox {
   kind: string;
   currency: Currency;
   opening: number;
+  incoming: number;
+  outgoing: number;
   expected: number;
 }
 

@@ -176,6 +176,19 @@ function thermalFrame(shop: ShopInfo['shop'], title: string, body: string) {
   </div></body></html>`;
 }
 
+export function closeDayHtml(shop: ShopInfo['shop'], date: string, boxes: {
+  name: string; currency: Parameters<typeof money>[1]; expected: number; counted: number; variance: number;
+}[]) {
+  return thermalFrame(shop, 'تقرير إغلاق اليوم', `
+    <div class="c num">${dateText(date)}</div><div class="dash"></div>
+    ${boxes.map((b) => `<div><b>${esc(b.name)}</b></div>
+      <table><tbody>
+        <tr><td>المتوقع</td><td class="num">${money(b.expected, b.currency)}</td></tr>
+        <tr><td>الفعلي</td><td class="num">${money(b.counted, b.currency)}</td></tr>
+        <tr><td>الفرق</td><td class="num">${money(b.variance, b.currency)}</td></tr>
+      </tbody></table><div class="dash"></div>`).join('')}`);
+}
+
 function a4Frame(shop: ShopInfo['shop'], title: string, body: string, signatures = ['توقيع المستلم', 'توقيع المحاسب']) {
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${A4_CSS}</style></head><body><div class="a4">
     <div class="hdr">

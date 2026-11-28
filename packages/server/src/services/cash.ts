@@ -64,9 +64,14 @@ export function resolvePayments(db: DbLike, payments: PaymentInput[]): ResolvedP
     let rateMicro = RATE_SCALE;
     if (currency !== 'ILS') {
       if (!p.rateMicro) throw new BusinessError(`أدخل سعر صرف ${m.name}`, 'payment.rate_missing');
+      if (!Number.isSafeInteger(p.rateMicro) || p.rateMicro < 0) {
+        throw new BusinessError('سعر الصرف غير صالح', 'payment.rate_invalid');
+      }
       rateMicro = p.rateMicro;
     }
-    return { ...p, currency, kind: m.kind as 'cash' | 'electronic', rateMicro, ilsAmount: toIls(p.amount, currency, rateMicro) };
+    const ilsAmount = toIls(p.amount, currency, rateMicro);
+    if (!Number.isSafeInteger(ilsAmount)) throw new BusinessError('المبلغ المعادل بالشيكل كبير جداً', 'payment.amount');
+    return { ...p, currency, kind: m.kind as 'cash' | 'electronic', rateMicro, ilsAmount };
   });
 }
 
@@ -112,7 +117,16 @@ export function sessionBoxes(db: DbLike, sessionId: number) {
     .where(eq(sessionCounts.sessionId, sessionId))
     .orderBy(paymentMethods.sort)
     .all();
-  return rows.map((r) => ({ ...r, currency: r.currency as Currency, expected: boxBalance(db, sessionId, r.methodId) }));
+  const totals = db.all<{ methodId: number; incoming: number; outgoing: number }>(sql`
+    SELECT payment_method_id AS methodId,
+      SUM(CASE WHEN direction = 'in' THEN foreign_amount ELSE 0 END) AS incoming,
+      SUM(CASE WHEN direction = 'out' THEN foreign_amount ELSE 0 END) AS outgoing
+    FROM cash_transactions WHERE session_id = ${sessionId} GROUP BY payment_method_id`);
+  const byMethod = new Map(totals.map((row) => [row.methodId, row]));
+  return rows.map((r) => {
+    const { incoming = 0, outgoing = 0 } = byMethod.get(r.methodId) ?? {};
+    return { ...r, incoming, outgoing, currency: r.currency as Currency, expected: r.opening + incoming - outgoing };
+  });
 }
 
 /**

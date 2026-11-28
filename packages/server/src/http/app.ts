@@ -10,6 +10,7 @@ import { closeSession, getOpenSession, openSession, sessionBoxes } from '../serv
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
 import { registerCatalogRoutes } from './catalog-routes';
+import { registerCashRoutes } from './cash-routes';
 import { registerPartiesRoutes } from './parties-routes';
 import { registerPosRoutes } from './pos-routes';
 
@@ -183,6 +184,7 @@ export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstan
     registerCatalogRoutes(r, db);
     registerPosRoutes(r, db);
     registerPartiesRoutes(r, db);
+    registerCashRoutes(r, db);
   });
 
   return app;

@@ -1,6 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { sum, type Agorot, type Currency } from '@herzallah/shared';
-import { auditLog, clearingVouchers, customers, expenses, suppliers, vouchers } from '../db/schema';
+import { auditLog, clearingVouchers, customers, expenseCategories, expenses, suppliers, vouchers } from '../db/schema';
+import { auditApprovals, authorize } from './authz';
 import { getOpenSession, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
@@ -66,19 +67,28 @@ export function postSupplierPayment(
 /** Shop expense paid from one box (spec §8). */
 export function postExpense(
   db: DbLike,
-  input: { categoryId: number; payment: PaymentInput; userId: number; date?: string; notes?: string },
+  input: { categoryId: number; payment: PaymentInput; userId: number; date?: string; notes?: string; ownerPin?: string },
 ): { id: number; number: number; amount: Agorot } {
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
+    const approval = authorize(tx, { userId: input.userId, needed: ['expense.post'], ownerPin: input.ownerPin });
+    if (!tx.select({ id: expenseCategories.id }).from(expenseCategories).where(eq(expenseCategories.id, input.categoryId)).get()) {
+      throw new BusinessError('تصنيف المصروف غير موجود', 'expense.category_invalid');
+    }
     const payments = resolvePayments(tx, [input.payment]);
     const amount = payments[0]!.ilsAmount;
+    if (amount <= 0) throw new BusinessError('معادل المصروف بالشيكل يجب أن يكون أكبر من صفر', 'expense.amount');
     const number = nextNumber(tx, 'expense');
     const id = tx
       .insert(expenses)
-      .values({ number, categoryId: input.categoryId, date: input.date ?? today(), amount, sessionId: session.id, userId: input.userId, notes: input.notes ?? null })
+      .values({ number, categoryId: input.categoryId, date: input.date ?? session.businessDate, amount, sessionId: session.id, userId: input.userId, notes: input.notes ?? null })
       .returning({ id: expenses.id })
       .get().id;
     recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'expense', docId: id, userId: input.userId, payments });
+    if (approval.approvedBy !== null) {
+      auditApprovals(tx, { userId: input.userId, approvedBy: approval.approvedBy, actions: approval.approvedActions,
+        sessionId: session.id, entity: 'expense', entityId: id });
+    }
     return { id, number, amount };
   });
 }

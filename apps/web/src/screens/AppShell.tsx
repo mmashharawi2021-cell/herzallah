@@ -15,7 +15,7 @@ const NAV = [
   { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: true, ownerOnly: true },
   { key: 'customers', label: 'العملاء', icon: Users, ready: true },
   { key: 'suppliers', label: 'الموردين', icon: Truck, ready: true, ownerOnly: true },
-  { key: 'cash', label: 'الصندوق', icon: Coins, ready: false },
+  { key: 'cash', label: 'الصندوق', icon: Coins, ready: true },
   { key: 'reports', label: 'التقارير', icon: BarChart3, ready: false, ownerOnly: true },
 ] as const;
 
