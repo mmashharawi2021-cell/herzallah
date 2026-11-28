@@ -1,4 +1,5 @@
-import { normalizeArabic, type Agorot } from '@herzallah/shared';
+import { matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
+import { sql } from 'drizzle-orm';
 import { customers, suppliers, type PriceTier } from '../db/schema';
 import { today, type DbLike } from './context';
 import { postLedger } from './ledger';
@@ -53,4 +54,18 @@ export function createSupplier(
     });
     return id;
   });
+}
+
+/** Customers with current balance, searchable (tokenized) by name / code / phone. */
+export function listCustomers(db: DbLike, opts: { q?: string; includeInactive?: boolean } = {}) {
+  const rows = db.all<{ id: number; code: string; name: string; nameNormalized: string; phone: string | null; priceTier: PriceTier; creditLimit: number; isWalkIn: number; active: number; balance: number }>(sql`
+    SELECT c.id, c.code, c.name, c.name_normalized AS nameNormalized, c.phone, c.price_tier AS priceTier, c.credit_limit AS creditLimit,
+      c.is_walk_in AS isWalkIn, c.active,
+      COALESCE((SELECT SUM(debit - credit) FROM party_ledger l WHERE l.party_type = 'customer' AND l.party_id = c.id), 0) AS balance
+    FROM customers c ORDER BY c.is_walk_in DESC, c.name`);
+  const q = opts.q?.trim();
+  return rows
+    .filter((r) => opts.includeInactive || r.active)
+    .filter((r) => !q || matchesAll(`${r.nameNormalized} ${r.code.toLowerCase()} ${r.phone ?? ''}`, q))
+    .map(({ nameNormalized: _, ...r }) => ({ ...r, isWalkIn: !!r.isWalkIn, active: !!r.active }));
 }

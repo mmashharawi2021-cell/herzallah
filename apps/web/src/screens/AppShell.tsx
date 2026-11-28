@@ -10,7 +10,7 @@ import { CloseDayDialog } from './SessionGate';
 
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
-  { key: 'pos', label: 'نقطة البيع', icon: ShoppingCart, ready: false },
+  { key: 'pos', label: 'نقطة البيع', icon: ShoppingCart, ready: true },
   { key: 'products', label: 'الأصناف', icon: Package, ready: true },
   { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: false },
   { key: 'customers', label: 'العملاء', icon: Users, ready: false },

@@ -10,6 +10,7 @@ import { closeSession, getOpenSession, openSession, sessionBoxes } from '../serv
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
 import { registerCatalogRoutes } from './catalog-routes';
+import { registerPosRoutes } from './pos-routes';
 
 export interface AuthUser {
   id: number;
@@ -179,6 +180,7 @@ export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstan
     r.get('/api/dashboard', async (req) => getDashboard(db, req.user!.role));
 
     registerCatalogRoutes(r, db);
+    registerPosRoutes(r, db);
   });
 
   return app;

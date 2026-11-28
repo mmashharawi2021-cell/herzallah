@@ -144,3 +144,22 @@ export function closeSession(
     return { sessionId: session.id, boxes };
   });
 }
+
+/** Adds an electronic payment method (wallet / bank app) — allowed from the payment screen (spec §7.3). */
+export function createPaymentMethod(db: DbLike, input: { name: string; userId: number }) {
+  const name = input.name.trim();
+  if (!name || name.length > 40) throw new BusinessError('اسم طريقة الدفع غير صالح', 'payment.method_name');
+  if (db.select().from(paymentMethods).where(eq(paymentMethods.name, name)).get()) throw new BusinessError('طريقة الدفع موجودة مسبقاً', 'payment.method_exists');
+  return db.transaction((tx) => {
+    const sort = (tx.get<{ s: number | null }>(sql`SELECT MAX(sort) AS s FROM payment_methods WHERE kind <> 'credit'`).s ?? 0) + 1;
+    const id = tx.insert(paymentMethods).values({ name, kind: 'electronic', currency: 'ILS', sort, createdBy: input.userId }).returning({ id: paymentMethods.id }).get().id;
+    // a box for the open session so it shows in the daily close
+    const s = getOpenSession(tx);
+    if (s) tx.insert(sessionCounts).values({ sessionId: s.id, paymentMethodId: id, openingAmount: 0 }).run();
+    return { id, name };
+  });
+}
+
+export function listExchangeRates(db: DbLike) {
+  return db.select().from(exchangeRates).all();
+}

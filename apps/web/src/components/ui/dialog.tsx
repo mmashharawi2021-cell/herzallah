@@ -1,6 +1,6 @@
 import * as D from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode, type RefObject } from 'react';
 import { cn } from '@/lib/format';
 
 /**
@@ -8,8 +8,10 @@ import { cn } from '@/lib/format';
  * no close button, Esc and outside clicks are ignored.
  */
 export function Dialog({
-  open, onOpenChange, title, description, children, dismissable = true, className,
+  open, onOpenChange, title, description, children, dismissable = true, className, initialFocus,
 }: {
+  /** Element to focus on open. Default: [data-autofocus], else the first input/select, else Radix default. */
+  initialFocus?: RefObject<HTMLElement | null>;
   open: boolean;
   onOpenChange?: (open: boolean) => void;
   title: ReactNode;
@@ -18,6 +20,15 @@ export function Dialog({
   dismissable?: boolean;
   className?: string;
 }) {
+  const content = useRef<HTMLDivElement>(null);
+  const focusFirst = (e: Event) => {
+    const el = initialFocus?.current ?? content.current?.querySelector<HTMLElement>('[data-autofocus]') ?? content.current?.querySelector<HTMLElement>('input:not([type=checkbox]):not([disabled]), select, textarea');
+    if (el) {
+      e.preventDefault();
+      el.focus();
+      if (el instanceof HTMLInputElement) el.select();
+    }
+  };
   const block = (e: Event) => {
     if (!dismissable) e.preventDefault();
   };
@@ -26,7 +37,9 @@ export function Dialog({
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[2px]" />
         <D.Content
+          ref={content}
           dir="rtl"
+          onOpenAutoFocus={focusFirst}
           onEscapeKeyDown={block}
           onPointerDownOutside={block}
           onInteractOutside={block}

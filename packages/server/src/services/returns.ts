@@ -1,0 +1,178 @@
+import { eq, sql } from 'drizzle-orm';
+import { mulDivRound, toBaseQty, type Agorot } from '@herzallah/shared';
+import { customers, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
+import { auditApprovals, authorize } from './authz';
+import { recordCash, requireOpenSession, resolvePayments } from './cash';
+import { BusinessError, today, type DbLike } from './context';
+import { postLedger } from './ledger';
+import { loadUnit } from './products';
+import { nextNumber } from './sequences';
+import { returnStock, type BatchAllocation } from './stock';
+import { tierPrice } from './sales';
+
+export interface ReturnLineInput {
+  /** Return from an invoice line… */
+  invoiceItemId?: number;
+  /** …or a free return (owner): product + unit. */
+  productId?: number;
+  unitId?: number;
+  /** In the invoice line's unit (or the given unit for a free return). */
+  qty: number;
+  /** Goods are damaged: refund the customer but do not put them back on the shelf. */
+  toDamaged?: boolean;
+}
+
+/**
+ * Sales return (spec §8). From an invoice: quantity ≤ sold − already returned, refund = proportional line
+ * total minus its share of the invoice discount, goods back at the original cogs into the original batches.
+ * Without an invoice (owner): priced at the customer tier, cost at current average.
+ * Refund in cash/wallet (out of today's boxes) or as credit on the customer account. Needs the owner PIN
+ * for a cashier (`sale.return`).
+ */
+export function postSalesReturn(
+  db: DbLike,
+  input: {
+    invoiceId?: number; customerId?: number; lines: ReturnLineInput[]; refund: { type: 'cash'; methodId: number } | { type: 'account' };
+    userId: number; ownerPin?: string; notes?: string;
+  },
+): { id: number; number: number; total: Agorot } {
+  if (input.lines.length === 0) throw new BusinessError('المرتجع فارغ', 'return.empty');
+  return db.transaction((tx) => {
+    const session = requireOpenSession(tx);
+    const approval = authorize(tx, { userId: input.userId, needed: ['sale.return'], ownerPin: input.ownerPin });
+    const inv = input.invoiceId ? tx.select().from(salesInvoices).where(eq(salesInvoices.id, input.invoiceId)).get() : undefined;
+    if (input.invoiceId && (!inv || inv.status !== 'posted')) throw new BusinessError('الفاتورة غير موجودة أو ملغاة', 'return.invoice');
+    const customerId = inv?.customerId ?? input.customerId;
+    const customer = customerId ? tx.select().from(customers).where(eq(customers.id, customerId)).get() : undefined;
+    if (!customer) throw new BusinessError('حدد العميل', 'return.customer');
+    if (!inv) {
+      const role = tx.get<{ role: string }>(sql`SELECT role FROM users WHERE id = ${input.userId}`).role;
+      if (role !== 'owner' && !approval.approvedBy) throw new BusinessError('المرتجع بدون فاتورة للمالك فقط', 'return.free_owner_only');
+    }
+    if (input.refund.type === 'account' && customer.isWalkIn) throw new BusinessError('الزبون النقدي لا يملك حساباً؛ اختر رداً نقدياً', 'return.walk_in_account');
+
+    const number = nextNumber(tx, 'sale_return');
+    const returnId = tx.insert(salesReturns).values({
+      number, invoiceId: inv?.id ?? null, customerId: customer.id, sessionId: session.id, userId: input.userId,
+      refundType: input.refund.type, total: 0, notes: input.notes ?? null,
+    }).returning({ id: salesReturns.id }).get().id;
+
+    let total = 0;
+    const seen = new Set<number>();
+    for (const line of input.lines) {
+      if (!Number.isSafeInteger(line.qty) || line.qty <= 0) throw new BusinessError('كمية المرتجع غير صالحة', 'return.qty');
+      let productId: number, unitId: number, factor: number, baseQty: number, unitPrice: number, lineTotal: number, cogs: number;
+      let allocations: BatchAllocation[] = [];
+      let invoiceItemId: number | null = null;
+
+      if (line.invoiceItemId) {
+        if (!inv) throw new BusinessError('سطر فاتورة بدون فاتورة', 'return.line');
+        if (seen.has(line.invoiceItemId)) throw new BusinessError('السطر مكرر في المرتجع', 'return.duplicate');
+        seen.add(line.invoiceItemId);
+        const it = tx.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.id, line.invoiceItemId)).get();
+        if (!it || it.invoiceId !== inv.id) throw new BusinessError('السطر لا يخص الفاتورة', 'return.line');
+        const prev = tx.get<{ q: number; c: number; t: number }>(sql`
+          SELECT COALESCE(SUM(base_qty),0) AS q, COALESCE(SUM(cogs),0) AS c, COALESCE(SUM(total),0) AS t FROM sales_return_items WHERE invoice_item_id = ${it.id}`);
+        ({ productId, unitId, factor } = it);
+        baseQty = toBaseQty(line.qty, factor);
+        if (baseQty > it.baseQty - prev.q) {
+          throw new BusinessError(`الكمية المرتجعة أكبر من المتبقي في السطر ${it.lineNo} (المتبقي ${Math.floor((it.baseQty - prev.q) / factor)})`, 'return.too_much');
+        }
+        const isLast = baseQty === it.baseQty - prev.q;
+        // refund: line total share minus the invoice-discount share; the last return takes the exact remainder
+        const lineShare = mulDivRound(it.total, baseQty, it.baseQty);
+        const net = (t: number) => t - (inv.subtotal > 0 ? mulDivRound(inv.invoiceDiscount, t, inv.subtotal) : 0);
+        const fullNet = net(it.total);
+        lineTotal = isLast ? fullNet - prev.t : net(lineShare);
+        cogs = isLast ? it.cogs - prev.c : mulDivRound(it.cogs, baseQty, it.baseQty);
+        unitPrice = it.unitPrice;
+        invoiceItemId = it.id;
+        // batches: restore into the batches this line consumed, minus what earlier returns already restored
+        const used = tx.all<{ batchId: number; qty: number }>(sql`
+          SELECT ib.batch_id AS batchId, ib.qty_base - COALESCE((SELECT SUM(rb.qty_base) FROM return_item_batches rb
+            JOIN sales_return_items ri ON ri.id = rb.return_item_id WHERE ri.invoice_item_id = ${it.id} AND rb.batch_id = ib.batch_id), 0) AS qty
+          FROM invoice_item_batches ib WHERE ib.invoice_item_id = ${it.id} ORDER BY ib.id DESC`);
+        let need = baseQty;
+        for (const u of used) {
+          if (need === 0) break;
+          const take = Math.min(need, u.qty);
+          if (take > 0) allocations.push({ batchId: u.batchId, qtyBase: take });
+          need -= take;
+        }
+      } else {
+        if (!line.productId || !line.unitId) throw new BusinessError('حدد الصنف والوحدة', 'return.line');
+        const unit = loadUnit(tx, line.productId, line.unitId);
+        productId = line.productId;
+        unitId = unit.id;
+        factor = unit.factor;
+        baseQty = toBaseQty(line.qty, factor);
+        unitPrice = tierPrice(unit, customer.priceTier);
+        lineTotal = unitPrice * line.qty;
+        const p = tx.get<{ q: number; v: number; lc: number; lq: number }>(sql`SELECT stock_qty AS q, stock_value AS v, last_cost_agorot AS lc, last_cost_base_qty AS lq FROM products WHERE id = ${productId}`);
+        cogs = p.q > 0 ? mulDivRound(baseQty, p.v, p.q) : mulDivRound(baseQty, p.lc, p.lq);
+        allocations = [];
+      }
+
+      const itemId = tx.insert(salesReturnItems).values({
+        returnId, invoiceItemId, productId, unitId, factor, qty: line.qty, baseQty, unitPrice, total: lineTotal, cogs, toDamaged: !!line.toDamaged,
+      }).returning({ id: salesReturnItems.id }).get().id;
+      if (!line.toDamaged) {
+        returnStock(tx, { productId, baseQty, cogs, allocations, type: 'sale_return', refType: 'sale_return', refId: returnId, userId: input.userId });
+        for (const a of allocations) tx.insert(returnItemBatches).values({ returnItemId: itemId, batchId: a.batchId, qtyBase: a.qtyBase }).run();
+      }
+      total += lineTotal;
+    }
+    tx.update(salesReturns).set({ total }).where(eq(salesReturns.id, returnId)).run();
+
+    const date = today();
+    postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'sale_return', docId: returnId, credit: total, description: `مرتجع مبيعات ${number}${inv ? ` (فاتورة ${inv.number})` : ''}`, sessionId: session.id, userId: input.userId });
+    if (input.refund.type === 'cash' && total > 0) {
+      const payments = resolvePayments(tx, [{ methodId: input.refund.methodId, amount: total }]);
+      if (payments[0]!.currency !== 'ILS') throw new BusinessError('رد المرتجع يكون بالشيكل', 'return.refund_currency');
+      postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'return_refund', docId: returnId, debit: total, description: `رد مبلغ مرتجع ${number}`, sessionId: session.id, userId: input.userId });
+      recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'sale_return', docId: returnId, userId: input.userId, payments });
+    }
+    if (approval.approvedBy) {
+      auditApprovals(tx, { userId: input.userId, approvedBy: approval.approvedBy, actions: approval.approvedActions, sessionId: session.id, entity: 'sales_return', entityId: returnId, details: { number, total, invoice: inv?.number ?? null } });
+    }
+    return { id: returnId, number, total };
+  });
+}
+
+export interface ReturnDetail {
+  id: number;
+  number: number;
+  createdAt: number;
+  invoiceNumber: number | null;
+  customer: { id: number; name: string; phone: string | null; isWalkIn: boolean };
+  user: string;
+  refundType: 'cash' | 'account';
+  refundMethod: string | null;
+  items: { productName: string; unitName: string; factor: number; qty: number; unitPrice: Agorot; total: Agorot; toDamaged: boolean }[];
+  total: Agorot;
+  notes: string | null;
+}
+
+export function getReturnDetail(db: DbLike, id: number): ReturnDetail {
+  const r = db.get<{ id: number; number: number; createdAt: number; invoiceNumber: number | null; customerId: number; user: string; refundType: 'cash' | 'account'; total: number; notes: string | null } | undefined>(sql`
+    SELECT r.id, r.number, r.created_at AS createdAt, i.number AS invoiceNumber, r.customer_id AS customerId, u.name AS user, r.refund_type AS refundType, r.total, r.notes
+    FROM sales_returns r JOIN users u ON u.id = r.user_id LEFT JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.id = ${id}`);
+  if (!r) throw new BusinessError('المرتجع غير موجود', 'return.not_found');
+  const customer = db.get<ReturnDetail['customer']>(sql`SELECT id, name, phone, is_walk_in AS isWalkIn FROM customers WHERE id = ${r.customerId}`);
+  customer.isWalkIn = !!customer.isWalkIn;
+  const items = db.all<ReturnDetail['items'][number]>(sql`
+    SELECT p.name AS productName, u.name AS unitName, ri.factor, ri.qty, ri.unit_price AS unitPrice, ri.total, ri.to_damaged AS toDamaged
+    FROM sales_return_items ri JOIN products p ON p.id = ri.product_id JOIN product_units u ON u.id = ri.unit_id WHERE ri.return_id = ${id} ORDER BY ri.id`)
+    .map((i) => ({ ...i, toDamaged: !!i.toDamaged }));
+  const method = db.get<{ name: string } | undefined>(sql`
+    SELECT m.name FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id WHERE t.doc_type = 'sale_return' AND t.doc_id = ${id} LIMIT 1`);
+  const { customerId: _, ...rest } = r;
+  return { ...rest, customer, items, refundMethod: method?.name ?? null };
+}
+
+export function listReturns(db: DbLike, opts: { from: number; to: number }) {
+  return db.all<{ id: number; number: number; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }>(sql`
+    SELECT r.id, r.number, r.created_at AS createdAt, i.number AS invoiceNumber, c.name AS customer, r.total, r.refund_type AS refundType, u.name AS user
+    FROM sales_returns r JOIN customers c ON c.id = r.customer_id JOIN users u ON u.id = r.user_id LEFT JOIN sales_invoices i ON i.id = r.invoice_id
+    WHERE r.created_at >= ${opts.from} AND r.created_at < ${opts.to} ORDER BY r.id DESC`);
+}

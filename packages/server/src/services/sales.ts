@@ -61,6 +61,8 @@ export function postSale(
   input: {
     customerId: number; priceTier?: PriceTier; lines: SaleLineInput[]; invoiceDiscount?: Agorot;
     payments?: PaymentInput[]; userId: number; ownerPin?: string; allowNegativeStock?: boolean; notes?: string;
+    /** Edit of a posted invoice: keep its number, bump the version, link the voided original (spec §19.2). */
+    reissue?: { number: number; version: number; replacesInvoiceId: number };
   },
 ): { id: number; number: number; total: Agorot; paid: Agorot; onAccount: Agorot; change: Agorot } {
   if (input.lines.length === 0) throw new BusinessError('الفاتورة فارغة', 'sale.empty');
@@ -116,12 +118,13 @@ export function postSale(
     }
     const approval = authorize(tx, { userId: input.userId, needed, ownerPin: input.ownerPin });
 
-    const number = nextNumber(tx, 'sale');
+    const number = input.reissue?.number ?? nextNumber(tx, 'sale');
     const now = Date.now();
     const id = tx
       .insert(salesInvoices)
       .values({
-        number, status: 'posted', priceTier: tier, customerId: customer.id, sessionId: session.id, userId: input.userId,
+        number, version: input.reissue?.version ?? 1, replacesInvoiceId: input.reissue?.replacesInvoiceId ?? null,
+        status: 'posted', priceTier: tier, customerId: customer.id, sessionId: session.id, userId: input.userId,
         subtotal, invoiceDiscount, total, paid, onAccount, notes: input.notes ?? null, postedAt: now, updatedAt: now,
       })
       .returning({ id: salesInvoices.id })

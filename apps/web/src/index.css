@@ -19,6 +19,10 @@
   --color-border: #cbd5e1;
   --color-ink: #0f172a;
   --color-muted: #64748b;
+  --color-scan: #0e7490;
+  --color-scan-bg: #ecfeff;
+  --color-chip-bg: #e0f2fe;
+  --color-chip-fg: #075985;
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -36,6 +40,10 @@
   --color-border: #2c3b4e;
   --color-ink: #eef2f7;
   --color-muted: #9aabbf;
+  --color-scan: #22d3ee;
+  --color-scan-bg: #0b2a33;
+  --color-chip-bg: #0c3550;
+  --color-chip-fg: #bae6fd;
   color-scheme: dark;
 }
 

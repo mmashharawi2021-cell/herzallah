@@ -10,7 +10,7 @@ export interface User {
 }
 
 export interface ShopInfo {
-  shop: { name: string; subtitle: string; activity?: string; address?: string; phone?: string } | null;
+  shop: { name: string; subtitle: string; activity?: string; address?: string; phone?: string; invoiceFooter?: string } | null;
   theme: 'light' | 'dark';
 }
 
@@ -136,4 +136,77 @@ export interface Category {
   id: number;
   name: string;
   products: number;
+}
+
+export interface SaleDetail {
+  id: number;
+  number: number;
+  version: number;
+  status: string;
+  replacesInvoiceId: number | null;
+  priceTier: PriceTier;
+  postedAt: number | null;
+  date: string | null;
+  user: string;
+  customer: { id: number; name: string; phone: string | null; address: string | null; isWalkIn: boolean; priceTier: PriceTier; creditLimit: number };
+  items: {
+    id: number; lineNo: number; productId: number; productName: string; productCode: string; unitId: number; unitName: string; factor: number;
+    qty: number; baseQty: number; unitPrice: number; discount: number; total: number; returnedBase: number;
+  }[];
+  payments: { methodId: number; method: string; kind: string; currency: Currency; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
+  subtotal: number;
+  invoiceDiscount: number;
+  total: number;
+  paid: number;
+  onAccount: number;
+  previousBalance: number;
+  currentBalance: number;
+  notes: string | null;
+  hasReturns: boolean;
+}
+
+export interface Customer {
+  id: number;
+  code: string;
+  name: string;
+  phone: string | null;
+  priceTier: PriceTier;
+  creditLimit: number;
+  isWalkIn: boolean;
+  balance: number;
+}
+
+export interface DraftView {
+  id: number;
+  status: 'draft' | 'held';
+  holdLabel: string | null;
+  customerId: number;
+  priceTier: PriceTier;
+  invoiceDiscount: number;
+  notes: string | null;
+  replacesInvoiceId: number | null;
+  replacesNumber: number | null;
+  lines: { productId: number; unitId: number; qty: number; unitPrice: number; discount: number }[];
+  products: ProductRow[];
+}
+
+export interface Permissions {
+  cashierMaxDiscountPercent: number;
+  cashierCanSellOnCredit: boolean;
+  cashierCanAddPaymentMethod: boolean;
+  ownerPinRequired: string[];
+}
+
+export interface ReturnDetail {
+  id: number;
+  number: number;
+  createdAt: number;
+  invoiceNumber: number | null;
+  customer: { id: number; name: string; phone: string | null; isWalkIn: boolean };
+  user: string;
+  refundType: 'cash' | 'account';
+  refundMethod: string | null;
+  items: { productName: string; unitName: string; factor: number; qty: number; unitPrice: number; total: number; toDamaged: boolean }[];
+  total: number;
+  notes: string | null;
 }

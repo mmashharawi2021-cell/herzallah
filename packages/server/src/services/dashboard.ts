@@ -21,6 +21,9 @@ export interface DashboardData {
   role: 'owner' | 'cashier';
   sales: { tier: PriceTier; count: number; total: Agorot; paid: Agorot; onAccount: Agorot }[];
   salesTotal: Agorot;
+  /** Sales returns today (refund value). */
+  returnsTotal: Agorot;
+  returnsCount: number;
   boxes: { methodId: number; name: string; kind: string; currency: Currency; amount: number }[];
   lowStock: { productId: number; code: string; name: string; qtyText: string; minText: string; stockQty: number }[];
   expiring: { batchId: number; productId: number; name: string; expiryDate: string; daysLeft: number; qtyText: string }[];
@@ -60,6 +63,8 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
   const tiers: PriceTier[] = ['retail', 'wholesale', 'super_wholesale'];
   const sales = tiers.map((tier) => salesRows.find((r) => r.tier === tier) ?? { tier, count: 0, total: 0, paid: 0, onAccount: 0 });
   const salesTotal = sales.reduce((a, s) => a + s.total, 0);
+  const ret = db.get<{ n: number; v: number | null }>(sql`SELECT COUNT(*) AS n, SUM(total) AS v FROM sales_returns WHERE created_at >= ${from} AND created_at < ${to}`);
+  const returnsTotal = ret.v ?? 0;
 
   const session = getOpenSession(db);
   const boxes = session
@@ -93,7 +98,7 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
     FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN users u ON u.id = i.user_id
     WHERE i.status = 'posted' ORDER BY i.posted_at DESC, i.id DESC LIMIT 10`);
 
-  const data: DashboardData = { date, role, sales, salesTotal, boxes, lowStock, expiring, recentInvoices };
+  const data: DashboardData = { date, role, sales, salesTotal, returnsTotal, returnsCount: ret.n, boxes, lowStock, expiring, recentInvoices };
   if (role !== 'owner') return data;
 
   const cogs = db.get<{ v: number | null }>(sql`
@@ -105,7 +110,11 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
     SELECT SUM(value) AS v FROM stock_movements WHERE type = 'cost_variance' AND created_at >= ${from} AND created_at < ${to}`).v ?? 0);
   const stockAdjustments = db.get<{ v: number | null }>(sql`
     SELECT SUM(value) AS v FROM stock_movements WHERE type IN ('damage', 'count') AND created_at >= ${from} AND created_at < ${to}`).v ?? 0;
-  const grossProfit = salesTotal - cogs;
+  // goods put back on the shelf reverse their cost; damaged returns keep it as a loss
+  const restockedCogs = db.get<{ v: number | null }>(sql`
+    SELECT SUM(ri.cogs) AS v FROM sales_return_items ri JOIN sales_returns r ON r.id = ri.return_id
+    WHERE ri.to_damaged = 0 AND r.created_at >= ${from} AND r.created_at < ${to}`).v ?? 0;
+  const grossProfit = salesTotal - returnsTotal - (cogs - restockedCogs);
 
   const balances = db.all<{ partyType: string; v: number }>(sql`
     SELECT party_type AS partyType, SUM(debit - credit) AS v FROM party_ledger GROUP BY party_type, party_id`);

@@ -1,0 +1,233 @@
+import { amountToArabicWords, formatShekel } from '@herzallah/shared';
+import { dateText, money, TIER_LABELS, timeText } from './format';
+import type { ReturnDetail, SaleDetail, ShopInfo } from './types';
+
+/**
+ * Printable invoices, matching the approved mockup (.superpowers/.../print.html):
+ *  - thermal 80mm (default for retail)
+ *  - A4 (default for wholesale / super-wholesale) with letterhead, previous/current balance and amount in words.
+ * Printed through a hidden iframe so the POS stays on screen; in Electron the same HTML is printed silently.
+ */
+export type PrintTemplate = 'thermal' | 'a4';
+
+const esc = (s: string | null | undefined) =>
+  (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const n = (a: number) => formatShekel(a);
+
+const BASE_CSS = `
+  @page { margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; direction: rtl; font-family: 'Cairo', Tahoma, Arial, sans-serif; color: #000; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .c { text-align: center; }
+  .num { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+  table { width: 100%; border-collapse: collapse; }
+`;
+
+export function thermalHtml(inv: SaleDetail, shop: ShopInfo['shop'], footer?: string): string {
+  const rows = inv.items
+    .map((i) => `<tr><td>${esc(i.productName)}${i.factor > 1 ? ` <small>(${esc(i.unitName)})</small>` : ''}</td><td class="num">${i.qty}</td><td class="num">${n(i.unitPrice)}</td><td class="num">${n(i.total)}</td></tr>${i.discount ? `<tr><td colspan="3" style="font-size:11px">خصم</td><td class="num">-${n(i.discount)}</td></tr>` : ''}`)
+    .join('');
+  const pays = inv.payments.map((p) => `<div class="r"><span>${esc(p.method)}</span><span class="num">${money(p.amount, p.currency)}</span></div>`).join('');
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>فاتورة ${inv.number}</title><style>${BASE_CSS}
+    @page { size: 80mm auto; }
+    .th { width: 80mm; padding: 4mm 4mm 8mm; font-size: 13px; }
+    .dash { border-top: 1.5px dashed #000; margin: 6px 0; }
+    .th td, .th th { padding: 2px 3px; text-align: right; vertical-align: top; }
+    .th table { table-layout: fixed; }
+    .th col.q { width: 14%; } .th col.p { width: 20%; } .th col.t { width: 23%; }
+    .th th { font-size: 12px; white-space: nowrap; }
+    .th th { border-bottom: 1px solid #000; }
+    .r { display: flex; justify-content: space-between; }
+    .big { font-size: 22px; font-weight: 800; }
+  </style></head><body><div class="th">
+    <div class="c" style="font-size:20px;font-weight:800">${esc(shop?.name ?? 'حرز الله')}</div>
+    <div class="c" style="font-weight:700">${esc(shop?.subtitle ?? 'عالم النظافة')}</div>
+    <div class="c">${esc([shop?.address, shop?.phone].filter(Boolean).join(' — '))}</div>
+    <div class="dash"></div>
+    <div>فاتورة: <span class="num">${inv.number}${inv.version > 1 ? `/${inv.version}` : ''}</span> &nbsp;&nbsp; <span class="num">${inv.date ? dateText(inv.date) : ''} ${inv.postedAt ? timeText(inv.postedAt) : ''}</span></div>
+    <div>الكاشير: ${esc(inv.user)}${inv.customer.isWalkIn ? '' : ` · العميل: ${esc(inv.customer.name)}`}</div>
+    <div class="dash"></div>
+    <table><colgroup><col><col class="q"><col class="p"><col class="t"></colgroup><tr><th>الصنف</th><th>كمية</th><th>سعر</th><th>مجموع</th></tr>${rows}</table>
+    <div class="dash"></div>
+    <div class="r"><span>الإجمالي</span><span class="num">${n(inv.subtotal)}</span></div>
+    ${inv.invoiceDiscount ? `<div class="r"><span>الخصم</span><span class="num">${n(inv.invoiceDiscount)}</span></div>` : ''}
+    <div class="r big"><span>الصافي</span><span class="num">${n(inv.total)} ₪</span></div>
+    ${pays}
+    ${inv.onAccount > 0 ? `<div class="r"><span>على الحساب</span><span class="num">${n(inv.onAccount)}</span></div>` : ''}
+    ${inv.status === 'voided' ? '<div class="c big">— ملغاة —</div>' : ''}
+    <div class="dash"></div>
+    ${footer ? `<div class="c" style="font-size:12px">${esc(footer)}</div>` : '<div class="c">شكراً لزيارتكم 🌸</div>'}
+  </div></body></html>`;
+}
+
+export function a4Html(inv: SaleDetail, shop: ShopInfo['shop']): string {
+  const rows = inv.items
+    .map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.productName)}</td><td>${esc(i.unitName)}${i.factor > 1 ? ` ×${i.factor}` : ''}</td><td class="num">${i.qty}</td><td class="num">${n(i.unitPrice)}</td><td class="num">${n(i.discount)}</td><td class="num">${n(i.total)}</td></tr>`)
+    .join('');
+  const title = inv.priceTier === 'retail' ? 'فاتورة مبيعات' : `فاتورة مبيعات ${TIER_LABELS[inv.priceTier]}`;
+  const showBalance = !inv.customer.isWalkIn;
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>فاتورة ${inv.number}</title><style>${BASE_CSS}
+    @page { size: A4; margin: 12mm; }
+    .a4 { font-size: 13px; }
+    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f3d5e; padding-bottom: 8px; }
+    .hdr h3 { margin: 0; color: #0f3d5e; font-size: 22px; }
+    .logo { width: 60px; height: 60px; border: 2px dashed #0f3d5e; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #0f3d5e; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 10px 0; background: #f1f5f9; padding: 8px; border-radius: 6px; }
+    th { background: #0f3d5e; color: #fff; padding: 6px; text-align: right; }
+    td { border-bottom: 1px solid #ddd; padding: 6px; }
+    .bal { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+    .box { border: 1.5px solid #0f3d5e; border-radius: 6px; padding: 8px; }
+    .box div { display: flex; justify-content: space-between; padding: 2px 0; }
+    .sig { display: flex; justify-content: space-between; margin-top: 26px; }
+  </style></head><body><div class="a4">
+    <div class="hdr">
+      <div><h3>${esc(shop?.name ?? 'حرز الله')} — ${esc(shop?.subtitle ?? 'عالم النظافة')}</h3><div>${esc([shop?.activity, shop?.address, shop?.phone].filter(Boolean).join(' · '))}</div></div>
+      <div class="logo">شعار</div>
+    </div>
+    <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">${title}${inv.status === 'voided' ? ' — ملغاة' : ''}</div>
+    <div class="meta">
+      <div><b>رقم الفاتورة:</b> <span class="num">${inv.number}${inv.version > 1 ? ` (نسخة ${inv.version})` : ''}</span></div><div><b>التاريخ:</b> <span class="num">${inv.date ? dateText(inv.date) : ''}</span></div>
+      <div><b>العميل:</b> ${esc(inv.customer.name)}</div><div><b>الهاتف:</b> <span class="num">${esc(inv.customer.phone ?? '—')}</span></div>
+    </div>
+    <table><tr><th>#</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>السعر</th><th>الخصم</th><th>الإجمالي</th></tr>${rows}</table>
+    <div class="bal">
+      ${showBalance ? `<div class="box">
+        <div><span>الرصيد السابق</span><b class="num">${n(inv.previousBalance)}</b></div>
+        <div><span>+ هذه الفاتورة</span><b class="num">${n(inv.total)}</b></div>
+        <div><span>− المدفوع</span><b class="num">${n(inv.paid)}</b></div>
+        <div style="border-top:1.5px solid #0f3d5e;margin-top:4px;padding-top:4px"><span>الرصيد الحالي</span><b class="num" style="color:#b91c1c">${n(inv.currentBalance)} ₪</b></div>
+      </div>` : `<div class="box">${inv.payments.map((p) => `<div><span>${esc(p.method)}</span><b class="num">${money(p.amount, p.currency)}</b></div>`).join('')}</div>`}
+      <div class="box">
+        <div><span>الإجمالي</span><b class="num">${n(inv.subtotal)}</b></div>
+        <div><span>خصم الفاتورة</span><b class="num">${n(inv.invoiceDiscount)}</b></div>
+        <div style="font-size:17px"><span>الصافي</span><b class="num">${n(inv.total)} ₪</b></div>
+        <div style="font-size:12px">${esc(amountToArabicWords(inv.total))}</div>
+      </div>
+    </div>
+    <div class="sig"><span>توقيع المستلم: ____________</span><span>توقيع المحاسب: ____________</span></div>
+  </div></body></html>`;
+}
+
+/** Prints HTML through a hidden iframe (no new window). Resolves after the print dialog closes. */
+export function printHtml(html: string): Promise<void> {
+  return new Promise((resolve) => {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    Object.assign(frame.style, { position: 'fixed', width: '0', height: '0', border: '0', insetInlineStart: '-9999px' });
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument!;
+    doc.open();
+    doc.write(html);
+    doc.close();
+    const go = () => {
+      frame.contentWindow!.focus();
+      frame.contentWindow!.print();
+      setTimeout(() => {
+        frame.remove();
+        resolve();
+      }, 500);
+    };
+    // wait for fonts/layout
+    if (doc.readyState === 'complete') setTimeout(go, 150);
+    else frame.onload = () => setTimeout(go, 150);
+  });
+}
+
+export function defaultTemplate(inv: SaleDetail): PrintTemplate {
+  return inv.priceTier === 'retail' ? 'thermal' : 'a4';
+}
+
+export function printInvoice(inv: SaleDetail, shop: ShopInfo['shop'], template: PrintTemplate = defaultTemplate(inv), footer?: string) {
+  return printHtml(template === 'thermal' ? thermalHtml(inv, shop, footer) : a4Html(inv, shop));
+}
+
+// ------------------------------------------------------------------ shared document frames
+
+const THERMAL_CSS = `${BASE_CSS}
+  @page { size: 80mm auto; }
+  .th { width: 80mm; padding: 4mm 4mm 8mm; font-size: 13px; }
+  .dash { border-top: 1.5px dashed #000; margin: 6px 0; }
+  .th td, .th th { padding: 2px 3px; text-align: right; vertical-align: top; }
+  .th th { border-bottom: 1px solid #000; font-size: 12px; white-space: nowrap; }
+  .r { display: flex; justify-content: space-between; }
+  .big { font-size: 22px; font-weight: 800; }`;
+
+const A4_CSS = `${BASE_CSS}
+  @page { size: A4; margin: 12mm; }
+  .a4 { font-size: 13px; }
+  .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f3d5e; padding-bottom: 8px; }
+  .hdr h3 { margin: 0; color: #0f3d5e; font-size: 22px; }
+  .logo { width: 60px; height: 60px; border: 2px dashed #0f3d5e; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #0f3d5e; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 10px 0; background: #f1f5f9; padding: 8px; border-radius: 6px; }
+  th { background: #0f3d5e; color: #fff; padding: 6px; text-align: right; }
+  td { border-bottom: 1px solid #ddd; padding: 6px; }
+  .box { border: 1.5px solid #0f3d5e; border-radius: 6px; padding: 8px; margin-top: 10px; }
+  .box div { display: flex; justify-content: space-between; padding: 2px 0; }
+  .sig { display: flex; justify-content: space-between; margin-top: 26px; }`;
+
+function thermalFrame(shop: ShopInfo['shop'], title: string, body: string) {
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${THERMAL_CSS}</style></head><body><div class="th">
+    <div class="c" style="font-size:20px;font-weight:800">${esc(shop?.name ?? 'حرز الله')}</div>
+    <div class="c" style="font-weight:700">${esc(shop?.subtitle ?? 'عالم النظافة')}</div>
+    <div class="c">${esc([shop?.address, shop?.phone].filter(Boolean).join(' — '))}</div>
+    <div class="dash"></div>
+    <div class="c" style="font-size:16px;font-weight:800">${esc(title)}</div>
+    ${body}
+  </div></body></html>`;
+}
+
+function a4Frame(shop: ShopInfo['shop'], title: string, body: string, signatures = ['توقيع المستلم', 'توقيع المحاسب']) {
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${A4_CSS}</style></head><body><div class="a4">
+    <div class="hdr">
+      <div><h3>${esc(shop?.name ?? 'حرز الله')} — ${esc(shop?.subtitle ?? 'عالم النظافة')}</h3><div>${esc([shop?.activity, shop?.address, shop?.phone].filter(Boolean).join(' · '))}</div></div>
+      <div class="logo">شعار</div>
+    </div>
+    <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">${esc(title)}</div>
+    ${body}
+    ${signatures.length ? `<div class="sig">${signatures.map((s) => `<span>${esc(s)}: ____________</span>`).join('')}</div>` : ''}
+  </div></body></html>`;
+}
+
+const when = (ms: number) => {
+  const d = new Date(ms);
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `${dateText(iso)} ${timeText(ms)}`;
+};
+
+// ------------------------------------------------------------------ sales return
+
+export function returnHtml(r: ReturnDetail, shop: ShopInfo['shop'], template: PrintTemplate): string {
+  const title = `مستند مرتجع مبيعات رقم ${r.number}`;
+  const refund = r.refundType === 'account' ? 'خصم من حساب العميل' : `رُدّ نقداً${r.refundMethod ? ` (${r.refundMethod})` : ''}`;
+  if (template === 'thermal') {
+    const rows = r.items.map((i) => `<tr><td>${esc(i.productName)}${i.factor > 1 ? ` <small>(${esc(i.unitName)})</small>` : ''}${i.toDamaged ? ' <small>[تالف]</small>' : ''}</td><td class="num">${i.qty}</td><td class="num">${n(i.total)}</td></tr>`).join('');
+    return thermalFrame(shop, title, `
+      <div class="dash"></div>
+      <div>التاريخ: <span class="num">${when(r.createdAt)}</span></div>
+      ${r.invoiceNumber ? `<div>عن الفاتورة: <span class="num">${r.invoiceNumber}</span></div>` : ''}
+      <div>العميل: ${esc(r.customer.name)} · الكاشير: ${esc(r.user)}</div>
+      <div class="dash"></div>
+      <table><tr><th>الصنف</th><th>كمية</th><th>القيمة</th></tr>${rows}</table>
+      <div class="dash"></div>
+      <div class="r big"><span>قيمة المرتجع</span><span class="num">${n(r.total)} ₪</span></div>
+      <div>${esc(refund)}</div>
+      <div class="dash"></div>
+      <div class="c" style="font-size:12px">توقيع المستلم: ____________</div>`);
+  }
+  const rows = r.items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.productName)}</td><td>${esc(i.unitName)}${i.factor > 1 ? ` ×${i.factor}` : ''}</td><td class="num">${i.qty}</td><td class="num">${n(i.unitPrice)}</td><td class="num">${n(i.total)}</td><td>${i.toDamaged ? 'تالف' : 'للمخزون'}</td></tr>`).join('');
+  return a4Frame(shop, title, `
+    <div class="meta">
+      <div><b>رقم المرتجع:</b> <span class="num">${r.number}</span></div><div><b>التاريخ:</b> <span class="num">${when(r.createdAt)}</span></div>
+      <div><b>العميل:</b> ${esc(r.customer.name)}</div><div><b>عن الفاتورة:</b> <span class="num">${r.invoiceNumber ?? '—'}</span></div>
+    </div>
+    <table><tr><th>#</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>السعر</th><th>القيمة</th><th>الحالة</th></tr>${rows}</table>
+    <div class="box">
+      <div style="font-size:17px"><span>قيمة المرتجع</span><b class="num">${n(r.total)} ₪</b></div>
+      <div><span>طريقة الرد</span><b>${esc(refund)}</b></div>
+      <div style="font-size:12px">${esc(amountToArabicWords(r.total))}</div>
+    </div>`, ['توقيع العميل', 'توقيع المحاسب']);
+}
+
+export function printReturn(r: ReturnDetail, shop: ShopInfo['shop'], template: PrintTemplate) {
+  return printHtml(returnHtml(r, shop, template));
+}
