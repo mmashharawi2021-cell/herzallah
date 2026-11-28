@@ -1,13 +1,21 @@
-import { formatShekel } from '@herzallah/shared';
+import { useAuth } from '@/auth/AuthContext';
+import { useTheme } from '@/lib/theme';
+import { AppShell } from '@/screens/AppShell';
+import { DashboardScreen } from '@/screens/DashboardScreen';
+import { LoginScreen } from '@/screens/LoginScreen';
+import { SessionGate } from '@/screens/SessionGate';
 
 export function App() {
+  const { user, loading } = useAuth();
+  const { theme, toggle } = useTheme();
+
+  if (loading) return <div className="grid min-h-screen place-items-center text-xl text-muted">جارٍ التحميل…</div>;
+  if (!user) return <LoginScreen theme={theme} onToggleTheme={toggle} />;
   return (
-    <main className="min-h-screen grid place-items-center p-8">
-      <div className="bg-surface border border-border rounded-xl p-8 text-center shadow-sm">
-        <h1 className="text-3xl font-extrabold text-primary">حرز الله — عالم النظافة</h1>
-        <p className="mt-2 text-muted text-lg">نظام المحاسبة ونقاط البيع — قيد البناء</p>
-        <p className="mt-6 text-4xl font-extrabold text-pay tabular-nums">{formatShekel(48000)} ₪</p>
-      </div>
-    </main>
+    <AppShell theme={theme} onToggleTheme={toggle}>
+      <SessionGate>
+        <DashboardScreen />
+      </SessionGate>
+    </AppShell>
   );
 }

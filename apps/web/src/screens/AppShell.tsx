@@ -1,0 +1,87 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { BarChart3, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { useAuth } from '@/auth/AuthContext';
+import { Button } from '@/components/ui/button';
+import { api } from '@/lib/api';
+import { cn, todayText, weekday } from '@/lib/format';
+import type { SessionState, ShopInfo } from '@/lib/types';
+import { CloseDayDialog } from './SessionGate';
+
+const NAV = [
+  { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
+  { key: 'pos', label: 'نقطة البيع', icon: ShoppingCart, ready: false },
+  { key: 'products', label: 'الأصناف', icon: Package, ready: false },
+  { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: false },
+  { key: 'customers', label: 'العملاء', icon: Users, ready: false },
+  { key: 'suppliers', label: 'الموردين', icon: Truck, ready: false },
+  { key: 'cash', label: 'الصندوق', icon: Coins, ready: false },
+  { key: 'reports', label: 'التقارير', icon: BarChart3, ready: false, ownerOnly: true },
+] as const;
+
+export function AppShell({ children, theme, onToggleTheme }: { children: ReactNode; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+  const { user, logout } = useAuth();
+  const qc = useQueryClient();
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session') });
+  const [closing, setClosing] = useState(false);
+
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-30 flex items-center gap-2 bg-bar px-3 py-2 text-white shadow-md">
+        <div className="me-2 flex shrink-0 items-center gap-2">
+          <span className="text-2xl">🧼</span>
+          <div className="leading-tight">
+            <div className="text-lg font-extrabold">{shop.data?.shop?.name ?? 'حرز الله'}</div>
+            <div className="hidden text-sm text-white/75 2xl:block">{shop.data?.shop?.subtitle ?? 'عالم النظافة'}</div>
+          </div>
+        </div>
+        <nav className="flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]">
+          {NAV.filter((n) => !('ownerOnly' in n) || user?.role === 'owner').map((n) => (
+            <button
+              key={n.key}
+              disabled={!n.ready}
+              title={n.ready ? undefined : 'قريباً'}
+              className={cn(
+                'flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-[15px] font-bold 2xl:px-3 2xl:text-base',
+                n.key === 'dashboard' ? 'bg-white text-bar' : 'text-white/90 hover:bg-white/10',
+                !n.ready && 'cursor-not-allowed opacity-50',
+              )}
+            >
+              <n.icon className="size-[18px]" />
+              {n.label}
+            </button>
+          ))}
+        </nav>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          <span className="hidden text-base font-semibold text-white/90 2xl:inline">
+            {weekday()} <span className="num">{todayText()}</span>
+          </span>
+          <span className="rounded-lg bg-white/10 px-3 py-1.5 text-base font-bold">👤 {user?.name}</span>
+          {session.data?.session && (
+            <Button variant="nav" onClick={() => setClosing(true)} title="إغلاق اليوم مع عدّ الصندوق">
+              <Lock className="size-5" /> <span className="hidden xl:inline">إغلاق اليوم</span>
+            </Button>
+          )}
+          <Button variant="nav" size="icon" onClick={onToggleTheme} aria-label="تبديل الوضع الليلي">
+            {theme === 'dark' ? <Sun className="size-5" /> : <Moon className="size-5" />}
+          </Button>
+          <Button variant="nav" size="icon" onClick={() => void logout()} aria-label="تسجيل الخروج" title="تسجيل الخروج">
+            <LogOut className="size-5 -scale-x-100" />
+          </Button>
+        </div>
+      </header>
+      <main className="mx-auto max-w-[1600px] p-5">{children}</main>
+      {closing && session.data?.session && (
+        <CloseDayDialog
+          state={session.data}
+          onCancel={() => setClosing(false)}
+          onDone={() => {
+            setClosing(false);
+            void qc.invalidateQueries();
+          }}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,12 +1,19 @@
 @import 'tailwindcss';
 
-/* Approved palette (spec §7.1): navy primary; green = pay only; red = debt/delete only; amber = selected row / low stock. */
+/*
+ * Approved palette (spec §7.1):
+ *   navy primary · green = pay only · red = debt/delete only · amber = selected row / alerts.
+ * Base font ≥ 16px. Light by default; `.dark` on <html> switches tokens.
+ */
 @theme {
   --font-sans: 'Cairo', Tahoma, sans-serif;
   --color-primary: #0f3d5e;
+  --color-on-primary: #ffffff;
+  --color-bar: #0f3d5e;
   --color-pay: #15803d;
   --color-danger: #b91c1c;
-  --color-highlight: #fef3c7;
+  --color-warn: #b45309;
+  --color-warn-bg: #fef3c7;
   --color-surface: #ffffff;
   --color-canvas: #f1f5f9;
   --color-border: #cbd5e1;
@@ -17,14 +24,33 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 .dark {
-  --color-primary: #7cb8e0;
-  --color-surface: #1e293b;
-  --color-canvas: #0f172a;
-  --color-border: #334155;
-  --color-ink: #f1f5f9;
-  --color-muted: #94a3b8;
-  --color-highlight: #422006;
+  --color-primary: #8cc4ea;
+  --color-on-primary: #0b1f30;
+  --color-bar: #0b2538;
+  --color-pay: #16a34a;
+  --color-danger: #f87171;
+  --color-warn: #fbbf24;
+  --color-warn-bg: #3a2a06;
+  --color-surface: #16212f;
+  --color-canvas: #0d1520;
+  --color-border: #2c3b4e;
+  --color-ink: #eef2f7;
+  --color-muted: #9aabbf;
+  color-scheme: dark;
 }
 
-html { font-size: 16px; }
-body { @apply bg-canvas text-ink font-sans antialiased; }
+html {
+  font-size: 16px;
+}
+body {
+  @apply bg-canvas font-sans text-ink antialiased;
+  min-width: 1024px; /* desktop app: laptop screens */
+}
+/* Numbers/amounts: LTR internally ("1,234.50 ₪"), right-aligned like the rest of the RTL layout.
+   Use on cells or spans that contain ONLY the amount — never on a mixed Arabic label. */
+.num {
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: right;
+}

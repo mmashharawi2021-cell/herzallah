@@ -1,0 +1,54 @@
+import * as D from '@radix-ui/react-dialog';
+import { X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { cn } from '@/lib/format';
+
+/**
+ * Modal dialog. `dismissable={false}` for mandatory dialogs (open day, close stale day):
+ * no close button, Esc and outside clicks are ignored.
+ */
+export function Dialog({
+  open, onOpenChange, title, description, children, dismissable = true, className,
+}: {
+  open: boolean;
+  onOpenChange?: (open: boolean) => void;
+  title: ReactNode;
+  description?: ReactNode;
+  children: ReactNode;
+  dismissable?: boolean;
+  className?: string;
+}) {
+  const block = (e: Event) => {
+    if (!dismissable) e.preventDefault();
+  };
+  return (
+    <D.Root open={open} onOpenChange={dismissable ? onOpenChange : undefined}>
+      <D.Portal>
+        <D.Overlay className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[2px]" />
+        <D.Content
+          dir="rtl"
+          onEscapeKeyDown={block}
+          onPointerDownOutside={block}
+          onInteractOutside={block}
+          className={cn(
+            'fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-border bg-surface p-6 text-ink shadow-2xl',
+            className,
+          )}
+        >
+          <div className="mb-5 flex items-start gap-3">
+            <div>
+              <D.Title className="text-2xl font-extrabold text-primary">{title}</D.Title>
+              {description ? <D.Description className="mt-1 text-base text-muted">{description}</D.Description> : <D.Description className="sr-only">{String(title)}</D.Description>}
+            </div>
+            {dismissable && (
+              <D.Close className="ms-auto rounded-lg p-2 text-muted hover:bg-ink/5" aria-label="إغلاق">
+                <X className="size-6" />
+              </D.Close>
+            )}
+          </div>
+          {children}
+        </D.Content>
+      </D.Portal>
+    </D.Root>
+  );
+}

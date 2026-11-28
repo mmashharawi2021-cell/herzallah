@@ -1,0 +1,163 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, DoorOpen, Lock } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { formatForeign, parseForeign } from '@herzallah/shared';
+import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { ErrorText, Input } from '@/components/ui/field';
+import { api, ApiError } from '@/lib/api';
+import { cn, currencyLabel, dateText, money } from '@/lib/format';
+import type { Currency, PaymentMethod, SessionState } from '@/lib/types';
+
+/** Parses a typed amount in a currency; returns null when invalid, 0 when empty. */
+function parseAmount(text: string, currency: Currency): number | null {
+  if (text.trim() === '') return 0;
+  try {
+    const v = parseForeign(text, currency);
+    return v < 0 ? null : v;
+  } catch {
+    return null;
+  }
+}
+
+function AmountRow({ label, currency, value, onChange, extra, invalid }: { label: string; currency: Currency; value: string; onChange: (v: string) => void; extra?: ReactNode; invalid?: boolean }) {
+  return (
+    <div className="grid grid-cols-[1fr_200px] items-center gap-4 border-b border-border py-3 last:border-0">
+      <div>
+        <div className="text-lg font-bold">{label}</div>
+        <div className="text-sm text-muted">{currencyLabel(currency)}</div>
+        {extra}
+      </div>
+      <Input inputMode="decimal" dir="ltr" className={cn('text-left num', invalid && 'border-danger')} placeholder="0" value={value} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
+/** Mandatory "open day" dialog (spec §11): floats per box, pre-filled from the last close. */
+function OpenDayDialog({ onDone }: { onDone: () => void }) {
+  const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
+  const suggested = useQuery({ queryKey: ['suggested-floats'], queryFn: () => api<{ methodId: number; amount: number | null }[]>('/api/session/suggested-floats') });
+  const boxes = useMemo(() => (methods.data ?? []).filter((m) => m.kind !== 'credit'), [methods.data]);
+  const [values, setValues] = useState<Record<number, string>>({});
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (!methods.data || !suggested.data) return;
+    const init: Record<number, string> = {};
+    for (const b of boxes) {
+      const s = suggested.data.find((x) => x.methodId === b.id)?.amount;
+      init[b.id] = s ? formatForeign(s, b.currency).replace(/,/g, '') : '';
+    }
+    setValues(init);
+  }, [methods.data, suggested.data, boxes]);
+
+  const parsed = boxes.map((b) => ({ b, v: parseAmount(values[b.id] ?? '', b.currency) }));
+  const invalid = parsed.some((p) => p.v === null);
+
+  const open = useMutation({
+    mutationFn: () => api('/api/session/open', { body: { floats: parsed.filter((p) => p.v).map((p) => ({ methodId: p.b.id, amount: p.v })) } }),
+    onSuccess: onDone,
+    onError: (e) => setError(e instanceof ApiError ? e.message : 'تعذر فتح اليوم'),
+  });
+
+  return (
+    <Dialog open dismissable={false} title={<span className="flex items-center gap-2"><DoorOpen className="size-7" /> فتح اليوم</span>} description="أدخل المبلغ الموجود في كل صندوق قبل بدء البيع. الصناديق الفارغة اتركها صفراً.">
+      <div className="mb-2">
+        {boxes.map((b) => (
+          <AmountRow key={b.id} label={b.name} currency={b.currency} value={values[b.id] ?? ''} invalid={parseAmount(values[b.id] ?? '', b.currency) === null} onChange={(v) => setValues((s) => ({ ...s, [b.id]: v }))} />
+        ))}
+      </div>
+      <div className="mb-4"><ErrorText>{error ?? (invalid ? 'يوجد مبلغ غير صالح' : undefined)}</ErrorText></div>
+      <Button size="lg" className="w-full" disabled={invalid || open.isPending || boxes.length === 0} onClick={() => open.mutate()}>
+        <DoorOpen className="size-6" /> فتح اليوم وبدء العمل
+      </Button>
+    </Dialog>
+  );
+}
+
+/** Close-day dialog with counting. Used for a stale day (mandatory) and later from the cash screen. */
+export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: SessionState; mandatory?: boolean; onDone: () => void; onCancel?: () => void }) {
+  const [values, setValues] = useState<Record<number, string>>({});
+  const [error, setError] = useState<string>();
+  const rows = state.boxes.map((b) => {
+    const counted = parseAmount(values[b.methodId] ?? '', b.currency);
+    return { b, counted, filled: (values[b.methodId] ?? '').trim() !== '' };
+  });
+  const ready = rows.every((r) => r.filled && r.counted !== null);
+
+  const close = useMutation({
+    mutationFn: () => api('/api/session/close', { body: { counts: rows.map((r) => ({ methodId: r.b.methodId, counted: r.counted })) } }),
+    onSuccess: onDone,
+    onError: (e) => setError(e instanceof ApiError ? e.message : 'تعذر إغلاق اليوم'),
+  });
+
+  return (
+    <Dialog
+      open
+      dismissable={!mandatory}
+      onOpenChange={(o) => !o && onCancel?.()}
+      title={<span className="flex items-center gap-2"><Lock className="size-7" /> إغلاق يوم {state.session ? dateText(state.session.businessDate) : ''}</span>}
+      description="عُدّ المبلغ الفعلي في كل صندوق وأدخله. سيظهر العجز أو الزيادة تلقائياً."
+      className="w-[min(760px,calc(100vw-32px))]"
+    >
+      {mandatory && (
+        <div className="mb-4 flex items-center gap-3 rounded-xl bg-warn-bg px-4 py-3 text-base font-bold text-warn">
+          <AlertTriangle className="size-6 shrink-0" /> يوم {state.session && dateText(state.session.businessDate)} لم يُغلق. يجب إغلاقه بالعدّ قبل فتح يوم جديد.
+        </div>
+      )}
+      <table className="mb-4 w-full text-base">
+        <thead>
+          <tr className="border-b-2 border-border text-muted">
+            <th className="py-2 text-start">الصندوق</th>
+            <th className="py-2 text-start">المتوقع</th>
+            <th className="w-44 py-2 text-start">الفعلي</th>
+            <th className="py-2 text-start">الفرق</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ b, counted, filled }) => {
+            const diff = filled && counted !== null ? counted - b.expected : null;
+            return (
+              <tr key={b.methodId} className="border-b border-border">
+                <td className="py-2 font-bold">{b.name}</td>
+                <td className="py-2 font-semibold"><span className="num">{money(b.expected, b.currency)}</span></td>
+                <td className="py-2">
+                  <Input inputMode="decimal" dir="ltr" className={cn('h-11 text-left num', filled && counted === null && 'border-danger')} value={values[b.methodId] ?? ''} onChange={(e) => setValues((s) => ({ ...s, [b.methodId]: e.target.value }))} />
+                </td>
+                <td className={cn('py-2 font-extrabold', diff === null ? 'text-muted' : diff < 0 ? 'text-danger' : diff > 0 ? 'text-warn' : 'text-ink')}>
+                  {diff === null ? '—' : diff === 0 ? 'مطابق' : <>{diff > 0 ? 'زيادة ' : 'عجز '}<span className="num">{money(Math.abs(diff), b.currency)}</span></>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div className="mb-4"><ErrorText>{error}</ErrorText></div>
+      <Button size="lg" className="w-full" disabled={!ready || close.isPending} onClick={() => close.mutate()}>
+        <Lock className="size-6" /> إغلاق اليوم
+      </Button>
+    </Dialog>
+  );
+}
+
+/** Blocks the app until a day is open; forces closing a stale day first. */
+export function SessionGate({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
+  const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session'), refetchInterval: 60_000 });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['session'] });
+    void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    void qc.invalidateQueries({ queryKey: ['suggested-floats'] });
+  };
+
+  if (session.isLoading) return <div className="grid min-h-[60vh] place-items-center text-xl text-muted">جارٍ التحميل…</div>;
+  if (session.isError) return <div className="p-8"><ErrorText>تعذر قراءة حالة اليوم من الخادم المحلي.</ErrorText></div>;
+  const s = session.data!;
+  return (
+    <>
+      {children}
+      {!s.session && <OpenDayDialog onDone={refresh} />}
+      {s.session && s.stale && <CloseDayDialog state={s} mandatory onDone={refresh} />}
+    </>
+  );
+}

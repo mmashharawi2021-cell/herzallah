@@ -102,3 +102,45 @@ export function boxBalance(db: DbLike, sessionId: number, methodId: number): num
     FROM cash_transactions WHERE session_id = ${sessionId} AND payment_method_id = ${methodId}`);
   return opening + (moved.v ?? 0);
 }
+
+/** All boxes of a session with their expected balance (box currency minor units). */
+export function sessionBoxes(db: DbLike, sessionId: number) {
+  const rows = db
+    .select({ methodId: sessionCounts.paymentMethodId, name: paymentMethods.name, kind: paymentMethods.kind, currency: paymentMethods.currency, sort: paymentMethods.sort, opening: sessionCounts.openingAmount, counted: sessionCounts.countedAmount, variance: sessionCounts.variance })
+    .from(sessionCounts)
+    .innerJoin(paymentMethods, eq(paymentMethods.id, sessionCounts.paymentMethodId))
+    .where(eq(sessionCounts.sessionId, sessionId))
+    .orderBy(paymentMethods.sort)
+    .all();
+  return rows.map((r) => ({ ...r, currency: r.currency as Currency, expected: boxBalance(db, sessionId, r.methodId) }));
+}
+
+/**
+ * Daily close with counting (spec §11): stores expected / counted / variance per box (in the box currency,
+ * so USD and JOD reconcile against the physical notes) and closes the session.
+ */
+export function closeSession(
+  db: DbLike,
+  input: { userId: number; counts: { methodId: number; counted: number }[]; notes?: string },
+): { sessionId: number; boxes: { methodId: number; expected: number; counted: number; variance: number }[] } {
+  return db.transaction((tx) => {
+    const session = requireOpenSession(tx);
+    const counted = new Map(input.counts.map((c) => [c.methodId, c.counted]));
+    const boxes = sessionBoxes(tx, session.id).map((b) => {
+      const c = counted.get(b.methodId);
+      if (c === undefined || !Number.isSafeInteger(c) || c < 0) {
+        throw new BusinessError(`أدخل المبلغ الفعلي في صندوق "${b.name}"`, 'session.count_missing');
+      }
+      tx.update(sessionCounts)
+        .set({ expectedAmount: b.expected, countedAmount: c, variance: c - b.expected })
+        .where(and(eq(sessionCounts.sessionId, session.id), eq(sessionCounts.paymentMethodId, b.methodId)))
+        .run();
+      return { methodId: b.methodId, expected: b.expected, counted: c, variance: c - b.expected };
+    });
+    tx.update(cashSessions)
+      .set({ status: 'closed', closedAt: Date.now(), closedBy: input.userId, notes: input.notes ?? null })
+      .where(eq(cashSessions.id, session.id))
+      .run();
+    return { sessionId: session.id, boxes };
+  });
+}

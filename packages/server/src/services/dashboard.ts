@@ -1,0 +1,128 @@
+import { sql } from 'drizzle-orm';
+import { formatQty, type Agorot, type Currency } from '@herzallah/shared';
+import type { PriceTier } from '../db/schema';
+import { getOpenSession, sessionBoxes } from './cash';
+import { addDays, today, type DbLike } from './context';
+import { GUARDED_ACTIONS, type GuardedAction } from './authz';
+
+function dayBounds(date: string): [number, number] {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return [new Date(y, m - 1, d).getTime(), new Date(y, m - 1, d + 1).getTime()];
+}
+
+function alertSettings(db: DbLike): { expiryDays: number; ownerPinDailyThreshold: number } {
+  const row = db.get<{ value: string } | undefined>(sql`SELECT value FROM settings WHERE key = 'alerts'`);
+  const v = row ? (JSON.parse(row.value) as Partial<{ expiryDays: number; ownerPinDailyThreshold: number }>) : {};
+  return { expiryDays: v.expiryDays ?? 60, ownerPinDailyThreshold: v.ownerPinDailyThreshold ?? 5 };
+}
+
+export interface DashboardData {
+  date: string;
+  role: 'owner' | 'cashier';
+  sales: { tier: PriceTier; count: number; total: Agorot; paid: Agorot; onAccount: Agorot }[];
+  salesTotal: Agorot;
+  boxes: { methodId: number; name: string; kind: string; currency: Currency; amount: number }[];
+  lowStock: { productId: number; code: string; name: string; qtyText: string; minText: string; stockQty: number }[];
+  expiring: { batchId: number; productId: number; name: string; expiryDate: string; daysLeft: number; qtyText: string }[];
+  recentInvoices: { id: number; number: number; time: number; customer: string; tier: PriceTier; total: Agorot; onAccount: Agorot; user: string }[];
+  /** Owner only — omitted (not just hidden) for cashiers. */
+  owner?: {
+    grossProfit: Agorot;
+    expenses: Agorot;
+    costVariance: Agorot;
+    netProfit: Agorot;
+    receivables: Agorot;
+    payables: Agorot;
+    stockValue: Agorot;
+    ownerPin: {
+      count: number;
+      threshold: number;
+      alert: boolean;
+      byUser: { userId: number; name: string; count: number }[];
+      byAction: { action: string; label: string; count: number }[];
+    };
+  };
+}
+
+function unitsOf(db: DbLike, productId: number) {
+  return db.all<{ id: number; name: string; factor: number }>(sql`SELECT id, name, factor FROM product_units WHERE product_id = ${productId} AND active = 1`);
+}
+
+export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today()): DashboardData {
+  const [from, to] = dayBounds(date);
+  const alerts = alertSettings(db);
+
+  const salesRows = db.all<{ tier: PriceTier; count: number; total: number; paid: number; onAccount: number }>(sql`
+    SELECT price_tier AS tier, COUNT(*) AS count, SUM(total) AS total, SUM(paid) AS paid, SUM(on_account) AS onAccount
+    FROM sales_invoices WHERE status = 'posted' AND posted_at >= ${from} AND posted_at < ${to} GROUP BY price_tier`);
+  const tiers: PriceTier[] = ['retail', 'wholesale', 'super_wholesale'];
+  const sales = tiers.map((tier) => salesRows.find((r) => r.tier === tier) ?? { tier, count: 0, total: 0, paid: 0, onAccount: 0 });
+  const salesTotal = sales.reduce((a, s) => a + s.total, 0);
+
+  const session = getOpenSession(db);
+  const boxes = session
+    ? sessionBoxes(db, session.id).map((b) => ({ methodId: b.methodId, name: b.name, kind: b.kind, currency: b.currency, amount: b.expected }))
+    : [];
+
+  const lowStock = db
+    .all<{ id: number; code: string; name: string; stockQty: number; minStock: number }>(sql`
+      SELECT id, code, name, stock_qty AS stockQty, min_stock_base AS minStock FROM products
+      WHERE active = 1 AND min_stock_base > 0 AND stock_qty <= min_stock_base ORDER BY (stock_qty * 1.0 / min_stock_base), name LIMIT 50`)
+    .map((p) => {
+      const units = unitsOf(db, p.id);
+      return { productId: p.id, code: p.code, name: p.name, stockQty: p.stockQty, qtyText: formatQty(p.stockQty, units), minText: formatQty(p.minStock, units) };
+    });
+
+  const limit = addDays(date, alerts.expiryDays);
+  const expiring = db
+    .all<{ batchId: number; productId: number; name: string; expiryDate: string; qty: number }>(sql`
+      SELECT b.id AS batchId, p.id AS productId, p.name, b.expiry_date AS expiryDate, b.qty_remaining AS qty
+      FROM batches b JOIN products p ON p.id = b.product_id
+      WHERE b.qty_remaining > 0 AND b.expiry_date IS NOT NULL AND b.expiry_date <= ${limit}
+      ORDER BY b.expiry_date LIMIT 50`)
+    .map((b) => ({
+      batchId: b.batchId, productId: b.productId, name: b.name, expiryDate: b.expiryDate,
+      daysLeft: Math.round((dayBounds(b.expiryDate)[0] - from) / 86_400_000),
+      qtyText: formatQty(b.qty, unitsOf(db, b.productId)),
+    }));
+
+  const recentInvoices = db.all<DashboardData['recentInvoices'][number]>(sql`
+    SELECT i.id, i.number, i.posted_at AS time, c.name AS customer, i.price_tier AS tier, i.total, i.on_account AS onAccount, u.name AS user
+    FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN users u ON u.id = i.user_id
+    WHERE i.status = 'posted' ORDER BY i.posted_at DESC, i.id DESC LIMIT 10`);
+
+  const data: DashboardData = { date, role, sales, salesTotal, boxes, lowStock, expiring, recentInvoices };
+  if (role !== 'owner') return data;
+
+  const cogs = db.get<{ v: number | null }>(sql`
+    SELECT SUM(it.cogs) AS v FROM sales_invoice_items it JOIN sales_invoices i ON i.id = it.invoice_id
+    WHERE i.status = 'posted' AND i.posted_at >= ${from} AND i.posted_at < ${to}`).v ?? 0;
+  const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) AS v FROM expenses WHERE date = ${date}`).v ?? 0;
+  // cost_variance movements carry value = −variance: negative value = extra cost (loss).
+  const costVariance = -(db.get<{ v: number | null }>(sql`
+    SELECT SUM(value) AS v FROM stock_movements WHERE type = 'cost_variance' AND created_at >= ${from} AND created_at < ${to}`).v ?? 0);
+  const grossProfit = salesTotal - cogs;
+
+  const balances = db.all<{ partyType: string; v: number }>(sql`
+    SELECT party_type AS partyType, SUM(debit - credit) AS v FROM party_ledger GROUP BY party_type, party_id`);
+  const receivables = balances.filter((b) => b.partyType === 'customer' && b.v > 0).reduce((a, b) => a + b.v, 0);
+  const payables = balances.filter((b) => b.partyType === 'supplier' && b.v < 0).reduce((a, b) => a - b.v, 0);
+  const stockValue = db.get<{ v: number | null }>(sql`SELECT SUM(stock_value) AS v FROM products`).v ?? 0;
+
+  const byUser = db.all<{ userId: number; name: string; count: number }>(sql`
+    SELECT a.user_id AS userId, u.name, COUNT(*) AS count FROM audit_log a JOIN users u ON u.id = a.user_id
+    WHERE a.approved_by_user_id IS NOT NULL AND a.created_at >= ${from} AND a.created_at < ${to} GROUP BY a.user_id ORDER BY count DESC`);
+  const byAction = db
+    .all<{ action: string; count: number }>(sql`
+      SELECT action, COUNT(*) AS count FROM audit_log
+      WHERE approved_by_user_id IS NOT NULL AND created_at >= ${from} AND created_at < ${to} GROUP BY action ORDER BY count DESC`)
+    .map((r) => ({ ...r, label: GUARDED_ACTIONS[r.action as GuardedAction] ?? r.action }));
+  const count = byUser.reduce((a, u) => a + u.count, 0);
+
+  data.owner = {
+    grossProfit, expenses, costVariance, netProfit: grossProfit - expenses - costVariance,
+    receivables, payables, stockValue,
+    ownerPin: { count, threshold: alerts.ownerPinDailyThreshold, alert: count >= alerts.ownerPinDailyThreshold, byUser, byAction },
+  };
+  return data;
+}

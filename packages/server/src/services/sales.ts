@@ -1,8 +1,9 @@
-import { eq } from 'drizzle-orm';
-import { assertAgorot, lineTotal, sum, toBaseQty, type Agorot } from '@herzallah/shared';
+import { eq, inArray } from 'drizzle-orm';
+import { assertAgorot, lineTotal, percentOf, sum, toBaseQty, type Agorot } from '@herzallah/shared';
 import {
-  auditLog, customers, invoiceItemBatches, productUnits, salesInvoiceItems, salesInvoices, type PriceTier,
+  customers, invoiceItemBatches, productUnits, products, salesInvoiceItems, salesInvoices, type PriceTier,
 } from '../db/schema';
+import { auditApprovals, authorize, getPermissions, type GuardedAction } from './authz';
 import { recordCash, requireOpenSession, resolvePayments, type PaymentInput, type ResolvedPayment } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { partyBalance, postLedger } from './ledger';
@@ -18,6 +19,9 @@ export interface SaleLineInput {
   unitPrice?: Agorot;
   discount?: Agorot;
 }
+
+/** Lower rank = more expensive. Switching to a higher rank than the customer's tier is a downgrade. */
+export const TIER_RANK: Record<PriceTier, number> = { retail: 0, wholesale: 1, super_wholesale: 2 };
 
 export function tierPrice(unit: typeof productUnits.$inferSelect, tier: PriceTier): Agorot {
   return tier === 'retail' ? unit.priceRetail : tier === 'wholesale' ? unit.priceWholesale : unit.priceSuperWholesale;
@@ -47,13 +51,16 @@ function applyChange(payments: ResolvedPayment[], total: Agorot): { kept: Resolv
 /**
  * Creates and posts a sales invoice in one transaction (spec §7): prices by tier, stock out at WAC with
  * FEFO batches recorded in invoice_item_batches, customer ledger (debit total, credit paid), cash boxes.
- * Overrides (negative stock, credit limit) need `approvedByUserId` (owner PIN) and are audited.
+ * Permissions are enforced here, not only in the UI (spec §12): for a cashier, discounts above the limit,
+ * lowering a price, a cheaper tier than the customer's, credit over the limit and selling without stock
+ * all require a valid owner PIN (`ownerPin`), and every approval is written to audit_log.
+ * Selling without stock also needs an explicit `allowNegativeStock` (even for the owner).
  */
 export function postSale(
   db: DbLike,
   input: {
     customerId: number; priceTier?: PriceTier; lines: SaleLineInput[]; invoiceDiscount?: Agorot;
-    payments?: PaymentInput[]; userId: number; approvedByUserId?: number; allowNegativeStock?: boolean; notes?: string;
+    payments?: PaymentInput[]; userId: number; ownerPin?: string; allowNegativeStock?: boolean; notes?: string;
   },
 ): { id: number; number: number; total: Agorot; paid: Agorot; onAccount: Agorot; change: Agorot } {
   if (input.lines.length === 0) throw new BusinessError('الفاتورة فارغة', 'sale.empty');
@@ -62,9 +69,9 @@ export function postSale(
     const customer = tx.select().from(customers).where(eq(customers.id, input.customerId)).get();
     if (!customer) throw new BusinessError('العميل غير موجود', 'customer.not_found');
     const tier = input.priceTier ?? customer.priceTier;
-    if (input.allowNegativeStock && !input.approvedByUserId) {
-      throw new BusinessError('البيع بدون مخزون يحتاج رمز المالك', 'sale.negative_needs_owner');
-    }
+    const perms = getPermissions(tx);
+    const needed: GuardedAction[] = [];
+    if (TIER_RANK[tier] > TIER_RANK[customer.priceTier]) needed.push('tier.downgrade');
 
     const lines = input.lines.map((l) => {
       const unit = loadUnit(tx, l.productId, l.unitId);
@@ -74,6 +81,8 @@ export function postSale(
       const gross = lineTotal(unitPrice, l.qty);
       const discount = l.discount ?? 0;
       if (discount < 0 || discount > gross) throw new BusinessError('خصم السطر غير صالح', 'sale.line_discount');
+      if (discount > percentOf(gross, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
+      if (unitPrice < listPrice) needed.push('price.override');
       return {
         ...l, unitPrice, discount, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor),
         total: gross - discount, priceOverridden: unitPrice !== listPrice,
@@ -82,18 +91,30 @@ export function postSale(
     const subtotal = sum(lines.map((l) => l.total));
     const invoiceDiscount = input.invoiceDiscount ?? 0;
     if (invoiceDiscount < 0 || invoiceDiscount > subtotal) throw new BusinessError('خصم الفاتورة غير صالح', 'sale.discount');
+    if (invoiceDiscount > percentOf(subtotal, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
     const total = subtotal - invoiceDiscount;
+
+    // Stock check per product (several lines may sell the same product).
+    const demand = new Map<number, number>();
+    for (const l of lines) demand.set(l.productId, (demand.get(l.productId) ?? 0) + l.baseQty);
+    const short = tx.select().from(products).where(inArray(products.id, [...demand.keys()])).all()
+      .filter((p) => demand.get(p.id)! > p.stockQty);
+    if (short.length > 0) {
+      if (!input.allowNegativeStock) {
+        throw new BusinessError(`الكمية غير متوفرة: ${short.map((p) => `${p.name} (المتوفر ${p.stockQty})`).join('، ')}`, 'stock.insufficient');
+      }
+      needed.push('stock.negative');
+    }
 
     const { kept: payments, change } = applyChange(resolvePayments(tx, input.payments ?? []), total);
     const paid = sum(payments.map((p) => p.ilsAmount));
     const onAccount = total - paid;
     if (onAccount > 0) {
       if (customer.isWalkIn) throw new BusinessError('البيع الآجل يتطلب عميلاً مسجلاً', 'sale.credit_walk_in');
-      const newBalance = partyBalance(tx, 'customer', customer.id) + onAccount;
-      if (newBalance > customer.creditLimit && !input.approvedByUserId) {
-        throw new BusinessError(`تجاوز الحد الائتماني للعميل (${customer.creditLimit / 100} ₪) يحتاج رمز المالك`, 'sale.credit_limit');
-      }
+      if (!perms.cashierCanSellOnCredit) needed.push('credit.not_allowed');
+      if (partyBalance(tx, 'customer', customer.id) + onAccount > customer.creditLimit) needed.push('credit.over_limit');
     }
+    const approval = authorize(tx, { userId: input.userId, needed, ownerPin: input.ownerPin });
 
     const number = nextNumber(tx, 'sale');
     const now = Date.now();
@@ -109,7 +130,7 @@ export function postSale(
     lines.forEach((l, i) => {
       const { cogs, allocations } = issueStock(tx, {
         productId: l.productId, baseQty: l.baseQty, type: 'sale', refType: 'sale', refId: id, userId: input.userId,
-        allowNegative: input.allowNegativeStock,
+        allowNegative: needed.includes('stock.negative'),
       });
       const itemId = tx
         .insert(salesInvoiceItems)
@@ -133,14 +154,11 @@ export function postSale(
     });
     recordCash(tx, { sessionId: session.id, direction: 'in', docType: 'sale', docId: id, userId: input.userId, payments });
 
-    if (input.approvedByUserId) {
-      tx.insert(auditLog)
-        .values({
-          userId: input.userId, approvedByUserId: input.approvedByUserId, sessionId: session.id, action: 'sale.owner_override',
-          entity: 'sales_invoice', entityId: id,
-          after: { number, onAccount, allowNegativeStock: !!input.allowNegativeStock },
-        })
-        .run();
+    if (approval.approvedBy) {
+      auditApprovals(tx, {
+        userId: input.userId, approvedBy: approval.approvedBy, actions: approval.approvedActions, sessionId: session.id,
+        entity: 'sales_invoice', entityId: id, details: { number, total, onAccount, tier, invoiceDiscount },
+      });
     }
     return { id, number, total, paid, onAccount, change };
   });

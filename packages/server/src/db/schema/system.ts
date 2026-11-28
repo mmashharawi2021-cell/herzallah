@@ -38,7 +38,7 @@ export const auditLog = sqliteTable(
   'audit_log',
   {
     id: id(),
-    at: createdAt(),
+    createdAt: createdAt(),
     userId: integer('user_id').notNull().references(() => users.id),
     approvedByUserId: integer('approved_by_user_id').references(() => users.id),
     sessionId: integer('session_id'),
@@ -49,7 +49,7 @@ export const auditLog = sqliteTable(
     after: text('after', { mode: 'json' }),
     note: text('note'),
   },
-  (t) => [index('audit_at_idx').on(t.at), index('audit_approved_idx').on(t.approvedByUserId, t.at)],
+  (t) => [index('audit_at_idx').on(t.createdAt), index('audit_approved_idx').on(t.approvedByUserId, t.createdAt)],
 );
 
 export const BACKUP_KINDS = ['local', 'cloud'] as const;
@@ -57,7 +57,7 @@ export const BACKUP_STATUS = ['ok', 'failed', 'pending'] as const;
 
 export const backups = sqliteTable('backups', {
   id: id(),
-  at: createdAt(),
+  createdAt: createdAt(),
   kind: text('kind', { enum: BACKUP_KINDS }).notNull(),
   status: text('status', { enum: BACKUP_STATUS }).notNull(),
   path: text('path'),

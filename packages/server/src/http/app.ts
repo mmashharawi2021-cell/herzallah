@@ -1,0 +1,182 @@
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { randomBytes } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { z, ZodError } from 'zod';
+import type { Db } from '../db/client';
+import { paymentMethods, sessionCounts, cashSessions, settings, users } from '../db/schema';
+import { verifyPin } from '../services/auth';
+import { OwnerApprovalRequired, getActiveUser, verifyOwnerPin } from '../services/authz';
+import { closeSession, getOpenSession, openSession, sessionBoxes } from '../services/cash';
+import { BusinessError, today } from '../services/context';
+import { getDashboard } from '../services/dashboard';
+
+export interface AuthUser {
+  id: number;
+  name: string;
+  role: 'owner' | 'cashier';
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    user?: AuthUser;
+  }
+}
+
+const TOKEN_TTL_MS = 14 * 60 * 60 * 1000; // a long shop day
+const MAX_PIN_FAILURES = 5;
+const LOCK_MS = 60_000;
+
+/** Brute-force guard for 4-digit PINs: 5 wrong attempts lock that key for a minute. */
+class PinThrottle {
+  private failures = new Map<string, { count: number; lockedUntil: number }>();
+  check(key: string) {
+    const f = this.failures.get(key);
+    if (f && f.lockedUntil > Date.now()) {
+      throw new BusinessError(`محاولات كثيرة خاطئة. حاول بعد ${Math.ceil((f.lockedUntil - Date.now()) / 1000)} ثانية`, 'auth.locked');
+    }
+  }
+  fail(key: string) {
+    const f = this.failures.get(key) ?? { count: 0, lockedUntil: 0 };
+    f.count += 1;
+    if (f.count >= MAX_PIN_FAILURES) {
+      f.count = 0;
+      f.lockedUntil = Date.now() + LOCK_MS;
+    }
+    this.failures.set(key, f);
+  }
+  ok(key: string) {
+    this.failures.delete(key);
+  }
+}
+
+export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstance {
+  const app = Fastify({ logger: opts.logger ?? false });
+  const tokens = new Map<string, { userId: number; expires: number }>();
+  const throttle = new PinThrottle();
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof OwnerApprovalRequired) {
+      return reply.status(403).send({ error: { code: err.code, message: err.message, actions: err.actions } });
+    }
+    if (err instanceof BusinessError) {
+      const status = err.code === 'auth.required' ? 401 : err.code === 'auth.forbidden' ? 403 : 400;
+      return reply.status(status).send({ error: { code: err.code, message: err.message } });
+    }
+    if (err instanceof ZodError) {
+      return reply.status(400).send({ error: { code: 'validation', message: 'بيانات غير صالحة', issues: err.issues } });
+    }
+    app.log.error(err);
+    return reply.status(500).send({ error: { code: 'internal', message: 'حدث خطأ غير متوقع' } });
+  });
+
+  const authenticate = async (req: FastifyRequest) => {
+    const token = req.headers.authorization?.replace(/^Bearer /, '');
+    const t = token ? tokens.get(token) : undefined;
+    if (!t || t.expires < Date.now()) {
+      if (token) tokens.delete(token);
+      throw new BusinessError('انتهت الجلسة، سجّل الدخول من جديد', 'auth.required');
+    }
+    const u = getActiveUser(db, t.userId);
+    req.user = { id: u.id, name: u.name, role: u.role };
+  };
+
+  // ---------- public ----------
+  app.get('/api/health', async () => ({ ok: true }));
+
+  app.get('/api/shop', async () => {
+    const row = db.select().from(settings).where(eq(settings.key, 'shop')).get();
+    const theme = db.select().from(settings).where(eq(settings.key, 'theme')).get();
+    return { shop: row?.value ?? null, theme: theme?.value ?? 'light' };
+  });
+
+  app.get('/api/auth/users', async () =>
+    db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(eq(users.active, true)).orderBy(users.id).all(),
+  );
+
+  app.post('/api/auth/login', async (req) => {
+    const body = z.object({ userId: z.number().int(), pin: z.string().min(1).max(12) }).parse(req.body);
+    const key = `login:${body.userId}`;
+    throttle.check(key);
+    const u = db.select().from(users).where(eq(users.id, body.userId)).get();
+    if (!u || !u.active || !verifyPin(body.pin, u.pinHash)) {
+      throttle.fail(key);
+      throw new BusinessError('رمز الدخول غير صحيح', 'auth.bad_pin');
+    }
+    throttle.ok(key);
+    const token = randomBytes(32).toString('hex');
+    tokens.set(token, { userId: u.id, expires: Date.now() + TOKEN_TTL_MS });
+    return { token, user: { id: u.id, name: u.name, role: u.role } satisfies AuthUser };
+  });
+
+  // ---------- authenticated ----------
+  app.register(async (r) => {
+    r.addHook('preHandler', authenticate);
+
+    r.get('/api/auth/me', async (req) => req.user);
+
+    r.post('/api/auth/logout', async (req) => {
+      const token = req.headers.authorization?.replace(/^Bearer /, '');
+      if (token) tokens.delete(token);
+      return { ok: true };
+    });
+
+    /** Owner PIN window (no logout). Used by the UI to pre-check; the real approval is re-verified by each service. */
+    r.post('/api/auth/verify-owner', async (req) => {
+      const { pin } = z.object({ pin: z.string().min(1).max(12) }).parse(req.body);
+      const key = `owner:${req.user!.id}`;
+      throttle.check(key);
+      const ownerId = verifyOwnerPin(db, pin);
+      if (!ownerId) {
+        throttle.fail(key);
+        throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
+      }
+      throttle.ok(key);
+      return { ok: true, ownerId };
+    });
+
+    r.get('/api/payment-methods', async () =>
+      db.select().from(paymentMethods).where(eq(paymentMethods.active, true)).orderBy(paymentMethods.sort, paymentMethods.id).all(),
+    );
+
+    r.get('/api/session', async () => {
+      const s = getOpenSession(db);
+      const date = today();
+      return {
+        today: date,
+        session: s ?? null,
+        stale: !!s && s.businessDate < date,
+        boxes: s ? sessionBoxes(db, s.id) : [],
+      };
+    });
+
+    /** Suggested opening floats = counted amounts of the last closed session. */
+    r.get('/api/session/suggested-floats', async () => {
+      const last = db.select().from(cashSessions).where(eq(cashSessions.status, 'closed')).orderBy(cashSessions.id).all().at(-1);
+      if (!last) return [];
+      return db
+        .select({ methodId: sessionCounts.paymentMethodId, amount: sessionCounts.countedAmount })
+        .from(sessionCounts)
+        .where(eq(sessionCounts.sessionId, last.id))
+        .all();
+    });
+
+    r.post('/api/session/open', async (req) => {
+      const body = z
+        .object({ floats: z.array(z.object({ methodId: z.number().int(), amount: z.number().int().min(0) })).default([]) })
+        .parse(req.body ?? {});
+      const id = openSession(db, { userId: req.user!.id, floats: body.floats });
+      return { sessionId: id };
+    });
+
+    r.post('/api/session/close', async (req) => {
+      const body = z
+        .object({ counts: z.array(z.object({ methodId: z.number().int(), counted: z.number().int().min(0) })), notes: z.string().max(500).optional() })
+        .parse(req.body);
+      return closeSession(db, { userId: req.user!.id, counts: body.counts, notes: body.notes });
+    });
+
+    r.get('/api/dashboard', async (req) => getDashboard(db, req.user!.role));
+  });
+
+  return app;
+}
