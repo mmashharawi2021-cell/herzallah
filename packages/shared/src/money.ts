@@ -37,6 +37,31 @@ export function percentOf(amount: Agorot, percent: number): Agorot {
   return mulDivRound(amount, bp, 10000);
 }
 
+/**
+ * Splits `amount` across `weights` proportionally so the parts sum to `amount` exactly
+ * (largest remainder; ties go to the earlier index). Used to spread an invoice discount over lines.
+ */
+export function allocate(amount: Agorot, weights: number[]): Agorot[] {
+  assertAgorot(amount);
+  const totalW = weights.reduce((a, w) => a + w, 0);
+  if (weights.length === 0) return [];
+  if (totalW <= 0) throw new Error('أوزان التوزيع يجب أن يكون مجموعها أكبر من صفر');
+  const sign = amount < 0 ? -1 : 1;
+  const abs = Math.abs(amount);
+  const parts = weights.map((w) => {
+    const exact = BigInt(abs) * BigInt(w);
+    return { floor: Number(exact / BigInt(totalW)), rem: Number(exact % BigInt(totalW)) };
+  });
+  let left = abs - parts.reduce((a, p) => a + p.floor, 0);
+  const order = parts.map((p, i) => ({ i, rem: p.rem })).sort((a, b) => b.rem - a.rem || a.i - b.i);
+  for (const o of order) {
+    if (left === 0) break;
+    parts[o.i]!.floor += 1;
+    left -= 1;
+  }
+  return parts.map((p) => sign * p.floor);
+}
+
 export function sum(values: Agorot[]): Agorot {
   return values.reduce((acc, v) => acc + assertAgorot(v), 0);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertAgorot, formatShekel, lineTotal, parseShekel, percentOf, sum } from '../src/money';
+import { allocate, assertAgorot, formatShekel, lineTotal, parseShekel, percentOf, sum } from '../src/money';
 
 describe('money (agorot)', () => {
   it('parses shekel strings into integer agorot', () => {
@@ -45,6 +45,15 @@ describe('money (agorot)', () => {
     expect(() => lineTotal(900, 1.5)).toThrow();
     expect(sum([1, 2, 3])).toBe(6);
     expect(sum([])).toBe(0);
+  });
+
+  it('allocates an amount proportionally with an exact sum', () => {
+    expect(allocate(100, [1, 1, 1])).toEqual([34, 33, 33]);
+    expect(allocate(1000, [2700, 12000, 0])).toEqual([184, 816, 0]);
+    expect(allocate(-10, [1, 3])).toEqual([-3, -7]);
+    const parts = allocate(997, [333, 1, 7, 50000]);
+    expect(parts.reduce((a, b) => a + b, 0)).toBe(997);
+    expect(allocate(5, [])).toEqual([]);
   });
 
   it('rejects non-integer agorot', () => {

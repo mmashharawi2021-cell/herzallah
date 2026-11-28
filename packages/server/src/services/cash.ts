@@ -1,0 +1,104 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { RATE_SCALE, toIls, type Agorot, type Currency } from '@herzallah/shared';
+import { cashSessions, cashTransactions, exchangeRates, paymentMethods, sessionCounts } from '../db/schema';
+import { BusinessError, today, type DbLike } from './context';
+
+export interface PaymentInput {
+  methodId: number;
+  /** Amount in the method's currency minor units (agorot / cents / fils). */
+  amount: number;
+  /** Required for USD/JOD methods: ILS per 1 unit × 1,000,000. */
+  rateMicro?: number;
+  reference?: string;
+}
+
+export interface ResolvedPayment extends PaymentInput {
+  currency: Currency;
+  kind: 'cash' | 'electronic';
+  rateMicro: number;
+  ilsAmount: Agorot;
+}
+
+export function getOpenSession(db: DbLike) {
+  return db.select().from(cashSessions).where(eq(cashSessions.status, 'open')).get();
+}
+
+export function requireOpenSession(db: DbLike) {
+  const s = getOpenSession(db);
+  if (!s) throw new BusinessError('لا يوجد يوم مفتوح. افتح اليوم أولاً.', 'session.none_open');
+  return s;
+}
+
+/**
+ * Opens the shop day (spec §11). Fails if a session is already open (DB enforces one open session).
+ * `floats` = opening cash per box in that box's currency minor units.
+ */
+export function openSession(
+  db: DbLike,
+  input: { userId: number; businessDate?: string; floats?: { methodId: number; amount: number }[] },
+): number {
+  return db.transaction((tx) => {
+    if (getOpenSession(tx)) throw new BusinessError('يوجد يوم مفتوح بالفعل. أغلقه قبل فتح يوم جديد.', 'session.already_open');
+    const id = tx
+      .insert(cashSessions)
+      .values({ businessDate: input.businessDate ?? today(), openedBy: input.userId })
+      .returning({ id: cashSessions.id })
+      .get().id;
+    const floats = new Map((input.floats ?? []).map((f) => [f.methodId, f.amount]));
+    const boxes = tx.select().from(paymentMethods).where(sql`${paymentMethods.kind} <> 'credit' AND ${paymentMethods.active} = 1`).all();
+    for (const b of boxes) {
+      tx.insert(sessionCounts).values({ sessionId: id, paymentMethodId: b.id, openingAmount: floats.get(b.id) ?? 0 }).run();
+    }
+    return id;
+  });
+}
+
+/** Validates payment lines and converts them to ILS. Credit (آجل) is never a payment line — it is the unpaid remainder. */
+export function resolvePayments(db: DbLike, payments: PaymentInput[]): ResolvedPayment[] {
+  return payments.map((p) => {
+    const m = db.select().from(paymentMethods).where(eq(paymentMethods.id, p.methodId)).get();
+    if (!m || !m.active) throw new BusinessError('طريقة الدفع غير موجودة أو موقوفة', 'payment.method_invalid');
+    if (m.kind === 'credit') throw new BusinessError('الآجل ليس دفعة؛ المتبقي يُسجَّل على الحساب تلقائياً', 'payment.credit_line');
+    if (!Number.isSafeInteger(p.amount) || p.amount <= 0) throw new BusinessError('مبلغ الدفعة يجب أن يكون أكبر من صفر', 'payment.amount');
+    const currency = m.currency as Currency;
+    let rateMicro = RATE_SCALE;
+    if (currency !== 'ILS') {
+      if (!p.rateMicro) throw new BusinessError(`أدخل سعر صرف ${m.name}`, 'payment.rate_missing');
+      rateMicro = p.rateMicro;
+    }
+    return { ...p, currency, kind: m.kind as 'cash' | 'electronic', rateMicro, ilsAmount: toIls(p.amount, currency, rateMicro) };
+  });
+}
+
+/** Writes one cash_transactions row per payment line and remembers the last exchange rate used. */
+export function recordCash(
+  db: DbLike,
+  input: { sessionId: number; direction: 'in' | 'out'; docType: string; docId: number; userId: number; payments: ResolvedPayment[] },
+): void {
+  for (const p of input.payments) {
+    db.insert(cashTransactions)
+      .values({
+        sessionId: input.sessionId, paymentMethodId: p.methodId, direction: input.direction, currency: p.currency,
+        foreignAmount: p.amount, exchangeRateMicro: p.rateMicro, ilsAmount: p.ilsAmount,
+        docType: input.docType, docId: input.docId, reference: p.reference ?? null, userId: input.userId,
+      })
+      .run();
+    if (p.currency !== 'ILS') {
+      db.insert(exchangeRates)
+        .values({ currency: p.currency, rateMicro: p.rateMicro, updatedBy: input.userId })
+        .onConflictDoUpdate({ target: exchangeRates.currency, set: { rateMicro: p.rateMicro, updatedBy: input.userId } })
+        .run();
+    }
+  }
+}
+
+/** Expected balance of a box in its own currency minor units: opening float + in − out for that session. */
+export function boxBalance(db: DbLike, sessionId: number, methodId: number): number {
+  const opening =
+    db.select({ v: sessionCounts.openingAmount }).from(sessionCounts)
+      .where(and(eq(sessionCounts.sessionId, sessionId), eq(sessionCounts.paymentMethodId, methodId))).get()?.v ?? 0;
+  const moved = db.get<{ v: number | null }>(sql`
+    SELECT SUM(CASE WHEN direction = 'in' THEN foreign_amount ELSE -foreign_amount END) AS v
+    FROM cash_transactions WHERE session_id = ${sessionId} AND payment_method_id = ${methodId}`);
+  return opening + (moved.v ?? 0);
+}
