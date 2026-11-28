@@ -1,0 +1,99 @@
+<style>
+ @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+ .app{direction:rtl;font-family:'Cairo',Tahoma,sans-serif;background:#f1f5f9;color:#0f172a;border-radius:12px;overflow:hidden;font-size:16px;box-shadow:0 2px 12px #0002}
+ .app *{box-sizing:border-box}
+ .top{display:flex;align-items:center;gap:8px;background:#0f3d5e;color:#fff;padding:10px 14px;flex-wrap:wrap}
+ .brand{font-weight:800;font-size:18px;margin-left:16px}
+ .nav span{padding:6px 12px;border-radius:8px;font-weight:600}
+ .nav .on{background:#fff;color:#0f3d5e}
+ .card{background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:12px;margin:10px}
+ .hd{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+ .f label{display:block;font-size:14px;font-weight:600;color:#475569;margin-bottom:4px}
+ .f .v{border:1.5px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:16px;font-weight:600;background:#fff}
+ .mode{display:flex;border:2px solid #0f3d5e;border-radius:10px;overflow:hidden}
+ .mode span{flex:1;text-align:center;padding:8px;font-weight:800;font-size:17px;color:#0f3d5e}
+ .mode .on{background:#0f3d5e;color:#fff}
+ .debt{color:#b91c1c!important}
+ .scan{display:flex;align-items:center;gap:10px;border:3px solid #0e7490;border-radius:10px;padding:12px 14px;font-size:20px;color:#64748b;background:#ecfeff}
+ .scan b{color:#0e7490}
+ table.g{width:100%;border-collapse:collapse;font-size:17px}
+ table.g th{background:#0f3d5e;color:#fff;padding:10px;font-weight:700;text-align:right}
+ table.g td{padding:10px;border-bottom:1px solid #e2e8f0;font-weight:600}
+ table.g tr:nth-child(even) td{background:#f8fafc}
+ tr.cur td{background:#fef3c7!important;outline:none}
+ .num{font-variant-numeric:tabular-nums}
+ .unit{background:#e0f2fe;color:#075985;border-radius:6px;padding:2px 8px;font-size:15px}
+ .low{color:#b45309}
+ .ft{display:grid;grid-template-columns:1fr 1.1fr;gap:10px;margin:10px}
+ .tot{background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:12px}
+ .row{display:flex;justify-content:space-between;padding:6px 0;font-size:18px;font-weight:600;border-bottom:1px dashed #e2e8f0}
+ .net{background:#0f3d5e;color:#fff;border-radius:10px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;margin-top:8px}
+ .net b{font-size:34px;font-weight:800}
+ .btns{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:10px}
+ .b{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:10px;padding:12px 6px;font-weight:800;font-size:17px;background:#fff;border:2px solid #cbd5e1;color:#0f172a}
+ .b small{font-size:13px;font-weight:700;color:#64748b;background:#f1f5f9;border-radius:5px;padding:0 8px}
+ .b.pay{background:#15803d;border-color:#15803d;color:#fff;grid-column:span 2;font-size:22px}
+ .b.pay small{background:#fff3;color:#fff}
+ .b.main{border-color:#0f3d5e;color:#0f3d5e}
+ .b.danger{border-color:#fca5a5;color:#b91c1c}
+</style>
+
+<h2 style="direction:rtl">النسخة الثانية: خط أكبر، أزرار أوضح، ألوان موحّدة</h2>
+<p class="subtitle" style="direction:rtl">لون أساسي واحد (كحلي). الأخضر للدفع فقط، والأحمر للديون والحذف فقط، والأصفر للسطر المحدد.</p>
+
+<div class="app">
+ <div class="top">
+  <span class="brand">🧼 عالم النظافة</span>
+  <span class="nav"><span class="on">نقطة البيع</span><span>الأصناف</span><span>المشتريات</span><span>العملاء</span><span>الموردين</span><span>الصندوق</span><span>التقارير</span></span>
+  <span style="margin-right:auto;font-weight:600">👤 الكاشير: أحمد · 28/11/2026</span>
+ </div>
+
+ <div class="card">
+  <div class="hd">
+   <div class="f"><label>نوع البيع (F4)</label><div class="mode"><span>مفرق</span><span class="on">جملة</span></div></div>
+   <div class="f" style="grid-column:span 2"><label>العميل (F3)</label><div class="v">سوبرماركت الأمل — شريحة جملة 1</div></div>
+   <div class="f"><label>رقم الفاتورة</label><div class="v num">1024</div></div>
+   <div class="f"><label>طريقة الدفع</label><div class="v">💵 نقدي ▾</div></div>
+   <div class="f"><label>الرصيد السابق</label><div class="v debt num">1,250.00 ₪</div></div>
+   <div class="f"><label>الحد الائتماني</label><div class="v num">3,000.00 ₪</div></div>
+   <div class="f"><label>ملاحظات</label><div class="v" style="color:#94a3b8">—</div></div>
+  </div>
+ </div>
+
+ <div class="card" style="padding:10px">
+  <div class="scan">🔍 <span>امسح الباركود أو اكتب اسم الصنف أو رقمه…</span><b style="margin-right:auto">F2</b></div>
+ </div>
+
+ <div class="card" style="padding:0;overflow:hidden">
+  <table class="g">
+   <tr><th>#</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>السعر</th><th>الخصم</th><th>الإجمالي</th><th>المتوفر</th></tr>
+   <tr><td>1</td><td>سائل جلي 1 لتر</td><td><span class="unit">كرتونة ×12</span></td><td class="num">2</td><td class="num">96.00</td><td class="num">0.00</td><td class="num">192.00</td><td class="num">40 كرتونة</td></tr>
+   <tr><td>2</td><td>كلور 4 لتر</td><td><span class="unit">كرتونة ×4</span></td><td class="num">3</td><td class="num">44.00</td><td class="num">6.00</td><td class="num">126.00</td><td class="num">18 كرتونة</td></tr>
+   <tr class="cur"><td>3</td><td>مسحوق غسيل 3 كغ</td><td><span class="unit">حبة ▾</span></td><td class="num">5</td><td class="num">32.00</td><td class="num">0.00</td><td class="num">160.00</td><td class="num low">6 حبات ⚠</td></tr>
+  </table>
+ </div>
+
+ <div class="ft">
+  <div class="tot">
+   <div class="row"><span>عدد الأصناف / القطع</span><span class="num">3 / 10</span></div>
+   <div class="row"><span>المدفوع</span><span class="num">300.00</span></div>
+   <div class="row"><span>المتبقي على الحساب</span><span class="num">180.00</span></div>
+   <div class="row" style="border:0"><span>رصيد العميل الجديد</span><span class="num debt" style="color:#b91c1c">1,430.00 ₪</span></div>
+  </div>
+  <div class="tot">
+   <div class="row"><span>الإجمالي</span><span class="num">484.00</span></div>
+   <div class="row" style="border:0"><span>خصم الفاتورة</span><span class="num">4.00</span></div>
+   <div class="net"><span style="font-size:20px;font-weight:700">الصافي</span><b class="num">480.00 ₪</b></div>
+  </div>
+ </div>
+
+ <div class="btns">
+  <div class="b pay">💳 دفع وحفظ وطباعة<small>F12</small></div>
+  <div class="b main">💾 حفظ<small>F10</small></div>
+  <div class="b main">📄 فاتورة جديدة<small>F1</small></div>
+  <div class="b">⏸ تعليق<small>F8</small></div>
+  <div class="b">📋 المعلقة (2)<small>F9</small></div>
+  <div class="b">↩ مرتجع<small>F6</small></div>
+  <div class="b danger">🗑 حذف السطر<small>Del</small></div>
+ </div>
+</div>

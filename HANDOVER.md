@@ -1,0 +1,153 @@
+# HANDOVER — Herzallah POS (state at commit `ed2694c`, 2026-11-28)
+
+Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
+where it lives, how it behaves, and exactly what is left. **108 tests pass, typecheck and web build are clean.**
+
+- Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
+- Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
+- Context: Gaza, single laptop on generator power, intermittent internet, ILS + occasional USD/JOD cash,
+  wallets (بنك فلسطين، بال باي، جوال باي). Owner + cashier roles. No VAT. No double-entry chart of accounts (party ledger + boxes only).
+
+---
+
+## 1. Repository layout
+
+```
+packages/shared/src        pure TS, no deps (used by server AND web)
+packages/server/src
+  db/schema/*.ts           Drizzle schema (36 tables)      db/client.ts  openDb() + pragmas + migrate
+  services/*.ts            business logic (all money rules live here)
+  http/*.ts                Fastify routes (app.ts builds the app; server.ts listens on 127.0.0.1:4317)
+  seed/                    defaults.ts, demo-data.ts, demo.ts (seedDemo), reset.ts (clearDemoData), cli.ts
+packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers (custom SQL may be appended)
+packages/server/test       integration tests (temp DB + seedDemo + app.inject)
+apps/web/src               React UI (lib/, components/, screens/)
+apps/desktop               Electron skeleton only (see roadmap §4)
+data/demo.db               local dev DB (git-ignored)
+```
+
+## 2. `packages/shared` (pure functions, fully unit-tested)
+
+| File | Exports |
+|---|---|
+| `money.ts` | `Agorot`, `parseShekel`, `formatShekel`, `lineTotal`, `percentOf` (half-up, ≤2 decimals), `allocate` (largest remainder, exact sum), `sum`, `assertAgorot` |
+| `digits.ts` | `toAsciiDigits` (٠-٩), `parseScaled`, `formatScaled`, `mulDivRound`, `divRoundHalfUp` (BigInt) |
+| `units.ts` | `toBaseQty`, `splitBaseQty`, `formatQty` → `"3 كرتونة + 5 حبة"` |
+| `wac.ts` | `applyPurchase` (covers negative stock, returns `costVariance`), `applySale` (provisional cost for oversold part), `applyReturnIn`, `applyRemoval` |
+| `fx.ts` | `Currency`, `CURRENCY_DECIMALS` (JOD = 3), `RATE_SCALE = 1e6`, `parseRate`, `parseForeign`, `toIls` |
+| `search.ts` | `normalizeArabic` (أإآ→ا, ى→ي, ة→ه, tashkeel), `tokenize`, `matchesAll` (tokenized AND, any order) |
+| `tafqeet.ts` | `amountToArabicWords(agorot)` → `"فقط أربعمائة وثمانون شيكلاً وخمسون أغورة لا غير"`, `numberToArabicWords` |
+
+## 3. `packages/server/src/services` (where the rules are)
+
+| File | Key functions / behaviour |
+|---|---|
+| `context.ts` | `DbLike`, `BusinessError`, `today()`, `addDays()` |
+| `sequences.ts` | `nextNumber(db, docType)` — independent numbering per doc type |
+| `auth.ts` | `hashPin` / `verifyPin` (scrypt) |
+| `authz.ts` | `GUARDED_ACTIONS`, `getPermissions` (settings.permissions), `authorize()`, `verifyOwnerPin`, `OwnerApprovalRequired`, `auditApprovals` |
+| `stock.ts` | `receiveStock` (WAC + batch), `issueStock` (WAC + FEFO, optional batch), `returnStock` (original batches), `consumeBatches`, `removeStockAtValue` (purchase return at purchase cost; residue → `cost_variance`) |
+| `cash.ts` | `openSession`, `closeSession` (expected/counted/variance per box in box currency), `getOpenSession`, `resolvePayments`, `recordCash`, `boxBalance`, `sessionBoxes`, `createPaymentMethod`, `listExchangeRates` |
+| `ledger.ts` | `postLedger`, `partyBalance` (customer: debit−credit; supplier: credit−debit) |
+| `products.ts` | categories CRUD, `createProduct` / `updateProduct` (used units are deactivated, not deleted; base unit fixed), `generateBarcode` (EAN-13, prefix 200), `listProducts` (tokenized search; cost fields owner-only), `getProductDetail`, `productMovements`, `findByBarcode`, `updateUnitPrices` (audited) |
+| `inventory.ts` | `postDamage` (FEFO or chosen batch, loss at WAC), `previewCount` / `postStockCount` (mixed units, surplus at avg cost, audited), `postOpeningStock` |
+| `excel.ts` | `buildImportTemplate` (Arabic RTL, sheets الأصناف/تعليمات/مثال), `previewImport` (row-numbered errors, nothing saved), `commitImport` (all-or-nothing), `exportProducts`, `exportStatement` |
+| `sales.ts` | `postSale` — tier pricing, FEFO batches → `invoice_item_batches`, ledger, boxes, change only from ILS cash, guarded actions (`discount.over_limit` >5%, `price.override` lower only, `tier.downgrade`, `credit.over_limit`, `stock.negative` needs `allowNegativeStock`), `reissue` option |
+| `sales-admin.ts` | `getSaleDetail` (previous/current customer balance for A4), `listSales`, `voidSale` (restock same batches, reverse ledger, refund same boxes/currency; refused if returns exist), `reissueSale` (void + same number, version+1) |
+| `drafts.ts` | `saveDraft` (every edit), `getCurrentDraft` (restore after power cut), `holdDraft`, `listHeld`, `resumeHeld`, `deleteDraft`, `draftFromInvoice` (owner edit), `postDraft` |
+| `returns.ts` | `postSalesReturn` (from invoice ≤ remaining, net of invoice-discount share, original cogs & batches; free return owner-only; `toDamaged` = no restock; refund cash or account), `getReturnDetail`, `listReturns` |
+| `purchases.ts` | `postPurchase` (discount spread into stock cost, returns `costChanges`), `getPurchaseDetail`, `listPurchases`, `postPurchaseReturn` |
+| `parties.ts` | `createCustomer` / `updateCustomer` / `createSupplier` / `updateSupplier` (opening balance = ledger row `opening`), `listCustomers`, `listSuppliers`, `getStatement` (opening before period + running balance), `DOC_LABELS` |
+| `finance.ts` | `postReceipt`, `postSupplierPayment`, `postExpense` (service exists, **no UI yet**), `postClearing` (customer credit + supplier debit, **no cash rows**), `getVoucherDetail`, `getClearingDetail` |
+| `dashboard.ts` | `getDashboard(role)`: sales by tier, returns, gross/net profit (sales − returns − (cogs − restocked cogs) − expenses − cost variance + damage/count), receivables, payables, stock value, boxes, low stock, expiring, recent invoices, owner-PIN usage counter (owner only) |
+
+Ledger `doc_type` values: `opening, sale, sale_payment, sale_return, return_refund, sale_void, sale_void_refund, receipt, payment, purchase, purchase_payment, purchase_return, purchase_return_refund, clearing`.
+`cash_transactions.doc_type`: `sale, sale_void, sale_return, receipt, payment, expense, purchase, purchase_return, transfer(planned)`.
+Settings keys (JSON in `settings`): `shop, priceTierNames, permissions, alerts {expiryDays, ownerPinDailyThreshold}, printers, backup, theme`, `demo.seeded` flag.
+
+## 4. HTTP API (all JSON; `Authorization: Bearer <token>` except the first four)
+
+```
+GET  /api/health · GET /api/shop · GET /api/auth/users · POST /api/auth/login (5 wrong PINs → 60 s lock)
+GET  /api/auth/me · POST /api/auth/logout · POST /api/auth/verify-owner
+GET  /api/session · GET /api/session/suggested-floats · POST /api/session/open · POST /api/session/close
+GET  /api/dashboard · GET /api/settings/permissions · GET /api/exchange-rates
+GET|POST /api/payment-methods
+GET|POST /api/categories · PATCH|DELETE /api/categories/:id
+GET  /api/products?q&categoryId&status=all|low|expiring|inactive · GET /api/products/by-barcode/:barcode
+GET  /api/products/:id · GET /api/products/:id/movements · POST /api/products · PUT /api/products/:id
+POST /api/products/:id/active · PATCH /api/products/:id/prices · POST /api/barcodes/generate
+POST /api/stock/damage · POST /api/stock/count/preview · POST /api/stock/count
+GET  /api/products/import-template · GET /api/products/export · POST /api/products/import/preview|commit  (file = base64 JSON)
+GET  /api/customers?q · GET|PUT /api/customers/:id · POST /api/customers
+GET  /api/customers/:id/statement?from&to · GET /api/customers/:id/statement.xlsx
+GET  /api/suppliers?q · GET|PUT /api/suppliers/:id · POST /api/suppliers · GET /api/suppliers/:id/statement[.xlsx]
+POST /api/vouchers/receipt · POST /api/vouchers/payment · GET /api/vouchers/:id
+POST /api/vouchers/clearing · GET /api/vouchers/clearing/:id
+GET  /api/purchases?supplierId&from&to · GET /api/purchases/:id · POST /api/purchases · POST /api/purchase-returns
+GET  /api/drafts/current · PUT /api/drafts · GET /api/drafts/held · GET|DELETE /api/drafts/:id
+POST /api/drafts/:id/hold · POST /api/drafts/:id/resume · POST /api/drafts/:id/post
+GET  /api/sales?date&q · GET /api/sales/by-number/:number · GET /api/sales/:id
+POST /api/sales/:id/void · POST /api/sales/:id/edit (owner)
+POST /api/returns · GET /api/returns?date · GET /api/returns/:id
+```
+Errors: 400 `BusinessError`, 401 `auth.required`, 403 `auth.forbidden` or `auth.owner_required` (+`actions`).
+Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, payment & clearing vouchers, customer edits, invoice edit.
+
+## 5. `apps/web/src`
+
+- `lib/api.ts` (fetch client; uses `http://127.0.0.1:4317` when loaded from `file://`), `lib/print.ts` (all print templates: invoice thermal/A4, return, receipt/payment voucher, clearing voucher, A4 statement; `printHtml` via hidden iframe), `lib/format.ts`, `lib/types.ts`, `lib/theme.ts`.
+- `components/`: `ui/` (button, card, dialog, field, controls), `PinPad`, `OwnerPinDialog` (`useOwnerApproval`), `PaymentLines` (mixed payments + FX).
+- `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`.
+- POS keys: F1 new (auto-holds a non-empty invoice) · F2 scan · F3 customer · F4 tier · F6 return · F7 previous invoices · F8 hold · F9 held · F10 save (never prints) · F12 save & print · Del line · ↑↓ line · +/− qty.
+- Nav still disabled: **الصندوق**, **التقارير** (and there is no settings screen yet).
+
+## 6. Roadmap for the next agent (in this order)
+
+### 6.1 Cash screen — الصندوق (enable nav item `cash`)
+- Uses the open session (`cash_sessions`). Show each box (`sessionBoxes`) with opening/in/out/expected; list today's `cash_transactions` with document links.
+- **Expenses**: UI for `postExpense` (category from `expense_categories`, box, amount, notes; print optional). Add route `POST /api/expenses` (owner or cashier per settings) + list.
+- **Box transfers** (`box_transfers` table exists, no service yet): `postTransfer(from, to, amount, rate?)` writes two `cash_transactions` rows (`doc_type 'transfer'`, out/in) in one transaction; cross-currency transfer stores both `foreign_amount`s and the rate. Owner withdrawal = transfer to "خارج الصندوق"? → model as expense category or a dedicated box; decide and document.
+- Move the "إغلاق اليوم" flow here too (keep the header shortcut); print the close report on 80mm (expected/counted/variance per box). Closing already triggers nothing else — add backup hook later (6.3).
+- Tests: boxes reconcile after expense + transfer; close with counted = expected → zero variance.
+
+### 6.2 Reports — التقارير (owner; enable nav item `reports`)
+Spec §13 list (13 reports), all filterable by period, printable A4 (reuse `a4Frame` in `lib/print.ts`) and exportable to Excel (reuse `excel.ts` helpers):
+1 P&L (formula = `dashboard.ts`, per day/month, by tier) · **2 Debt aging with FIFO (§19.6)**: per customer, allocate all credits (receipts, returns, clearing, sale payments) to the oldest debits first, bucket the remaining open debits by age 0–30 / 31–60 / 61–90 / 90+; same for suppliers (what the shop owes) · 3 Stock & value (+ low, dormant, expiring by batch) · 4 Best sellers / most profitable (items & customers) and slow movers · 5 Audit log viewer · 6 Close variances per day · 7 Sales by payment method (wallet reconciliation) · 8 Item movement (exists: `productMovements`) · 9 Statements (exists) · 10 Purchases by supplier · 11 Returns, damage, count differences · 12 Daily cash movement · 13 Reorder suggestion (below min, qty from average daily sales).
+PDF: in Electron use `webContents.printToPDF`; in the browser the print dialog's "Save as PDF".
+
+### 6.3 Settings & backup — الإعدادات (owner)
+- Shop info (name, subtitle, activity, address, phone, logo, invoice footer) → `settings.shop`; tier display names; permissions (`cashierMaxDiscountPercent`, `ownerPinRequired` list, …); alert thresholds; printers per template; exchange rates; payment methods (activate/deactivate, sort); users (add cashier, change PIN — **force change of default PINs 1234/1111**).
+- Button **"مسح البيانات التجريبية والبدء"** → `clearDemoData` (already guarded by `demo.seeded`; add route + double confirmation).
+- **Backup**: local consistent copy with `VACUUM INTO` (or better-sqlite3 `backup()`), on day close and on app exit, keep last 30, folder configurable (USB). Manual "نسخة احتياطية الآن". Restore (owner) after backing up the current DB. Log rows in `backups`.
+- **Cloud backup (§14, §19.7)**: gzip → encrypt **AES-256-GCM** with a key derived by **scrypt** from a password set in settings (store salt + IV + auth tag in the file header; never store the password) → upload to **Supabase Storage, private bucket**, automatically when online + "مزامنة الآن" button; show last sync status. Restore = download → decrypt → verify → swap DB. Tests: encrypt/decrypt round-trip, wrong password fails.
+
+### 6.4 Electron & installer (§4, §7.6)
+- `apps/desktop/src/main.ts`: start the server in-process (`startServer({ dbFile: app.getPath('userData')/shop.db, migrationsFolder: process.resourcesPath/drizzle })`), then load `web/index.html` (copy `apps/web/dist` → `apps/desktop/web` in the build script). Single instance lock. Hide menu, disable devtools in production.
+- Add `@fastify/cors` (origin `null`/`file://` only) because the page is loaded from `file://`; API stays bound to 127.0.0.1.
+- **Silent printing**: expose via `preload` + `contextBridge` a `printHtml(html, { printer: 'thermal' | 'a4' })` that renders in a hidden `BrowserWindow` and calls `webContents.print({ silent: true, deviceName })` using printer names from `settings.printers`; `lib/print.ts` should call it when `window.herzallah?.print` exists, else fall back to the iframe. Thermal page size 80 mm.
+- **PDF**: `webContents.printToPDF` + save dialog for statements/reports.
+- Packaging: `npm run dist -w @herzallah/desktop` runs `electron-rebuild -f -w better-sqlite3` then `electron-builder` (NSIS). `asarUnpack: ["**/better-sqlite3/**"]` and `extraResources: drizzle` are already configured. **Do not** run electron-rebuild in postinstall (it breaks Vitest under Node).
+- npm 11 blocks install scripts: the Electron binary was not downloaded yet and `electron-winstaller` needs approval (`npm install-scripts approve electron electron-winstaller`) — ask the user before approving.
+
+## 7. Gotchas learned the hard way
+
+- On Windows, stopping a background `npx tsx` task leaves the Node child holding port 4317: `Get-NetTCPConnection -LocalPort 4317 | % { Stop-Process -Id $_.OwningProcess -Force }`.
+- Login tokens are in memory: restarting the API logs everyone out (by design for now).
+- Radix dialogs focus the first focusable element (the close ✕) unless you mark the target with `data-autofocus` — otherwise Enter closes the dialog.
+- Shell-generated TS files lost regex backslashes once (`/^\d{4}…/`); prefer editing files directly.
+- `audit_log` / `backups` timestamp column is `created_at` (Drizzle property `createdAt`).
+- Demo barcodes and generated barcodes both use the in-store EAN-13 prefix `200`; uniqueness is enforced system-wide.
+- When adding a table referenced by `cash_sessions`/parties, add it to `WIPE_ORDER` in `seed/reset.ts` **before** its parents, and to the table list in `test/schema.test.ts`.
+- Web bundle > 500 kB warning is harmless; code-split later if needed.
+
+## 8. Git history
+
+```
+ed2694c feat: phase 3 part 4 - customers, suppliers, clearing vouchers, purchases, and ledgers
+4bff1bb feat: phase 3 part 3 - POS screen, crash-safe drafts, returns, tafqeet, and receipt/A4 printing
+084af78 feat: phase 3 part 2 - products, multi-units, FEFO batches, stock adjustments, and excel import/export
+aa38d37 feat: phase 3 part 1 - auth, session lifecycle, and role-based dashboard
+e3fc895 feat: phase 2 core business services and idempotent demo seed data
+1a7a034 feat: phase 1 foundation, db schema, and financial core tests
+```
