@@ -13,6 +13,8 @@ export interface PurchaseLineInput {
   unitId: number;
   qty: number;
   unitCost: Agorot;
+  /** Free supplier quantity: enters stock at zero value without replacing the last paid purchase cost. */
+  isBonus?: boolean;
   expiryDate?: string | null;
 }
 
@@ -38,6 +40,7 @@ export function postPurchase(
     const lines = input.lines.map((l) => {
       const unit = loadUnit(tx, l.productId, l.unitId);
       assertAgorot(l.unitCost, 'سعر الشراء');
+      if (l.isBonus && l.unitCost !== 0) throw new BusinessError('سطر البونص يجب أن تكون تكلفته صفراً', 'purchase.bonus_cost');
       return { ...l, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor), total: lineTotal(l.unitCost, l.qty) };
     });
     const subtotal = sum(lines.map((l) => l.total));
@@ -74,6 +77,7 @@ export function postPurchase(
       const { batchId } = receiveStock(tx, {
         productId: l.productId, baseQty: l.baseQty, cost: stockCost, expiryDate: l.expiryDate ?? null,
         type: 'purchase', refType: 'purchase', refId: id, userId: input.userId,
+        updateLastCost: !(l.isBonus || l.unitCost === 0),
       });
       if (batchId) tx.update(purchaseItems).set({ batchId }).where(eq(purchaseItems.id, itemId)).run();
     });
@@ -124,9 +128,9 @@ export function getPurchaseDetail(db: DbLike, id: number) {
     SELECT pi.id, pi.number, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.subtotal, pi.discount, pi.total, pi.paid, u.name AS user, pi.notes
     FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id WHERE pi.id = ${id}`);
   if (!inv) throw new BusinessError('فاتورة الشراء غير موجودة', 'purchase.not_found');
-  const items = db.all<{ id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; total: number; stockCost: number; expiryDate: string | null; batchId: number | null; returnedBase: number }>(sql`
+  const items = db.all<{ id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: boolean; total: number; stockCost: number; expiryDate: string | null; batchId: number | null; returnedBase: number }>(sql`
     SELECT it.id, it.product_id AS productId, p.name AS productName, it.unit_id AS unitId, u.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty,
-      it.unit_cost AS unitCost, it.total, it.stock_cost AS stockCost, it.expiry_date AS expiryDate, it.batch_id AS batchId,
+      it.unit_cost AS unitCost, it.unit_cost = 0 AS isBonus, it.total, it.stock_cost AS stockCost, it.expiry_date AS expiryDate, it.batch_id AS batchId,
       COALESCE((SELECT SUM(ri.base_qty) FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.return_id WHERE r.purchase_id = it.purchase_id AND ri.product_id = it.product_id AND ri.batch_id IS it.batch_id AND ri.unit_id = it.unit_id), 0) AS returnedBase
     FROM purchase_items it JOIN products p ON p.id = it.product_id JOIN product_units u ON u.id = it.unit_id WHERE it.purchase_id = ${id} ORDER BY it.id`);
   return { ...inv, items };

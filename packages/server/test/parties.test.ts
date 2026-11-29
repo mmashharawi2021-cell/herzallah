@@ -194,6 +194,31 @@ describe('purchases and purchase returns', () => {
     expect((await call(cashier, 'POST', '/api/purchases', {})).statusCode).toBe(403);
   });
 
+  it('posts paid and free bonus lines, adding bonus stock and expiry batch at zero value while lowering WAC', async () => {
+    const paid = unitOf('مسحوق غسيل تايد يدوي 1 كغ', 12);
+    const bonus = unitOf('منظف أرضيات صنوبر 4 لتر', 4);
+    const paidBefore = one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, paid.productId);
+    const bonusBefore = one<{ q: number; v: number; lastCost: number; lastBase: number }>(`SELECT stock_qty q, stock_value v, last_cost_agorot lastCost, last_cost_base_qty lastBase FROM products WHERE id=?`, bonus.productId);
+    const expiry = addDays(today(), 240);
+    const response = await call(owner, 'POST', '/api/purchases', {
+      supplierId: supp(SUPPLIER_A), supplierInvoiceNo: 'HAB-2026-17',
+      lines: [
+        { ...paid, qty: 2, unitCost: 15000 },
+        { ...bonus, qty: 10, unitCost: 0, isBonus: true, expiryDate: expiry },
+      ],
+    });
+    expect(response.statusCode).toBe(200);
+    const result = response.json();
+    expect(result).toMatchObject({ total: 30000, paid: 0 });
+    expect(result.purchase.items.find((item: { productId: number }) => item.productId === bonus.productId)).toMatchObject({ qty: 10, unitCost: 0, total: 0, stockCost: 0, isBonus: 1, expiryDate: expiry });
+    expect(one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, paid.productId)).toEqual({ q: paidBefore.q + 24, v: paidBefore.v + 30000 });
+    const bonusAfter = one<{ q: number; v: number; lastCost: number; lastBase: number }>(`SELECT stock_qty q, stock_value v, last_cost_agorot lastCost, last_cost_base_qty lastBase FROM products WHERE id=?`, bonus.productId);
+    expect(bonusAfter).toEqual({ q: bonusBefore.q + 40, v: bonusBefore.v, lastCost: bonusBefore.lastCost, lastBase: bonusBefore.lastBase });
+    expect(Math.round(bonusAfter.v / bonusAfter.q)).toBeLessThan(Math.round(bonusBefore.v / bonusBefore.q));
+    expect(one<{ qty: number; expiry: string }>(`SELECT qty_remaining qty, expiry_date expiry FROM batches WHERE product_id=? AND source_id=? ORDER BY id DESC LIMIT 1`, bonus.productId, result.id)).toEqual({ qty: 40, expiry });
+    expect(one<{ qty: number; value: number }>(`SELECT qty_base qty, value FROM stock_movements WHERE product_id=? AND ref_type='purchase' AND ref_id=?`, bonus.productId, result.id)).toEqual({ qty: 40, value: 0 });
+  });
+
   it('returns goods to the supplier from a purchase line: stock, batch and supplier balance go down', async () => {
     const p = one<{ id: number }>(`SELECT id FROM purchase_invoices WHERE number=2`).id; // supplier B, unpaid
     const detail = (await call(owner, 'GET', `/api/purchases/${p}`)).json();

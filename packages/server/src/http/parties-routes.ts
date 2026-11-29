@@ -115,7 +115,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     const b = z.object({
       supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
       notes: z.string().max(500).optional(), payments: payments.default([]),
-      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().int().positive(), unitCost: money.min(0), expiryDate: date.nullable().optional() })).min(1).max(500),
+      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().int().positive(), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
     }).parse(req.body);
     const res = postPurchase(db, { ...b, userId: req.user!.id });
     return { ...res, purchase: getPurchaseDetail(db, res.id) };

@@ -58,6 +58,7 @@ interface Line {
   unitId: number;
   qty: string;
   cost: string;
+  isBonus: boolean;
   expiry: string;
 }
 
@@ -84,7 +85,7 @@ function PurchaseForm() {
     const d = await api<ProductDetail>(`/api/products/${p.id}`);
     const unit = d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
     const { last } = unitCostHint(d, unit.factor);
-    setLines((ls) => [...ls, { key: Date.now(), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', expiry: '' }]);
+    setLines((ls) => [...ls, { key: Date.now(), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
   };
   const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
   const lineTotal = (l: Line) => (parse(l.cost) ?? 0) * (Number(l.qty) || 0);
@@ -105,7 +106,7 @@ function PurchaseForm() {
           if (!Number.isSafeInteger(qty) || qty < 1) throw new Error(`كمية غير صالحة في "${l.product.name}"`);
           if (cost === null) throw new Error(`سعر شراء غير صالح في "${l.product.name}"`);
           if (l.product.trackExpiry && !l.expiry) throw new Error(`أدخل تاريخ صلاحية "${l.product.name}"`);
-          return { productId: l.product.id, unitId: l.unitId, qty, unitCost: cost, expiryDate: l.expiry || null };
+          return { productId: l.product.id, unitId: l.unitId, qty, unitCost: cost, isBonus: l.isBonus, expiryDate: l.expiry || null };
         }),
       };
       if (pay.invalid) throw new Error('يوجد مبلغ دفع غير صالح');
@@ -156,18 +157,18 @@ function PurchaseForm() {
               const higher = cost !== null && hint.last !== null && cost > hint.last;
               return (
                 <tr key={l.key} className="border-b border-border align-top">
-                  <td className="px-3 py-2 font-bold">{l.product.name}<div className="text-sm font-normal text-muted">المتوفر: {l.product.qtyText}</div></td>
+                  <td className="px-3 py-2 font-bold">{l.product.name}{l.isBonus && <div><Badge tone="warn">بونص</Badge></div>}<div className="text-sm font-normal text-muted">المتوفر: {l.product.qtyText}</div></td>
                   <td className="px-2 py-2">
                     <Select className="h-11 w-36" value={l.unitId} onChange={(e) => {
                       const u = l.product.units.find((x) => x.id === Number(e.target.value))!;
                       const h = unitCostHint(l.product, u.factor);
-                      patch(l.key, { unitId: u.id, cost: h.last ? toText(h.last) : l.cost });
+                      patch(l.key, { unitId: u.id, cost: l.isBonus ? '0.00' : h.last ? toText(h.last) : l.cost });
                     }}>
                       {l.product.units.map((u) => <option key={u.id} value={u.id}>{u.name}{u.factor > 1 ? ` ×${u.factor}` : ''}</option>)}
                     </Select>
                   </td>
                   <td className="px-2 py-2"><Input className="h-11 w-24 text-right" dir="ltr" inputMode="numeric" value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} /></td>
-                  <td className="px-2 py-2"><Input className={cn('h-11 w-32 text-right num', cost === null && 'border-danger', higher && 'border-warn')} dir="ltr" inputMode="decimal" value={l.cost} onChange={(e) => patch(l.key, { cost: e.target.value })} /></td>
+                  <td className="px-2 py-2"><Input className={cn('h-11 w-32 text-right num', cost === null && 'border-danger', higher && 'border-warn')} dir="ltr" inputMode="decimal" value={l.cost} disabled={l.isBonus} onChange={(e) => patch(l.key, { cost: e.target.value })} /><label className="mt-2 flex items-center gap-2 whitespace-nowrap font-bold"><input type="checkbox" checked={l.isBonus} onChange={(e) => patch(l.key, { isBonus: e.target.checked, cost: e.target.checked ? '0.00' : hint.last !== null ? toText(hint.last) : '' })} />بونص / مجاني</label></td>
                   <td className="px-2 py-2 text-sm">
                     <div>آخر شراء: <b className="num">{hint.last !== null ? shekel(hint.last) : '—'}</b></div>
                     <div className="text-muted">التكلفة الحالية: <span className="num">{hint.avg !== null ? shekel(hint.avg) : '—'}</span></div>
