@@ -1,14 +1,18 @@
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import * as schema from './schema';
 
 export type Db = BetterSQLite3Database<typeof schema>;
 
-const DEFAULT_MIGRATIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../drizzle');
+// Desktop supplies its packaged resources path explicitly. These candidates cover tests from the
+// monorepo root and the server workspace's dev command without relying on import.meta in the CJS bundle.
+function defaultMigrations() {
+  const candidates = [path.resolve('packages/server/drizzle'), path.resolve('drizzle'), path.resolve('../../packages/server/drizzle')];
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0]!;
+}
 
 /**
  * Opens the shop database with crash-safe pragmas (spec §4): WAL + synchronous=FULL so a
@@ -34,6 +38,6 @@ export function openDb(file: string, opts: { migrationsFolder?: string } = {}): 
   sqlite.pragma('foreign_keys = ON');
   sqlite.pragma('busy_timeout = 5000');
   const db = drizzle(sqlite, { schema });
-  migrate(db, { migrationsFolder: opts.migrationsFolder ?? DEFAULT_MIGRATIONS });
+  migrate(db, { migrationsFolder: opts.migrationsFolder ?? defaultMigrations() });
   return { db, sqlite };
 }

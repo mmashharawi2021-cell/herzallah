@@ -1,6 +1,7 @@
 import { amountToArabicWords, formatShekel } from '@herzallah/shared';
 import { dateText, money, TIER_LABELS, timeText } from './format';
 import type { ClearingDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
+import { api } from './api';
 
 /**
  * Printable invoices, matching the approved mockup (.superpowers/.../print.html):
@@ -109,7 +110,19 @@ export function a4Html(inv: SaleDetail, shop: ShopInfo['shop']): string {
 }
 
 /** Prints HTML through a hidden iframe (no new window). Resolves after the print dialog closes. */
-export function printHtml(html: string): Promise<void> {
+export async function printHtml(html: string, options?: { pageSize?: PrintTemplate; printerName?: string; silent?: boolean }): Promise<void> {
+  if (window.electronAPI) {
+    const pageSize = options?.pageSize ?? (html.includes('size: 80mm') ? 'thermal' : 'a4');
+    let printerName = options?.printerName;
+    if (!printerName) {
+      try {
+        const shop = await api<ShopInfo>('/api/shop');
+        printerName = pageSize === 'thermal' ? shop.printers?.thermal ?? undefined : shop.printers?.a4 ?? undefined;
+      } catch { /* printing can still use the Windows default printer */ }
+    }
+    await window.electronAPI.printHtml({ html, printerName, silent: options?.silent ?? true, pageSize: pageSize === 'thermal' ? '80mm' : 'A4' });
+    return;
+  }
   return new Promise((resolve) => {
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
@@ -133,12 +146,18 @@ export function printHtml(html: string): Promise<void> {
   });
 }
 
+/** Saves directly through Electron; browser development keeps the native print-dialog PDF fallback. */
+export function savePdf(html: string, defaultFilename: string): Promise<unknown> {
+  if (window.electronAPI) return window.electronAPI.savePdf({ html, defaultFilename });
+  return printHtml(html, { pageSize: 'a4', silent: false });
+}
+
 export function defaultTemplate(inv: SaleDetail): PrintTemplate {
   return inv.priceTier === 'retail' ? 'thermal' : 'a4';
 }
 
 export function printInvoice(inv: SaleDetail, shop: ShopInfo['shop'], template: PrintTemplate = defaultTemplate(inv), footer?: string) {
-  return printHtml(template === 'thermal' ? thermalHtml(inv, shop, footer) : a4Html(inv, shop));
+  return printHtml(template === 'thermal' ? thermalHtml(inv, shop, footer) : a4Html(inv, shop), { pageSize: template });
 }
 
 // ------------------------------------------------------------------ shared document frames
@@ -267,7 +286,7 @@ export function returnHtml(r: ReturnDetail, shop: ShopInfo['shop'], template: Pr
 }
 
 export function printReturn(r: ReturnDetail, shop: ShopInfo['shop'], template: PrintTemplate) {
-  return printHtml(returnHtml(r, shop, template));
+  return printHtml(returnHtml(r, shop, template), { pageSize: template });
 }
 
 // ------------------------------------------------------------------ vouchers

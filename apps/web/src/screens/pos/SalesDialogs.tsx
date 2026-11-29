@@ -8,7 +8,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, dateText, shekel, TIER_LABELS, timeText } from '@/lib/format';
-import { printInvoice, printReturn } from '@/lib/print';
+import { a4Html, printInvoice, printReturn, savePdf } from '@/lib/print';
 import type { Customer, DraftView, PaymentMethod, ProductRow, ReturnDetail, SaleDetail, ShopInfo } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 
@@ -230,6 +230,10 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
     const d = await api<SaleDetail>(`/api/sales/${id}`);
     await printInvoice(d, shop.data?.shop ?? null, template, shop.data?.shop?.invoiceFooter);
   };
+  const invoicePdf = async (id: number) => {
+    const d = await api<SaleDetail>(`/api/sales/${id}`);
+    await savePdf(a4Html(d, shop.data?.shop ?? null), `فاتورة-${d.number}.pdf`);
+  };
   const doVoid = async (row: SaleRow) => {
     setError(undefined);
     try {
@@ -305,6 +309,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
                     <div className="flex flex-wrap gap-1">
                       <Button variant="outline" title="طباعة حرارية" onClick={() => void reprint(r.id, 'thermal')}><Printer className="size-4" /> 80mm</Button>
                       <Button variant="outline" title="طباعة A4" onClick={() => void reprint(r.id, 'a4')}><Printer className="size-4" /> A4</Button>
+                      <Button variant="outline" title="تصدير PDF" onClick={() => void invoicePdf(r.id)}>PDF</Button>
                       {r.returns === 0 && <Button variant="danger" onClick={() => void doVoid(r)}><Ban className="size-4" /> إلغاء</Button>}
                       {user?.role === 'owner' && r.returns === 0 && <Button variant="outline" onClick={() => void edit(r)}><Pencil className="size-4" /> تعديل</Button>}
                       {r.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}

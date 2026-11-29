@@ -12,6 +12,7 @@ export interface User {
 export interface ShopInfo {
   shop: { name: string; subtitle: string; activity?: string; address?: string; phone?: string; invoiceFooter?: string } | null;
   theme: 'light' | 'dark';
+  printers?: { thermal: string | null; a4: string | null };
 }
 
 export interface PaymentMethod {

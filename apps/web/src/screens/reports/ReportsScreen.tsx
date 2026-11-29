@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { CalendarDays, FileSpreadsheet, Printer } from 'lucide-react';
+import { CalendarDays, FileText, FileSpreadsheet, Printer } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,7 @@ import { Card } from '@/components/ui/card';
 import { Field, Input } from '@/components/ui/field';
 import { api, downloadFile } from '@/lib/api';
 import { cn, dateText, shekel, timeText } from '@/lib/format';
-import { printDoc, reportHtml } from '@/lib/print';
+import { printDoc, reportHtml, savePdf } from '@/lib/print';
 import type { ScreenKey } from '../AppShell';
 import type { ShopInfo } from '@/lib/types';
 
@@ -44,12 +44,13 @@ export function ReportsScreen({onNavigate}:{onNavigate:(screen:ScreenKey)=>void}
   const preset=(kind:'today'|'week'|'month')=>{const d=new Date();setTo(iso(d));if(kind==='today')setFrom(iso(d));else if(kind==='week'){const start=new Date(d);start.setDate(d.getDate()-((d.getDay()+6)%7));setFrom(iso(start))}else setFrom(iso(new Date(d.getFullYear(),d.getMonth(),1)))};
   const display=(value:Cell,type?:string)=>{if(value===null||value==='')return '—';if(type==='money'&&typeof value==='number')return shekel(value);if(type==='date'&&typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value))return dateText(value);if(type==='datetime'&&typeof value==='number')return `${dateText(iso(new Date(value)))} ${timeText(value)}`;return String(value)};
   const print=()=>query.data&&printDoc(reportHtml(query.data,shop.data?.shop??null));
+  const pdf=()=>query.data&&savePdf(reportHtml(query.data,shop.data?.shop??null),`${query.data.title}-${from}-${to}.pdf`);
   return <div className="grid min-h-[calc(100vh-120px)] grid-cols-[300px_minmax(0,1fr)] gap-4">
     <Card className="overflow-hidden"><h1 className="border-b border-border p-4 text-2xl font-extrabold text-primary">التقارير</h1><div className="max-h-[calc(100vh-190px)] overflow-y-auto p-2">{groups.map(category=><div key={category} className="mb-3"><div className="px-3 py-1 text-sm font-extrabold text-muted">{category}</div>{available.filter(r=>r.group===category).map(report=><button key={report.id} onClick={()=>{setId(report.id);setPartyId('')}} className={cn('w-full rounded-lg px-3 py-2 text-start font-bold',id===report.id?'bg-primary text-white':'hover:bg-canvas')}>{report.label}</button>)}</div>)}</div></Card>
     <div className="min-w-0 space-y-4"><Card className="p-4"><div className="flex flex-wrap items-end gap-3"><div className="me-auto"><h2 className="text-2xl font-extrabold">{available.find(r=>r.id===id)?.label}</h2><p className="text-muted">فلترة وطباعة وتصدير خلال الفترة المحددة</p></div>
       <div className="flex gap-1"><Button variant="outline" onClick={()=>preset('today')}>اليوم</Button><Button variant="outline" onClick={()=>preset('week')}>هذا الأسبوع</Button><Button variant="outline" onClick={()=>preset('month')}>هذا الشهر</Button></div>
       <Field label="من"><Input className="h-11 w-40 num" type="date" value={from} onChange={e=>setFrom(e.target.value)}/></Field><Field label="إلى"><Input className="h-11 w-40 num" type="date" value={to} onChange={e=>setTo(e.target.value)}/></Field>
-      <Button variant="outline" disabled={!query.data} onClick={print}><Printer className="size-5"/>طباعة A4</Button><Button variant="outline" disabled={!query.data} onClick={()=>void downloadFile(`/api/reports/${id}.xlsx?${params}`,`${query.data?.title??'تقرير'}.xlsx`)}><FileSpreadsheet className="size-5"/>Excel</Button>
+      <Button variant="outline" disabled={!query.data} onClick={print}><Printer className="size-5"/>طباعة A4</Button><Button variant="outline" disabled={!query.data} onClick={pdf}><FileText className="size-5"/>تصدير PDF</Button><Button variant="outline" disabled={!query.data} onClick={()=>void downloadFile(`/api/reports/${id}.xlsx?${params}`,`${query.data?.title??'تقرير'}.xlsx`)}><FileSpreadsheet className="size-5"/>Excel</Button>
     </div><div className="mt-3 flex flex-wrap items-end gap-3">
       {id==='profit-loss'&&<Field label="التجميع"><select className={SELECT} value={group} onChange={e=>setGroup(e.target.value as 'daily'|'monthly')}><option value="daily">يومي</option><option value="monthly">شهري</option></select></Field>}
       {id==='audit'&&<><Field label="المستخدم"><select className={SELECT} value={userId} onChange={e=>setUserId(e.target.value)}><option value="">الكل</option>{users.data?.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field><Field label="نوع الإجراء"><Input className="h-11 w-52" value={action} onChange={e=>setAction(e.target.value)} placeholder="مثال: invoice.void"/></Field></>}

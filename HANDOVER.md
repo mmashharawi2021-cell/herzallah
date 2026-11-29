@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS (state after roadmap step 3, 2026-11-29)
+# HANDOVER — Herzallah POS (desktop roadmap complete, 2026-11-29)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **123 tests pass, typecheck and web build are clean.**
+where it lives, how it behaves, and exactly what is left. **124 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -56,7 +56,7 @@ data/demo.db               local dev DB (git-ignored)
 | `sales-admin.ts` | `getSaleDetail` (previous/current customer balance for A4), `listSales`, `voidSale` (restock same batches, reverse ledger, refund same boxes/currency; refused if returns exist), `reissueSale` (void + same number, version+1) |
 | `drafts.ts` | `saveDraft` (every edit), `getCurrentDraft` (restore after power cut), `holdDraft`, `listHeld`, `resumeHeld`, `deleteDraft`, `draftFromInvoice` (owner edit), `postDraft` |
 | `returns.ts` | `postSalesReturn` (from invoice ≤ remaining, net of invoice-discount share, original cogs & batches; free return owner-only; `toDamaged` = no restock; refund cash or account), `getReturnDetail`, `listReturns` |
-| `purchases.ts` | `postPurchase` (discount spread into stock cost, returns `costChanges`), `getPurchaseDetail`, `listPurchases`, `postPurchaseReturn` |
+| `purchases.ts` | `postPurchase` (discount spread into stock cost, free bonus lines enter stock/batches at zero value without replacing last paid cost, returns `costChanges`), `getPurchaseDetail`, `listPurchases`, `postPurchaseReturn` |
 | `parties.ts` | `createCustomer` / `updateCustomer` / `createSupplier` / `updateSupplier` (opening balance = ledger row `opening`), `listCustomers`, `listSuppliers`, `getStatement` (opening before period + running balance), `DOC_LABELS` |
 | `finance.ts` | `postReceipt`, `postSupplierPayment`, `postExpense`, `postClearing` (customer credit + supplier debit, **no cash rows**), `getVoucherDetail`, `getClearingDetail` |
 | `dashboard.ts` | `getDashboard(role)`: sales by tier, returns, gross/net profit (sales − returns − (cogs − restocked cogs) − expenses − cost variance + damage/count), receivables, payables, stock value, boxes, low stock, expiring, recent invoices, owner-PIN usage counter (owner only) |
@@ -110,6 +110,7 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`, `cash/CashScreen`, `reports/ReportsScreen`, `settings/SettingsScreen`.
 - POS keys: F1 new (auto-holds a non-empty invoice) · F2 scan · F3 customer · F4 tier · F6 return · F7 previous invoices · F8 hold · F9 held · F10 save (never prints) · F12 save & print · Del line · ↑↓ line · +/− qty.
 - Cash, Reports, and the owner-only Settings navigation items are active.
+- Purchase invoice lines support **بونص / مجاني**: the cost locks to zero, stock quantity and expiry batches increase, stock value is unchanged, and WAC falls naturally.
 
 ## 6. Roadmap for the next agent (in this order)
 
@@ -134,13 +135,14 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - Restore always makes a `safety-before-restore` snapshot, validates and stages the replacement, writes `backup.restore` to the restored audit log, and atomically applies it on the next `openDb()`/application restart.
 - Tests cover encryption round-trip and wrong passphrase, actual `VACUUM INTO` files and 30-file rotation, safety-snapshot restore and audit behavior, and owner-only settings/backup RBAC.
 
-### 6.4 Electron & installer (§4, §7.6)
-- `apps/desktop/src/main.ts`: start the server in-process (`startServer({ dbFile: app.getPath('userData')/shop.db, migrationsFolder: process.resourcesPath/drizzle })`), then load `web/index.html` (copy `apps/web/dist` → `apps/desktop/web` in the build script). Single instance lock. Hide menu, disable devtools in production.
-- Add `@fastify/cors` (origin `null`/`file://` only) because the page is loaded from `file://`; API stays bound to 127.0.0.1.
-- **Silent printing**: expose via `preload` + `contextBridge` a `printHtml(html, { printer: 'thermal' | 'a4' })` that renders in a hidden `BrowserWindow` and calls `webContents.print({ silent: true, deviceName })` using printer names from `settings.printers`; `lib/print.ts` should call it when `window.herzallah?.print` exists, else fall back to the iframe. Thermal page size 80 mm.
-- **PDF**: `webContents.printToPDF` + save dialog for statements/reports.
-- Packaging: `npm run dist -w @herzallah/desktop` runs `electron-rebuild -f -w better-sqlite3` then `electron-builder` (NSIS). `asarUnpack: ["**/better-sqlite3/**"]` and `extraResources: drizzle` are already configured. **Do not** run electron-rebuild in postinstall (it breaks Vitest under Node).
-- npm 11 blocks install scripts: the Electron binary was not downloaded yet and `electron-winstaller` needs approval (`npm install-scripts approve electron electron-winstaller`) — ask the user before approving.
+### 6.4 Electron & installer (§4, §7.6) (complete)
+- `apps/desktop/src/main.ts` holds the single-instance lock, chooses empty/demo data on first launch, starts Fastify in-process on `127.0.0.1`, uses `app.getPath('userData')/shop.db` in production, loads the packaged web build, disables production devtools, and awaits `server.close()` on quit so the exit backup runs.
+- `@fastify/cors` permits no-origin, `null`/`file://`, and local development origins only. The API remains loopback-only.
+- `preload.ts` exposes only `window.electronAPI.getPrinters`, `printHtml`, and `savePdf`. Printing uses a hidden sandboxed window, Windows printer device names from Settings, silent 80 mm/A4 output, and browser iframe fallback. Invoice, statement, and all report PDF actions use native `printToPDF` + save dialog with browser print fallback.
+- Build pipeline: `npm run build` builds web + bundled main/preload and copies the renderer. `npm run dist` rebuilds `better-sqlite3` for pinned Electron `45.5.0`, then creates the x64 NSIS installer. Native modules are unpacked from ASAR; migrations ship in `resources/drizzle`.
+- Prerequisite on a packaging machine: Visual Studio 2022 Build Tools with `Microsoft.VisualStudio.Workload.VCTools` (including recommended Windows SDK). Do not put Electron rebuild in `postinstall`, because tests use the normal Node ABI.
+- Verified artifact: `apps/desktop/release/حرز الله - عالم النظافة Setup 0.1.0.exe` (git-ignored build output). A silent isolated install was launched, `/api/health` and `/api/shop` succeeded through packaged `better-sqlite3`, graceful close released port 4317 and created one exit backup, then the test installation was uninstalled.
+- The installer is unsigned and currently uses Electron's default icon. Configure a code-signing certificate and branded `.ico` before public distribution if Windows reputation warnings matter.
 
 ## 7. Gotchas learned the hard way
 
@@ -156,6 +158,10 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 ## 8. Git history
 
 ```
+3c0bb67 feat: support free bonus items on purchases
+e026a98 feat: add settings and encrypted backup management
+86f0f37 feat: add date-filtered financial and operational reports
+9415905 feat: add cash box operations and daily close report
 ed2694c feat: phase 3 part 4 - customers, suppliers, clearing vouchers, purchases, and ledgers
 4bff1bb feat: phase 3 part 3 - POS screen, crash-safe drafts, returns, tafqeet, and receipt/A4 printing
 084af78 feat: phase 3 part 2 - products, multi-units, FEFO batches, stock adjustments, and excel import/export

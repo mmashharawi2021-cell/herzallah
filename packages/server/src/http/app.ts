@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import cors from '@fastify/cors';
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { z, ZodError } from 'zod';
@@ -58,6 +59,12 @@ class PinThrottle {
 
 export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: BackupManager } = {}): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
+  void app.register(cors, {
+    origin(origin, callback) {
+      const allowed = !origin || origin === 'null' || origin.startsWith('file://') || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      callback(null, allowed);
+    },
+  });
   const tokens = new Map<string, { userId: number; expires: number }>();
   const throttle = new PinThrottle();
 
@@ -93,7 +100,8 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
   app.get('/api/shop', async () => {
     const row = db.select().from(settings).where(eq(settings.key, 'shop')).get();
     const theme = db.select().from(settings).where(eq(settings.key, 'theme')).get();
-    return { shop: row?.value ?? null, theme: theme?.value ?? 'light' };
+    const printers = db.select().from(settings).where(eq(settings.key, 'printers')).get();
+    return { shop: row?.value ?? null, theme: theme?.value ?? 'light', printers: printers?.value ?? { thermal: null, a4: null } };
   });
 
   app.get('/api/auth/users', async () =>

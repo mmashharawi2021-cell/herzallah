@@ -11,6 +11,7 @@
     "dev": "tsx watch src/http/dev.ts"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "@herzallah/shared": "0.1.0",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",
