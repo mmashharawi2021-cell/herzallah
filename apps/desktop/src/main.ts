@@ -1,10 +1,49 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type WebContentsPrintOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, shell, type WebContentsPrintOptions } from 'electron';
+import { autoUpdater, type NsisUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
 import fs from 'node:fs';
 import path from 'node:path';
 import { openDb, seedDemo, startServer } from '@herzallah/server';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Awaited<ReturnType<typeof startServer>> | null = null;
+let updateState: { status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; releaseNotes?: string; percent?: number } = { status: 'idle' };
+
+function releaseNotes(info: UpdateInfo) {
+  if (typeof info.releaseNotes === 'string') return info.releaseNotes;
+  return info.releaseNotes?.map((note) => note.note).filter(Boolean).join('\n') ?? '';
+}
+
+function publishUpdateState() {
+  mainWindow?.webContents.send('updater:state', updateState);
+}
+
+async function checkForUpdates() {
+  if (!app.isPackaged) return { status: 'development' as const };
+  if (!net.isOnline()) return { status: 'offline' as const };
+  await autoUpdater.checkForUpdates();
+  return { status: 'checked' as const };
+}
+
+function configureUpdater() {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  if (process.platform === 'win32') (autoUpdater as NsisUpdater).verifyUpdateCodeSignature = async () => null;
+  autoUpdater.on('update-available', (info) => {
+    updateState = { status: 'available', version: info.version, releaseNotes: releaseNotes(info) };
+    publishUpdateState();
+  });
+  autoUpdater.on('download-progress', (progress: ProgressInfo) => {
+    updateState = { ...updateState, status: 'downloading', percent: progress.percent };
+    publishUpdateState();
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    updateState = { status: 'downloaded', version: info.version, releaseNotes: releaseNotes(info), percent: 100 };
+    publishUpdateState();
+  });
+  autoUpdater.on('error', () => { /* offline/update failures must never interrupt shop operation */ });
+  const timer = setTimeout(() => { if (net.isOnline()) void checkForUpdates().catch(() => undefined); }, 10_000);
+  timer.unref();
+}
 
 function renderWindow(html: string) {
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
@@ -46,10 +85,27 @@ function registerIpc() {
       return { saved: true, filePath: target.filePath };
     } finally { win.destroy(); }
   });
+  ipcMain.handle('updater:state', () => updateState);
+  ipcMain.handle('updater:check', () => checkForUpdates());
+  ipcMain.handle('updater:download', () => autoUpdater.downloadUpdate());
+  ipcMain.handle('updater:install', async () => {
+    if (!localServer || updateState.status !== 'downloaded') throw new Error('التحديث غير جاهز للتثبيت');
+    localServer.prepareForUpdate(app.getVersion());
+    const server = localServer;
+    localServer = null;
+    await server.close();
+    autoUpdater.quitAndInstall(false, true);
+  });
 }
 
 async function chooseInitialData(dbFile: string, migrationsFolder: string) {
-  if (fs.existsSync(dbFile)) return;
+  if (fs.existsSync(dbFile)) {
+    const opened = openDb(dbFile, { migrationsFolder });
+    try {
+      const userCount = opened.sqlite.prepare('SELECT COUNT(*) FROM users').pluck().get() as number;
+      if (userCount > 0) return;
+    } finally { opened.sqlite.close(); }
+  }
   const choice = await dialog.showMessageBox({
     type: 'question', title: 'بدء تشغيل حرز الله', message: 'كيف تريد بدء قاعدة البيانات لأول مرة؟',
     detail: 'يمكن بدء متجر فارغ للعمل الفعلي، أو تحميل بيانات تجريبية للتعلّم.',
@@ -77,6 +133,7 @@ async function createWindow() {
   });
   if (devUrl) await mainWindow.loadURL(devUrl);
   else await mainWindow.loadFile(path.join(__dirname, '../web/index.html'));
+  configureUpdater();
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 

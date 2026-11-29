@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { ExternalLink, MessageCircle, X } from 'lucide-react';
+import { ExternalLink, MessageCircle, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -13,6 +13,7 @@ async function openWebsite() {
 
 export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [qr, setQr] = useState('');
+  const [updateMessage, setUpdateMessage] = useState('');
   useEffect(() => { if (open) void QRCode.toDataURL(SUPPORT_URL, { width: 176, margin: 1, color: { dark: '#0F172A', light: '#FFFFFF' } }).then(setQr); }, [open]);
   return <Dialog open={open} onOpenChange={(value) => !value && onClose()} title="حول النظام والدعم الفني" className="w-[min(640px,calc(100vw-32px))]">
     <div className="overflow-hidden rounded-3xl border border-white/20 bg-gradient-to-br from-[#0F172A] via-[#13233d] to-[#0D9488] p-6 text-white shadow-2xl">
@@ -26,6 +27,6 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
         {qr ? <img src={qr} alt="رمز QR لموقع المطور" className="size-40 shrink-0 rounded-2xl bg-white p-2"/> : <div className="size-40 shrink-0 animate-pulse rounded-2xl bg-white/10"/>}
       </div>
     </div>
-    <div className="mt-4 flex justify-end"><Button variant="outline" onClick={onClose}><X className="size-4"/>إغلاق</Button></div>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2"><div>{window.electronAPI&&<Button variant="outline" onClick={async()=>{setUpdateMessage('جارٍ التحقق…');try{const result=await window.electronAPI!.checkForUpdates();setUpdateMessage(result.status==='offline'?'لا يوجد اتصال بالإنترنت حالياً':result.status==='development'?'التحقق متاح في نسخة سطح المكتب المثبتة':'تم التحقق من آخر إصدار')}catch{setUpdateMessage('تعذر التحقق من التحديثات حالياً')}}}><RefreshCw className="size-4"/>التحقق من التحديثات</Button>}{updateMessage&&<span className="ms-2 text-sm font-bold text-muted">{updateMessage}</span>}</div><Button variant="outline" onClick={onClose}><X className="size-4"/>إغلاق</Button></div>
   </Dialog>;
 }

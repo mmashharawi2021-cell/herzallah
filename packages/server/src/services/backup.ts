@@ -120,6 +120,25 @@ export class BackupManager {
     }
   }
 
+  /** A non-rotating, crash-consistent snapshot made immediately before an application update. */
+  createPreUpdate(version: string) {
+    const folder = this.folder();
+    fs.mkdirSync(folder, { recursive: true });
+    const safeVersion = version.replace(/[^0-9A-Za-z.-]/g, '-');
+    const file = path.join(folder, `pre-update-v${safeVersion}-${timestamp()}.db`);
+    try {
+      this.sqlite.prepare('VACUUM INTO ?').run(file);
+      sqliteIsValid(file);
+      const id = this.db.insert(backups).values({ kind: 'local', status: 'ok', path: file, sizeBytes: fs.statSync(file).size })
+        .returning({ id: backups.id }).get().id;
+      return this.db.select().from(backups).where(eq(backups.id, id)).get()!;
+    } catch (error) {
+      if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+      this.db.insert(backups).values({ kind: 'local', status: 'failed', path: file, error: error instanceof Error ? error.message : String(error) }).run();
+      throw new BusinessError('تعذر إنشاء نسخة الأمان قبل التحديث؛ أُلغي التثبيت لحماية البيانات', 'backup.pre_update_failed');
+    }
+  }
+
   private rotate(folder: string) {
     const files = fs.readdirSync(folder)
       .filter((name) => /^herzallah-\d{8}-\d{6}-\d{3}-[0-9a-f]{4}\.db$/.test(name))

@@ -5,10 +5,22 @@ import { BackupManager } from '../services/backup';
 
 export const DEFAULT_PORT = 4317;
 
+/** Opens and migrates an installation database. Defaults are created only for a truly uninitialized DB. */
+export function openShopDatabase(opts: { dbFile: string; migrationsFolder?: string }) {
+  const opened = openDb(opts.dbFile, { migrationsFolder: opts.migrationsFolder });
+  const userCount = opened.sqlite.prepare('SELECT COUNT(*) FROM users').pluck().get() as number;
+  if (userCount === 0) ensureDefaults(opened.db);
+  return { ...opened, wasUninitialized: userCount === 0 };
+}
+
+export interface RunningServer {
+  close(): Promise<void>;
+  prepareForUpdate(version: string): ReturnType<BackupManager['createPreUpdate']>;
+}
+
 /** Starts the local API on 127.0.0.1 only (never exposed to the network). */
 export async function startServer(opts: { dbFile: string; port?: number; migrationsFolder?: string; logger?: boolean }) {
-  const { db, sqlite } = openDb(opts.dbFile, { migrationsFolder: opts.migrationsFolder });
-  ensureDefaults(db);
+  const { db, sqlite } = openShopDatabase(opts);
   const backups = new BackupManager(db, sqlite, opts.dbFile);
   backups.startBackgroundSync();
   const app = buildApp(db, { logger: opts.logger, backupManager: backups });
@@ -18,8 +30,12 @@ export async function startServer(opts: { dbFile: string; port?: number; migrati
       backups.createLocal('herzallah', false);
       if (backups.getConfig().supabase.enabled && backups.isUnlocked()) await backups.syncLatest();
     } catch { /* shutdown must continue even if the backup destination is unavailable */ }
+    try { sqlite.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* close still proceeds */ }
     sqlite.close();
   });
   await app.listen({ host: '127.0.0.1', port: opts.port ?? DEFAULT_PORT });
-  return app;
+  return {
+    close: () => app.close(),
+    prepareForUpdate: (version: string) => backups.createPreUpdate(version),
+  } satisfies RunningServer;
 }

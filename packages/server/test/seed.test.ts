@@ -11,6 +11,12 @@ import { verifyPin } from '../src/services/auth';
 import { DEFAULT_PINS } from '../src/seed/defaults';
 import { seedDemo } from '../src/seed/demo';
 import { clearDemoData } from '../src/seed/reset';
+import { openShopDatabase } from '../src/http/server';
+import { ensureCategory, createProduct } from '../src/services/products';
+import { createCustomer } from '../src/services/parties';
+import { newOpeningAdjustment, postOpeningStock } from '../src/services/inventory';
+import { openSession } from '../src/services/cash';
+import { postSale } from '../src/services/sales';
 
 let dir: string;
 let db: Db;
@@ -167,5 +173,37 @@ describe('demo seed', () => {
     expect(() => clearDemoData(db)).toThrow(); // refuses once real use could have started
     expect(seedDemo(db).skipped).toBe(false);
     expect(count('products')).toBe(30);
+  });
+
+  it('upgrades an existing real shop without changing one record or injecting demo data', () => {
+    const dbFile = path.join(dir, 'shop.db');
+    seedDemo(db);
+    clearDemoData(db);
+    const ownerId = one<{ id:number }>("SELECT id FROM users WHERE role='owner'").id;
+    const cashierId = one<{ id:number }>("SELECT id FROM users WHERE role='cashier'").id;
+    const categoryId = ensureCategory(db, 'تصنيف المتجر الحقيقي');
+    const product = createProduct(db, { name: 'منتج المتجر الحقيقي', categoryId, minStockBase: 2, units: [{ name: 'حبة', factor: 1, priceRetail: 1000, priceWholesale: 900, priceSuperWholesale: 800, isDefaultSale: true }] });
+    const adjustment = newOpeningAdjustment(db, ownerId, 'رصيد حقيقي قبل التحديث');
+    postOpeningStock(db, { adjustmentId: adjustment.id, productId: product.productId, baseQty: 10, cost: 5000, expiryDate: null, userId: ownerId });
+    const customerId = createCustomer(db, { name: 'عميل المتجر الحقيقي', userId: ownerId, creditLimit: 100_000 });
+    openSession(db, { userId: cashierId, floats: [] });
+    postSale(db, { customerId, userId: cashierId, lines: [{ productId: product.productId, unitId: product.unitIds[0]!, qty: 2 }] });
+
+    const tables = ['users','settings','products','product_units','customers','suppliers','sales_invoices','sales_invoice_items','stock_movements','party_ledger','cash_sessions','cash_transactions'];
+    const snapshot = () => ({
+      counts: Object.fromEntries(tables.map((table) => [table, count(table)])),
+      products: all('SELECT code,name,stock_qty,stock_value FROM products ORDER BY id'),
+      invoices: all('SELECT number,total,paid,on_account,status FROM sales_invoices ORDER BY id'),
+      balances: all('SELECT party_type,party_id,SUM(debit-credit) balance FROM party_ledger GROUP BY party_type,party_id ORDER BY party_type,party_id'),
+    });
+    const before = snapshot();
+    sqlite.close();
+    ({ db, sqlite } = openShopDatabase({ dbFile }));
+
+    expect(snapshot()).toEqual(before);
+    expect(one<{ n:number }>("SELECT COUNT(*) n FROM products WHERE name='منتج المتجر الحقيقي'").n).toBe(1);
+    expect(one<{ n:number }>("SELECT COUNT(*) n FROM customers WHERE name='عميل المتجر الحقيقي'").n).toBe(1);
+    expect(one<{ n:number }>("SELECT COUNT(*) n FROM settings WHERE key='demo.seeded'").n).toBe(0);
+    expect(one<{ n:number }>("SELECT COUNT(*) n FROM products WHERE name IN ('سائل جلي فيري ليمون 1 لتر','كلور كلوركس 4 لتر')").n).toBe(0);
   });
 });

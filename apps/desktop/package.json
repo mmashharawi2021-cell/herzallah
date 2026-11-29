@@ -37,6 +37,12 @@
       "icon": "build/icon.ico",
       "target": "nsis"
     },
+    "publish": [{
+      "provider": "github",
+      "owner": "mmashharawi2021-cell",
+      "repo": "herzallah",
+      "releaseType": "release"
+    }],
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -53,6 +59,7 @@
   },
   "dependencies": {
     "@herzallah/server": "1.1.0",
-    "better-sqlite3": "^13.2.0"
+    "better-sqlite3": "^13.2.0",
+    "electron-updater": "^6.8.11"
   }
 }
