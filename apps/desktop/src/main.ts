@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, type WebContentsPrintOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, type WebContentsPrintOptions } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { openDb, seedDemo, startServer } from '@herzallah/server';
@@ -16,6 +16,11 @@ function printPageSize(pageSize: '80mm' | 'A4'): WebContentsPrintOptions['pageSi
 }
 
 function registerIpc() {
+  ipcMain.handle('external:open', async (_event, url: string) => {
+    const parsed = new URL(url);
+    if (!['https:', 'http:'].includes(parsed.protocol)) throw new Error('رابط غير مسموح');
+    await shell.openExternal(parsed.toString());
+  });
   ipcMain.handle('printers:list', async () => mainWindow?.webContents.getPrintersAsync() ?? []);
   ipcMain.handle('print:html', async (_event, input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }) => {
     const { win, loaded } = renderWindow(input.html);

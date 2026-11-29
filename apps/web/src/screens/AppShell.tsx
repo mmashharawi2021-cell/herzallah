@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { cn, todayText, weekday } from '@/lib/format';
 import type { SessionState, ShopInfo } from '@/lib/types';
 import { CloseDayDialog } from './SessionGate';
+import { AboutDialog } from '@/components/AboutDialog';
 
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
@@ -28,6 +29,7 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
   const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session') });
   const [closing, setClosing] = useState(false);
+  const [about, setAbout] = useState(false);
 
   return (
     <div className="min-h-screen">
@@ -77,6 +79,8 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
         </div>
       </header>
       <main className="mx-auto max-w-[1600px] p-5">{children}</main>
+      <footer className="mx-auto flex max-w-[1600px] justify-end px-5 pb-4"><button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v1.1.0</button></footer>
+      <AboutDialog open={about} onClose={() => setAbout(false)} />
       {closing && session.data?.session && (
         <CloseDayDialog
           state={session.data}

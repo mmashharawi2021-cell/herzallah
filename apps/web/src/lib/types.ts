@@ -10,7 +10,7 @@ export interface User {
 }
 
 export interface ShopInfo {
-  shop: { name: string; subtitle: string; activity?: string; address?: string; phone?: string; invoiceFooter?: string } | null;
+  shop: { name: string; subtitle: string; activity?: string; address?: string; phone?: string; logo?: string | null; invoiceFooter?: string } | null;
   theme: 'light' | 'dark';
   printers?: { thermal: string | null; a4: string | null };
 }
@@ -65,6 +65,11 @@ export interface Dashboard {
       alert: boolean;
       byUser: { userId: number; name: string; count: number }[];
       byAction: { action: string; label: string; count: number }[];
+    };
+    smartBriefing: {
+      criticalExpiry: { count: number; items: { name: string; daysLeft: number; qtyText: string }[] };
+      fastLowStock: { productId: number; name: string; sold30: number; qtyText: string }[];
+      overdueReceivables: { customerId: number; name: string; overdue: number; total: number }[];
     };
   };
 }

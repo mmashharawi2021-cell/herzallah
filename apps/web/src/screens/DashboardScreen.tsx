@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CalendarClock, Coins, HandCoins, PackageMinus, Receipt, ShieldAlert, ShieldCheck, TrendingUp, Truck, Warehouse } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { AlertTriangle, CalendarClock, ChevronDown, Coins, HandCoins, PackageMinus, Receipt, ShieldAlert, ShieldCheck, TrendingUp, Truck, Warehouse } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { Card, CardHeader } from '@/components/ui/card';
 import { ErrorText } from '@/components/ui/field';
 import { api } from '@/lib/api';
@@ -34,6 +34,7 @@ function Empty({ children }: { children: ReactNode }) {
 }
 
 export function DashboardScreen() {
+  const [briefingOpen, setBriefingOpen] = useState(true);
   const q = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/api/dashboard'), refetchInterval: 30_000 });
   if (q.isLoading) return <div className="grid min-h-[50vh] place-items-center text-xl text-muted">جارٍ التحميل…</div>;
   if (q.isError || !q.data) return <ErrorText>تعذر تحميل لوحة التحكم.</ErrorText>;
@@ -49,6 +50,17 @@ export function DashboardScreen() {
           ملخص يوم <span className="num">{dateText(d.date)}</span>
         </span>
       </div>
+
+      {o && <Card className="overflow-hidden border-2 border-primary/20">
+        <button className="flex w-full items-center gap-3 bg-primary px-5 py-3 text-start text-white" onClick={() => setBriefingOpen((value) => !value)} aria-expanded={briefingOpen}>
+          <span className="text-xl font-extrabold">نبض المحل اليومي</span><span className="text-white/70">ثلاث أولويات تحتاج انتباهك</span><ChevronDown className={cn('ms-auto size-5 transition', briefingOpen && 'rotate-180')}/>
+        </button>
+        {briefingOpen && <div className="grid gap-0 divide-y divide-border lg:grid-cols-3 lg:divide-x lg:divide-x-reverse lg:divide-y-0">
+          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-warn"><CalendarClock className="size-5"/>تنبيهات الصلاحية الحرجة <span className="num">({o.smartBriefing.criticalExpiry.count})</span></h3>{o.smartBriefing.criticalExpiry.items.length?o.smartBriefing.criticalExpiry.items.map((item)=><Line key={`${item.name}-${item.daysLeft}`} label={item.name} value={`${item.daysLeft} يوم · ${item.qtyText}`}/>):<p className="mt-2 text-muted">لا توجد دفعات خلال 30 يوماً.</p>}</div>
+          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-warn"><PackageMinus className="size-5"/>نواقص سريعة الحركة</h3>{o.smartBriefing.fastLowStock.length?o.smartBriefing.fastLowStock.map((item)=><Line key={item.productId} label={item.name} value={`${item.sold30} وحدة · ${item.qtyText}`}/>):<p className="mt-2 text-muted">لا توجد نواقص سريعة حالياً.</p>}</div>
+          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-danger"><HandCoins className="size-5"/>تحصيل الديون المتأخرة</h3>{o.smartBriefing.overdueReceivables.length?o.smartBriefing.overdueReceivables.map((item)=><Line key={item.customerId} label={item.name} value={shekel(item.overdue)}/>):<p className="mt-2 text-muted">لا توجد ديون أقدم من 30 يوماً.</p>}</div>
+        </div>}
+      </Card>}
 
       {/* KPIs */}
       <section className={cn('grid gap-4', o ? 'grid-cols-2 xl:grid-cols-5' : 'grid-cols-2 xl:grid-cols-4')}>

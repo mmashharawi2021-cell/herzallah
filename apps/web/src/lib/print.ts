@@ -22,7 +22,9 @@ const BASE_CSS = `
   .c { text-align: center; }
   .num { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
   table { width: 100%; border-collapse: collapse; }
+  .dev-signature { margin-top: 10px; padding-top: 5px; border-top: 1px solid #cbd5e1; text-align: center; direction: rtl; font-size: 9px; color: #475569; white-space: nowrap; }
 `;
+const DEVELOPER_SIGNATURE = '<div class="dev-signature">برمجة وتطوير: م. مهند المشهراوي | جوال: <span class="num">0599876261</span></div>';
 
 export function thermalHtml(inv: SaleDetail, shop: ShopInfo['shop'], footer?: string): string {
   const rows = inv.items
@@ -58,6 +60,7 @@ export function thermalHtml(inv: SaleDetail, shop: ShopInfo['shop'], footer?: st
     ${inv.status === 'voided' ? '<div class="c big">— ملغاة —</div>' : ''}
     <div class="dash"></div>
     ${footer ? `<div class="c" style="font-size:12px">${esc(footer)}</div>` : '<div class="c">شكراً لزيارتكم 🌸</div>'}
+    ${DEVELOPER_SIGNATURE}
   </div></body></html>`;
 }
 
@@ -106,6 +109,7 @@ export function a4Html(inv: SaleDetail, shop: ShopInfo['shop']): string {
       </div>
     </div>
     <div class="sig"><span>توقيع المستلم: ____________</span><span>توقيع المحاسب: ____________</span></div>
+    ${DEVELOPER_SIGNATURE}
   </div></body></html>`;
 }
 
@@ -192,6 +196,7 @@ function thermalFrame(shop: ShopInfo['shop'], title: string, body: string) {
     <div class="dash"></div>
     <div class="c" style="font-size:16px;font-weight:800">${esc(title)}</div>
     ${body}
+    ${DEVELOPER_SIGNATURE}
   </div></body></html>`;
 }
 
@@ -217,6 +222,7 @@ function a4Frame(shop: ShopInfo['shop'], title: string, body: string, signatures
     <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">${esc(title)}</div>
     ${body}
     ${signatures.length ? `<div class="sig">${signatures.map((s) => `<span>${esc(s)}: ____________</span>`).join('')}</div>` : ''}
+    ${DEVELOPER_SIGNATURE}
   </div></body></html>`;
 }
 

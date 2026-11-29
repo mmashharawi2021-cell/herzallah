@@ -9,6 +9,7 @@ import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, dateText, shekel, TIER_LABELS, timeText } from '@/lib/format';
 import { a4Html, printInvoice, printReturn, savePdf } from '@/lib/print';
+import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, DraftView, PaymentMethod, ProductRow, ReturnDetail, SaleDetail, ShopInfo } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 
@@ -234,6 +235,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
     const d = await api<SaleDetail>(`/api/sales/${id}`);
     await savePdf(a4Html(d, shop.data?.shop ?? null), `فاتورة-${d.number}.pdf`);
   };
+  const invoiceImage = async (id: number) => {const d=await api<SaleDetail>(`/api/sales/${id}`);await copyWhatsAppCard({shopName:shop.data?.shop?.name??'حرز الله',logo:shop.data?.shop?.logo,partyName:d.customer.name,document:`فاتورة مبيعات رقم ${d.number}`,previousBalance:d.previousBalance,amount:d.total,currentBalance:d.currentBalance})};
   const doVoid = async (row: SaleRow) => {
     setError(undefined);
     try {
@@ -310,6 +312,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
                       <Button variant="outline" title="طباعة حرارية" onClick={() => void reprint(r.id, 'thermal')}><Printer className="size-4" /> 80mm</Button>
                       <Button variant="outline" title="طباعة A4" onClick={() => void reprint(r.id, 'a4')}><Printer className="size-4" /> A4</Button>
                       <Button variant="outline" title="تصدير PDF" onClick={() => void invoicePdf(r.id)}>PDF</Button>
+                      <Button variant="outline" title="نسخ كصورة للواتساب" onClick={() => void invoiceImage(r.id)}>واتساب</Button>
                       {r.returns === 0 && <Button variant="danger" onClick={() => void doVoid(r)}><Ban className="size-4" /> إلغاء</Button>}
                       {user?.role === 'owner' && r.returns === 0 && <Button variant="outline" onClick={() => void edit(r)}><Pencil className="size-4" /> تعديل</Button>}
                       {r.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}

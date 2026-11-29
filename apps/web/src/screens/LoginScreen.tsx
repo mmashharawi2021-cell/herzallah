@@ -8,6 +8,7 @@ import { ErrorText } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { todayText, weekday } from '@/lib/format';
 import type { ShopInfo, User } from '@/lib/types';
+import { AboutDialog } from '@/components/AboutDialog';
 
 /** Quick login: pick your name, type your PIN. */
 export function LoginScreen({ theme, onToggleTheme }: { theme: 'light' | 'dark'; onToggleTheme: () => void }) {
@@ -17,6 +18,7 @@ export function LoginScreen({ theme, onToggleTheme }: { theme: 'light' | 'dark';
   const [selected, setSelected] = useState<User | null>(null);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [about, setAbout] = useState(false);
 
   const submit = async (pin: string) => {
     if (!selected) return;
@@ -80,6 +82,8 @@ export function LoginScreen({ theme, onToggleTheme }: { theme: 'light' | 'dark';
           </>
         )}
       </div>
+      <button onClick={() => setAbout(true)} className="absolute bottom-5 text-sm font-bold text-muted underline-offset-4 hover:text-primary hover:underline">حول النظام والدعم الفني · v1.1.0</button>
+      <AboutDialog open={about} onClose={() => setAbout(false)} />
     </main>
   );
 }

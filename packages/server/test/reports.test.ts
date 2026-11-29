@@ -9,7 +9,7 @@ import { openDb, type Db } from '../src/db/client';
 import { buildApp } from '../src/http/app';
 import { DEFAULT_PINS } from '../src/seed/defaults';
 import { seedDemo } from '../src/seed/demo';
-import { allocateFifoAging, REPORT_IDS } from '../src/services/reports';
+import { allocateFifoAging, groupSupplierOrders, REPORT_IDS } from '../src/services/reports';
 
 let dir:string;let db:Db;let sqlite:Database.Database;let app:FastifyInstance;
 let owner:{authorization:string};let cashier:{authorization:string};
@@ -25,6 +25,16 @@ afterEach(async()=>{await app.close();sqlite.close();fs.rmSync(dir,{recursive:tr
 const report=(id:string,headers=owner,query='')=>app.inject({url:`/api/reports/${id}?${query}`,headers});
 
 describe('reports',()=>{
+  it('groups reorder suggestions by the last supplier for WhatsApp ordering',()=>{
+    expect(groupSupplierOrders([
+      {supplierId:1,supplier:'شركة حبوش',name:'صنف أ',cartons:4,unitName:'كرتونة'},
+      {supplierId:1,supplier:'شركة حبوش',name:'صنف ب',cartons:2,unitName:'كرتونة'},
+      {supplierId:2,supplier:'مورد آخر',name:'صنف ج',cartons:1,unitName:'جالون'},
+    ])).toEqual([
+      {supplierId:1,supplier:'شركة حبوش',items:[{name:'صنف أ',cartons:4,unitName:'كرتونة'},{name:'صنف ب',cartons:2,unitName:'كرتونة'}]},
+      {supplierId:2,supplier:'مورد آخر',items:[{name:'صنف ج',cartons:1,unitName:'جالون'}]},
+    ]);
+  });
   it('allocates credits FIFO across partial receipts, returns, and clearing entries into exact age buckets',async()=>{
     expect(allocateFifoAging([
       {date:'2026-07-01',debit:10_000,credit:0},{date:'2026-09-01',debit:20_000,credit:0},

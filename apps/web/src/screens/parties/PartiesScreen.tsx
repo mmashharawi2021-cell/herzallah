@@ -9,6 +9,7 @@ import { ErrorText, Input } from '@/components/ui/field';
 import { api, downloadFile } from '@/lib/api';
 import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
 import { printDoc, savePdf, statementHtml } from '@/lib/print';
+import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, ShopInfo, Statement, Supplier } from '@/lib/types';
 import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
 
@@ -96,6 +97,7 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
   const st = useQuery({ queryKey: ['statement', kind, party.id, from, to], queryFn: () => api<Statement>(`${url}?from=${from}&to=${to}`) });
   const printStatement = () => st.data && printDoc(statementHtml(st.data, shop.data?.shop ?? null));
   const saveStatement = () => st.data && savePdf(statementHtml(st.data, shop.data?.shop ?? null), `كشف-حساب-${party.name}-${from}-${to}.pdf`);
+  const copyStatement = () => st.data && copyWhatsAppCard({shopName:shop.data?.shop?.name??'حرز الله',logo:shop.data?.shop?.logo,partyName:party.name,document:`كشف حساب من ${from} إلى ${to}`,previousBalance:st.data.openingBalance,amount:Math.abs(st.data.totalDebit-st.data.totalCredit),currentBalance:st.data.closingBalance});
 
   return (
     <div className="space-y-4">
@@ -130,6 +132,7 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
           <label className="flex items-center gap-2 font-bold text-muted">إلى <Input type="date" className="h-11 w-44" value={to} onChange={(e) => setTo(e.target.value)} /></label>
           <Button variant="outline" onClick={printStatement}><Printer className="size-5" /> طباعة A4</Button>
           <Button variant="outline" onClick={saveStatement}><FileText className="size-5" /> تصدير PDF</Button>
+          <Button variant="outline" onClick={()=>void copyStatement()}>نسخ كصورة للواتساب</Button>
           <Button variant="outline" onClick={() => void downloadFile(`${url}.xlsx?from=${from}&to=${to}`, `كشف-حساب-${party.name}.xlsx`).catch((e) => setError(e.message))}>
             <FileSpreadsheet className="size-5" /> Excel
           </Button>

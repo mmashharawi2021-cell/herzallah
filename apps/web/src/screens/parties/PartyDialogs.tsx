@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, HandCoins, Printer, Save } from 'lucide-react';
+import { ArrowLeftRight, HandCoins, Image, Printer, Save } from 'lucide-react';
 import { useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
@@ -11,6 +11,7 @@ import { api, ApiError } from '@/lib/api';
 import { shekel } from '@/lib/format';
 import { clearingHtml, printDoc, voucherHtml, type PrintTemplate } from '@/lib/print';
 import type { ClearingDetail, Customer, PriceTier, ShopInfo, Supplier, VoucherDetail } from '@/lib/types';
+import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 
 export type PartyKind = 'customer' | 'supplier';
 const msg = (e: unknown, f: string) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : f);
@@ -104,13 +105,14 @@ export function PartyFormDialog({ kind, party, onClose, onSaved }: { kind: Party
 
 // ------------------------------------------------------------------ printed result
 
-function PrintChoice({ title, text, html, onClose }: { title: string; text: string; html: (t: PrintTemplate) => string; onClose: () => void }) {
+function PrintChoice({ title, text, html, onWhatsApp, onClose }: { title: string; text: string; html: (t: PrintTemplate) => string; onWhatsApp?: () => Promise<void>; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={title} className="w-[min(560px,calc(100vw-32px))]">
       <p className="mb-5 text-lg font-bold text-primary">{text}</p>
       <div className="flex flex-wrap justify-end gap-3">
         <Button variant="outline" size="lg" onClick={() => void printDoc(html('thermal'))}><Printer className="size-5" /> طباعة 80mm</Button>
         <Button variant="outline" size="lg" onClick={() => void printDoc(html('a4'))}><Printer className="size-5" /> طباعة A4</Button>
+        {onWhatsApp&&<Button variant="outline" size="lg" onClick={()=>void onWhatsApp()}><Image className="size-5"/>نسخ كصورة للواتساب</Button>}
         <Button size="lg" data-autofocus="" onClick={onClose}>إغلاق</Button>
       </div>
     </Dialog>
@@ -144,7 +146,7 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   });
 
   if (saved) {
-    return <PrintChoice title="تم حفظ السند" text={`${receipt ? 'سند قبض' : 'سند صرف'} رقم ${saved.number} بمبلغ ${shekel(saved.amountIls)}`} html={(t) => voucherHtml(saved, shop.data?.shop ?? null, t)} onClose={onClose} />;
+    return <PrintChoice title="تم حفظ السند" text={`${receipt ? 'سند قبض' : 'سند صرف'} رقم ${saved.number} بمبلغ ${shekel(saved.amountIls)}`} html={(t) => voucherHtml(saved, shop.data?.shop ?? null, t)} onWhatsApp={()=>copyWhatsAppCard({shopName:shop.data?.shop?.name??'حرز الله',logo:shop.data?.shop?.logo,partyName:saved.party?.name??party.name,document:`${receipt?'سند قبض':'سند صرف'} رقم ${saved.number}`,previousBalance:(saved.balanceAfter??0)+saved.amountIls,amount:saved.amountIls,currentBalance:saved.balanceAfter??0})} onClose={onClose} />;
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`${receipt ? 'سند قبض من' : 'سند صرف إلى'}: ${party.name}`}

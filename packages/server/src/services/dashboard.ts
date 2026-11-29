@@ -4,6 +4,7 @@ import type { PriceTier } from '../db/schema';
 import { getOpenSession, sessionBoxes } from './cash';
 import { addDays, today, type DbLike } from './context';
 import { GUARDED_ACTIONS, type GuardedAction } from './authz';
+import { allocateFifoAging } from './reports';
 
 function dayBounds(date: string): [number, number] {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
@@ -45,6 +46,11 @@ export interface DashboardData {
       alert: boolean;
       byUser: { userId: number; name: string; count: number }[];
       byAction: { action: string; label: string; count: number }[];
+    };
+    smartBriefing: {
+      criticalExpiry: { count: number; items: { name: string; daysLeft: number; qtyText: string }[] };
+      fastLowStock: { productId: number; name: string; sold30: number; qtyText: string }[];
+      overdueReceivables: { customerId: number; name: string; overdue: Agorot; total: Agorot }[];
     };
   };
 }
@@ -132,10 +138,29 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
     .map((r) => ({ ...r, label: GUARDED_ACTIONS[r.action as GuardedAction] ?? r.action }));
   const count = byUser.reduce((a, u) => a + u.count, 0);
 
+  const critical = expiring.filter((item) => item.daysLeft <= 30);
+  const fastLowStock = db.all<{ productId: number; name: string; sold30: number; stockQty: number }>(sql`
+    SELECT p.id productId,p.name,COALESCE(SUM(CASE WHEN i.id IS NOT NULL THEN x.base_qty ELSE 0 END),0) sold30,p.stock_qty stockQty
+    FROM products p LEFT JOIN sales_invoice_items x ON x.product_id=p.id
+    LEFT JOIN sales_invoices i ON i.id=x.invoice_id AND i.status='posted' AND i.posted_at>=${dayBounds(addDays(date, -30))[0]} AND i.posted_at<${to}
+    WHERE p.active=1 AND p.min_stock_base>0 AND p.stock_qty<=p.min_stock_base
+    GROUP BY p.id ORDER BY sold30 DESC,p.name LIMIT 3`).map((item) => ({ ...item, qtyText: formatQty(item.stockQty, unitsOf(db, item.productId)) }));
+  const overdueReceivables = db.all<{ customerId: number; name: string }>(sql`SELECT id customerId,name FROM customers WHERE active=1 AND is_walk_in=0`).flatMap((customer) => {
+    const entries = db.all<{ date: string; debit: number; credit: number }>(sql`SELECT date,debit,credit FROM party_ledger WHERE party_type='customer' AND party_id=${customer.customerId} AND date<=${date} ORDER BY date,id`);
+    const aging = allocateFifoAging(entries, date);
+    const overdue = aging.days31 + aging.days61 + aging.days90;
+    return overdue > 0 ? [{ ...customer, overdue, total: aging.total }] : [];
+  }).sort((a, b) => b.overdue - a.overdue).slice(0, 3);
+
   data.owner = {
     grossProfit, expenses, costVariance, stockAdjustments, netProfit: grossProfit - expenses - costVariance + stockAdjustments,
     receivables, payables, stockValue,
     ownerPin: { count, threshold: alerts.ownerPinDailyThreshold, alert: count >= alerts.ownerPinDailyThreshold, byUser, byAction },
+    smartBriefing: {
+      criticalExpiry: { count: critical.length, items: critical.slice(0, 3).map(({ name, daysLeft, qtyText }) => ({ name, daysLeft, qtyText })) },
+      fastLowStock,
+      overdueReceivables,
+    },
   };
   return data;
 }

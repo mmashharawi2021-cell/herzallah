@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS (desktop roadmap complete, 2026-11-29)
+# HANDOVER — Herzallah POS v1.1.0 (desktop release complete, 2026-11-29)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **124 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
+where it lives, how it behaves, and exactly what is left. **126 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -22,7 +22,7 @@ packages/server/src
 packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers (custom SQL may be appended)
 packages/server/test       integration tests (temp DB + seedDemo + app.inject)
 apps/web/src               React UI (lib/, components/, screens/)
-apps/desktop               Electron skeleton only (see roadmap §4)
+apps/desktop               Electron main/preload, native printing/PDF, branded Windows packaging
 data/demo.db               local dev DB (git-ignored)
 ```
 
@@ -59,8 +59,8 @@ data/demo.db               local dev DB (git-ignored)
 | `purchases.ts` | `postPurchase` (discount spread into stock cost, free bonus lines enter stock/batches at zero value without replacing last paid cost, returns `costChanges`), `getPurchaseDetail`, `listPurchases`, `postPurchaseReturn` |
 | `parties.ts` | `createCustomer` / `updateCustomer` / `createSupplier` / `updateSupplier` (opening balance = ledger row `opening`), `listCustomers`, `listSuppliers`, `getStatement` (opening before period + running balance), `DOC_LABELS` |
 | `finance.ts` | `postReceipt`, `postSupplierPayment`, `postExpense`, `postClearing` (customer credit + supplier debit, **no cash rows**), `getVoucherDetail`, `getClearingDetail` |
-| `dashboard.ts` | `getDashboard(role)`: sales by tier, returns, gross/net profit (sales − returns − (cogs − restocked cogs) − expenses − cost variance + damage/count), receivables, payables, stock value, boxes, low stock, expiring, recent invoices, owner-PIN usage counter (owner only) |
-| `reports.ts` | All 13 date-filtered reports, FIFO debt aging, report RBAC, and generic RTL Excel export |
+| `dashboard.ts` | `getDashboard(role)`: sales by tier, returns, gross/net profit, receivables/payables, stock value, boxes, alerts, plus owner-only daily smart briefing (critical expiry, fast-moving shortages, FIFO overdue debts) |
+| `reports.ts` | All 13 date-filtered reports, FIFO debt aging, supplier-grouped reorder suggestions, report RBAC, and generic RTL Excel export |
 | `settings.ts` | Owner settings dashboard; shop/printing/tier settings; users and PINs; permissions/alerts; payment methods; currencies and exchange rates |
 | `backup.ts` | Consistent `VACUUM INTO` snapshots and 30-file rotation; gzip + scrypt + AES-256-GCM; private Supabase Storage sync; staged safe restore with safety snapshot |
 
@@ -138,11 +138,16 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 ### 6.4 Electron & installer (§4, §7.6) (complete)
 - `apps/desktop/src/main.ts` holds the single-instance lock, chooses empty/demo data on first launch, starts Fastify in-process on `127.0.0.1`, uses `app.getPath('userData')/shop.db` in production, loads the packaged web build, disables production devtools, and awaits `server.close()` on quit so the exit backup runs.
 - `@fastify/cors` permits no-origin, `null`/`file://`, and local development origins only. The API remains loopback-only.
-- `preload.ts` exposes only `window.electronAPI.getPrinters`, `printHtml`, and `savePdf`. Printing uses a hidden sandboxed window, Windows printer device names from Settings, silent 80 mm/A4 output, and browser iframe fallback. Invoice, statement, and all report PDF actions use native `printToPDF` + save dialog with browser print fallback.
+- `preload.ts` exposes only `window.electronAPI.getPrinters`, `printHtml`, `savePdf`, and protocol-checked `openExternal`. Printing uses a hidden sandboxed window, Windows printer device names from Settings, silent 80 mm/A4 output, and browser iframe fallback. Invoice, statement, and all report PDF actions use native `printToPDF` + save dialog with browser print fallback.
 - Build pipeline: `npm run build` builds web + bundled main/preload and copies the renderer. `npm run dist` rebuilds `better-sqlite3` for pinned Electron `45.5.0`, then creates the x64 NSIS installer. Native modules are unpacked from ASAR; migrations ship in `resources/drizzle`.
 - Prerequisite on a packaging machine: Visual Studio 2022 Build Tools with `Microsoft.VisualStudio.Workload.VCTools` (including recommended Windows SDK). Do not put Electron rebuild in `postinstall`, because tests use the normal Node ABI.
-- Verified artifact: `apps/desktop/release/حرز الله - عالم النظافة Setup 0.1.0.exe` (git-ignored build output). A silent isolated install was launched, `/api/health` and `/api/shop` succeeded through packaged `better-sqlite3`, graceful close released port 4317 and created one exit backup, then the test installation was uninstalled.
-- The installer is unsigned and currently uses Electron's default icon. Configure a code-signing certificate and branded `.ico` before public distribution if Windows reputation warnings matter.
+- Verified artifact: `apps/desktop/release/حرز الله - عالم النظافة Setup 1.1.0.exe` (git-ignored build output). A silent isolated install was launched, `/api/health` succeeded through packaged `better-sqlite3`, graceful close released port 4317 and created one exit backup. The installer and shortcut use `apps/desktop/build/icon.ico`; the executable remains unsigned, so a code-signing certificate is still recommended for public distribution.
+
+### 6.5 Release v1.1.0 — branding and owner operations (complete)
+- Every shared 80 mm/A4 print frame ends with the compact developer signature. Login and application navigation expose the Arabic Glass-Tech about/support dialog with version, phone/WhatsApp, external website, and scannable QR.
+- The owner dashboard's collapsible “نبض المحل اليومي” card shows the top critical expiries, fast-moving low-stock items, and customers whose FIFO-aged balances are over 30 days. Cashiers receive none of this owner payload.
+- Sales invoices, receipt/payment vouchers, and party statements can be rendered to a branded PNG Canvas card and copied through `navigator.clipboard.write`; browser security support is checked before use.
+- Reorder suggestions resolve each product's latest supplier, convert the suggested base quantity to its largest active purchase unit, group the rows by supplier, and copy a ready Arabic WhatsApp order message.
 
 ## 7. Gotchas learned the hard way
 

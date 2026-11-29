@@ -94,6 +94,7 @@ describe('API', () => {
 
   it('serves the full dashboard to the owner and strips money-sensitive data for the cashier', async () => {
     seedDemo(db);
+    sqlite.prepare("UPDATE party_ledger SET date='2026-10-01' WHERE party_type='customer' AND doc_type='sale' AND party_id=(SELECT id FROM customers WHERE name='سوبرماركت الأمل')").run();
     // one owner-approved action today
     sqlite.exec(`INSERT INTO audit_log (user_id, approved_by_user_id, action) SELECT c.id, o.id, 'discount.over_limit' FROM users c, users o WHERE c.role='cashier' AND o.role='owner'`);
 
@@ -104,6 +105,10 @@ describe('API', () => {
     expect(d.owner).toMatchObject({ receivables: 111200, payables: 925624, expenses: 20000 });
     expect(d.owner.netProfit).toBe(d.owner.grossProfit - 20000);
     expect(d.owner.ownerPin).toMatchObject({ count: 1, alert: false, byUser: [{ name: 'الكاشير', count: 1 }] });
+    expect(d.owner.smartBriefing.criticalExpiry).toMatchObject({ count: expect.any(Number), items: expect.any(Array) });
+    expect(d.owner.smartBriefing.criticalExpiry.items[0]).toMatchObject({ name: expect.any(String), daysLeft: expect.any(Number) });
+    expect(d.owner.smartBriefing.fastLowStock).toHaveLength(3);
+    expect(d.owner.smartBriefing.overdueReceivables[0]).toMatchObject({ name: 'سوبرماركت الأمل', overdue: expect.any(Number) });
     expect(d.lowStock.map((p: { name: string }) => p.name)).toContain('معطر ملابس داوني 1 لتر');
     expect(d.expiring[0]).toMatchObject({ name: 'كلور كلوركس 4 لتر', daysLeft: 20 });
     expect(d.boxes.find((b: { name: string }) => b.name === 'نقدي دولار')).toMatchObject({ currency: 'USD', amount: 1500 });
@@ -114,5 +119,17 @@ describe('API', () => {
     expect(c.owner).toBeUndefined();
     expect(JSON.stringify(c)).not.toMatch(/cogs|Profit|stockValue|payables|receivables/);
     expect(c.sales).toEqual(d.sales);
+  });
+
+  it('builds the owner smart briefing from critical expiry, sales velocity, and FIFO overdue debt', async () => {
+    seedDemo(db);
+    sqlite.prepare("UPDATE party_ledger SET date='2026-10-01' WHERE party_type='customer' AND doc_type='sale' AND party_id=(SELECT id FROM customers WHERE name='سوبرماركت الأمل')").run();
+    const owner = (await login('owner')).json().token;
+    const briefing = (await app.inject({ method: 'GET', url: '/api/dashboard', headers: auth(owner) })).json().owner.smartBriefing;
+    expect(briefing.criticalExpiry.count).toBeGreaterThan(0);
+    expect(briefing.criticalExpiry.items.every((item: { daysLeft: number }) => item.daysLeft <= 30)).toBe(true);
+    expect(briefing.fastLowStock).toHaveLength(3);
+    expect(briefing.fastLowStock.map((item: { sold30: number }) => item.sold30).toSorted((a: number, b: number) => b - a)).toEqual(briefing.fastLowStock.map((item: { sold30: number }) => item.sold30));
+    expect(briefing.overdueReceivables[0]).toMatchObject({ name: 'سوبرماركت الأمل', overdue: expect.any(Number) });
   });
 });
