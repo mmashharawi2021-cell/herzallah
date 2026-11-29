@@ -1,4 +1,4 @@
-# HANDOVER — Herzallah POS v1.1.0 (desktop release complete, 2026-11-29)
+# HANDOVER — Herzallah POS v1.1.1 (desktop release complete, 2026-11-29)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
 where it lives, how it behaves, and exactly what is left. **127 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
@@ -150,22 +150,22 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - Reorder suggestions resolve each product's latest supplier, convert the suggested base quantity to its largest active purchase unit, group the rows by supplier, and copy a ready Arabic WhatsApp order message.
 
 ### 6.6 Auto-updater & Upgrade Integrity (§7.6, GitHub Releases) (complete)
-- **Auto-updater configuration**: `electron-updater` is configured for GitHub Releases repository `mmashharawi2021-cell/herzallah` (`apps/desktop/package.json` `"publish"` block). Manual trigger and automatic check (after 10s if online) download updates only upon user confirmation (`autoDownload = false`, `autoInstallOnAppQuit = false`). Unsigned Windows binaries bypass signature verification via `(autoUpdater as NsisUpdater).verifyUpdateCodeSignature = async () => null`.
+- **Auto-updater configuration**: `electron-updater` is configured for GitHub Releases repository `mmashharawi2021-cell/herzallah` (`apps/desktop/package.json` `"publish"` block). To prevent GitHub Releases from stripping Arabic characters in asset filenames on upload (which causes 404 errors), `artifactName` is set to `Herzallah-POS-Setup-${version}.${ext}` in `build.nsis` while `productName` remains Arabic (`حرز الله - عالم النظافة`). Manual trigger and automatic check (after 10s if online) download updates only upon user confirmation (`autoDownload = false`, `autoInstallOnAppQuit = false`). Unsigned Windows binaries bypass signature verification via `(autoUpdater as NsisUpdater).verifyUpdateCodeSignature = async () => null`.
 - **Pre-update safety snapshot**: Before applying an update, `prepareForUpdate(version)` executes `VACUUM INTO` to produce a non-rotating snapshot `pre-update-v<version>-<timestamp>.db` validated with `integrity_check`. If snapshot creation fails, update installation is aborted to guarantee zero data loss.
 - **Clean WAL truncation**: Fastify and SQLite shut down gracefully with `sqlite.pragma('wal_checkpoint(TRUNCATE)')` and `sqlite.close()`, removing any pending `-wal`/`-shm` lock before `quitAndInstall()` launches the NSIS installer.
-- **UI indicators**: `UpdateBanner.tsx` displays version, release notes, progress percentage, and "تثبيت وإعادة التشغيل الآن" button. `AboutDialog.tsx` includes a "التحقق من التحديثات" button for manual checks.
+- **UI indicators**: Compact, modern iOS-style floating glass notification pill (`UpdateBanner.tsx`) with app icon badge, HTML-stripped Arabic release notes, instant "جاري الاتصال وبدء التحميل..." feedback, animated slim progress bar (`%`), and "تثبيت وإعادة التشغيل" morph. `AboutDialog.tsx` includes a "التحقق من التحديثات" button for manual checks.
 - **Publishing workflow**:
   ```bash
-  # 1. Update package.json versions in packages and apps (e.g. 1.2.0)
+  # 1. Update package.json versions in packages and apps (e.g. 1.1.1)
   # 2. Package and publish to GitHub Releases (requires GitHub token with repo release scope):
   $env:GH_TOKEN="ghp_xxx"
   npm run build -w @herzallah/desktop
   npm run rebuild:native -w @herzallah/desktop
   npm exec -w @herzallah/desktop electron-builder -- --win nsis --publish always
-  # Or manually draft a Release tagged v1.2.0 on mmashharawi2021-cell/herzallah and attach:
+  # Or manually draft a Release tagged v1.1.1 on mmashharawi2021-cell/herzallah and attach:
   # - apps/desktop/release/latest.yml
-  # - apps/desktop/release/حرز الله - عالم النظافة Setup <version>.exe
-  # - apps/desktop/release/حرز الله - عالم النظافة Setup <version>.exe.blockmap
+  # - apps/desktop/release/Herzallah-POS-Setup-<version>.exe
+  # - apps/desktop/release/Herzallah-POS-Setup-<version>.exe.blockmap
   ```
 - **Upgrade integrity test**: `packages/server/test/seed.test.ts` includes an automated integration test verifying that upgrading an existing populated store DB preserves every single user, product, unit, customer, supplier, invoice, movement, and ledger balance without injecting demo fixtures or altering any record.
 

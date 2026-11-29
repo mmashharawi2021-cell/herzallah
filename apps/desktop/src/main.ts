@@ -6,11 +6,28 @@ import { openDb, seedDemo, startServer } from '@herzallah/server';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Awaited<ReturnType<typeof startServer>> | null = null;
-let updateState: { status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; releaseNotes?: string; percent?: number } = { status: 'idle' };
+let updateState: { status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; releaseNotes?: string; percent?: number; error?: string } = { status: 'idle' };
+
+function cleanReleaseNotes(raw?: string) {
+  if (!raw) return '';
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n\s*\n/g, '\n')
+    .trim();
+}
 
 function releaseNotes(info: UpdateInfo) {
-  if (typeof info.releaseNotes === 'string') return info.releaseNotes;
-  return info.releaseNotes?.map((note) => note.note).filter(Boolean).join('\n') ?? '';
+  let notes = '';
+  if (typeof info.releaseNotes === 'string') notes = info.releaseNotes;
+  else notes = info.releaseNotes?.map((note) => note.note).filter(Boolean).join('\n') ?? '';
+  return cleanReleaseNotes(notes);
 }
 
 function publishUpdateState() {
@@ -29,18 +46,27 @@ function configureUpdater() {
   autoUpdater.autoInstallOnAppQuit = false;
   if (process.platform === 'win32') (autoUpdater as NsisUpdater).verifyUpdateCodeSignature = async () => null;
   autoUpdater.on('update-available', (info) => {
-    updateState = { status: 'available', version: info.version, releaseNotes: releaseNotes(info) };
+    updateState = { status: 'available', version: info.version, releaseNotes: releaseNotes(info), error: undefined };
     publishUpdateState();
   });
   autoUpdater.on('download-progress', (progress: ProgressInfo) => {
-    updateState = { ...updateState, status: 'downloading', percent: progress.percent };
+    updateState = { ...updateState, status: 'downloading', percent: progress.percent, error: undefined };
     publishUpdateState();
   });
   autoUpdater.on('update-downloaded', (info) => {
-    updateState = { status: 'downloaded', version: info.version, releaseNotes: releaseNotes(info), percent: 100 };
+    updateState = { status: 'downloaded', version: info.version, releaseNotes: releaseNotes(info), percent: 100, error: undefined };
     publishUpdateState();
   });
-  autoUpdater.on('error', () => { /* offline/update failures must never interrupt shop operation */ });
+  autoUpdater.on('error', (err) => {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.error('autoUpdater error:', errorMsg);
+    updateState = {
+      ...updateState,
+      status: updateState.status === 'downloading' ? 'available' : updateState.status,
+      error: errorMsg,
+    };
+    publishUpdateState();
+  });
   const timer = setTimeout(() => { if (net.isOnline()) void checkForUpdates().catch(() => undefined); }, 10_000);
   timer.unref();
 }
@@ -87,7 +113,19 @@ function registerIpc() {
   });
   ipcMain.handle('updater:state', () => updateState);
   ipcMain.handle('updater:check', () => checkForUpdates());
-  ipcMain.handle('updater:download', () => autoUpdater.downloadUpdate());
+  ipcMain.handle('updater:download', async () => {
+    try {
+      updateState = { ...updateState, status: 'downloading', percent: 0, error: undefined };
+      publishUpdateState();
+      return await autoUpdater.downloadUpdate();
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      console.error('autoUpdater downloadUpdate error:', errorMsg);
+      updateState = { ...updateState, status: 'available', error: errorMsg };
+      publishUpdateState();
+      throw err;
+    }
+  });
   ipcMain.handle('updater:install', async () => {
     if (!localServer || updateState.status !== 'downloaded') throw new Error('التحديث غير جاهز للتثبيت');
     localServer.prepareForUpdate(app.getVersion());

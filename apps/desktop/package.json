@@ -1,6 +1,6 @@
 {
   "name": "@herzallah/desktop",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "حرز الله — عالم النظافة",
   "author": "م. مهند أنور المشهراوي",
@@ -37,17 +37,20 @@
       "icon": "build/icon.ico",
       "target": "nsis"
     },
-    "publish": [{
-      "provider": "github",
-      "owner": "mmashharawi2021-cell",
-      "repo": "herzallah",
-      "releaseType": "release"
-    }],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "mmashharawi2021-cell",
+        "repo": "herzallah",
+        "releaseType": "release"
+      }
+    ],
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "عالم النظافة"
+      "shortcutName": "عالم النظافة",
+      "artifactName": "Herzallah-POS-Setup-${version}.${ext}"
     }
   },
   "devDependencies": {

@@ -1,7 +1,13 @@
 export {};
 
 declare global {
-  type UpdateState = { status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; releaseNotes?: string; percent?: number };
+  type UpdateState = {
+    status: 'idle' | 'available' | 'downloading' | 'downloaded';
+    version?: string;
+    releaseNotes?: string;
+    percent?: number;
+    error?: string;
+  };
   interface Window {
     electronAPI?: {
       getPrinters(): Promise<{ name: string; displayName: string; isDefault: boolean }[]>;
