@@ -1,0 +1,132 @@
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Db } from '../db/client';
+import { auditLog, backups } from '../db/schema';
+import { clearDemoData } from '../seed/reset';
+import { verifyOwnerPin } from '../services/authz';
+import type { BackupManager } from '../services/backup';
+import { BusinessError } from '../services/context';
+import {
+  createConfiguredPaymentMethod, createUser, getSettingsDashboard, updateConfiguredPaymentMethod,
+  updateCurrencySettings, updateProfileSettings, updateSecuritySettings, updateUser,
+} from '../services/settings';
+import { requireOwner } from './catalog-routes';
+
+const pin = z.string().regex(/^\d{4,8}$/);
+const optionalText = (max: number) => z.string().trim().max(max).nullable().optional();
+
+function requireBackup(manager: BackupManager | undefined) {
+  if (!manager) throw new BusinessError('خدمة النسخ الاحتياطي غير متاحة في هذا التشغيل', 'backup.unavailable');
+  return manager;
+}
+
+export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManager?: BackupManager) {
+  app.get('/api/settings', (req) => { requireOwner(req); return getSettingsDashboard(db); });
+
+  app.put('/api/settings/profile', (req) => {
+    requireOwner(req);
+    const body = z.object({
+      shop: z.object({ name: z.string().trim().min(1).max(80), subtitle: z.string().trim().min(1).max(80), activity: z.string().trim().max(120), address: z.string().trim().max(200), phone: z.string().trim().max(40), logo: z.string().max(2_800_000).nullable(), invoiceFooter: z.string().max(500) }),
+      priceTierNames: z.object({ retail: z.string().trim().min(1).max(40), wholesale: z.string().trim().min(1).max(40), super_wholesale: z.string().trim().min(1).max(40) }),
+      printers: z.object({ thermal: optionalText(200), a4: optionalText(200) }),
+    }).parse(req.body);
+    updateProfileSettings(db, body, req.user!.id);
+    return { ok: true };
+  });
+
+  app.put('/api/settings/security', (req) => {
+    requireOwner(req);
+    const body = z.object({
+      permissions: z.object({ cashierMaxDiscountPercent: z.number().min(0).max(100), cashierCanSellOnCredit: z.boolean(), cashierCanAddPaymentMethod: z.boolean(), ownerPinRequired: z.array(z.string()).max(30) }),
+      alerts: z.object({ expiryDays: z.number().int().min(1).max(730), ownerPinDailyThreshold: z.number().int().min(1).max(1000) }),
+    }).parse(req.body);
+    updateSecuritySettings(db, body, req.user!.id);
+    return { ok: true };
+  });
+
+  app.post('/api/settings/users', (req) => {
+    requireOwner(req);
+    return createUser(db, z.object({ name: z.string().trim().min(1).max(80), role: z.enum(['owner', 'cashier']), pin }).parse(req.body), req.user!.id);
+  });
+  app.patch('/api/settings/users/:id', (req) => {
+    requireOwner(req);
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    const body = z.object({ name: z.string().trim().min(1).max(80).optional(), active: z.boolean().optional(), pin: pin.optional() }).parse(req.body);
+    updateUser(db, id, body, req.user!.id);
+    return { ok: true };
+  });
+
+  app.post('/api/settings/payment-methods', (req) => {
+    requireOwner(req);
+    const body = z.object({ name: z.string().trim().min(1).max(40), kind: z.enum(['cash', 'electronic', 'credit']), currency: z.enum(['ILS', 'USD', 'JOD']) }).parse(req.body);
+    return createConfiguredPaymentMethod(db, body, req.user!.id);
+  });
+  app.patch('/api/settings/payment-methods/:id', (req) => {
+    requireOwner(req);
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    const body = z.object({ name: z.string().trim().min(1).max(40), active: z.boolean(), sort: z.number().int().min(0).max(1000) }).parse(req.body);
+    updateConfiguredPaymentMethod(db, id, body, req.user!.id);
+    return { ok: true };
+  });
+  app.put('/api/settings/currencies', (req) => {
+    requireOwner(req);
+    const body = z.object({ active: z.object({ ILS: z.boolean(), USD: z.boolean(), JOD: z.boolean() }), rates: z.object({ USD: z.number().int().positive().optional(), JOD: z.number().int().positive().optional() }) }).parse(req.body);
+    updateCurrencySettings(db, body, req.user!.id);
+    return { ok: true };
+  });
+
+  app.put('/api/settings/backup', (req) => {
+    requireOwner(req);
+    const manager = requireBackup(backupManager);
+    const body = z.object({
+      localFolder: z.string().trim().max(500).nullable(),
+      supabase: z.object({ url: z.string().url().nullable(), key: z.string().trim().max(2000).nullable().optional(), bucket: z.string().trim().min(1).max(100), enabled: z.boolean() }),
+      passphrase: z.string().max(500).optional(),
+    }).parse(req.body);
+    const current = manager.getConfig();
+    manager.setConfig({ localFolder: body.localFolder, keep: 30, supabase: { ...body.supabase, key: body.supabase.key || current.supabase.key || null } }, body.passphrase);
+    db.insert(auditLog).values({ userId: req.user!.id, action: 'settings.backup', entity: 'setting', after: { localFolder: body.localFolder, supabase: { url: body.supabase.url, bucket: body.supabase.bucket, enabled: body.supabase.enabled, keyConfigured: !!(body.supabase.key || current.supabase.key) } } }).run();
+    return { ok: true, unlocked: manager.isUnlocked() };
+  });
+
+  app.get('/api/backups', (req) => { requireOwner(req); return requireBackup(backupManager).history(); });
+  app.post('/api/backups', (req) => {
+    requireOwner(req);
+    const manager = requireBackup(backupManager);
+    const body = z.object({ passphrase: z.string().max(500).optional() }).parse(req.body ?? {});
+    if (body.passphrase) manager.unlock(body.passphrase);
+    return manager.createLocal();
+  });
+  app.post('/api/backups/sync', async (req) => {
+    requireOwner(req);
+    const manager = requireBackup(backupManager);
+    const body = z.object({ passphrase: z.string().max(500).optional() }).parse(req.body ?? {});
+    if (body.passphrase) manager.unlock(body.passphrase);
+    return manager.syncLatest();
+  });
+  app.post('/api/backups/:id/restore', async (req) => {
+    requireOwner(req);
+    const manager = requireBackup(backupManager);
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    const body = z.object({ passphrase: z.string().max(500).optional() }).parse(req.body ?? {});
+    const record = db.select().from(backups).where(eq(backups.id, id)).get();
+    if (!record) throw new BusinessError('النسخة الاحتياطية غير موجودة', 'backup.not_found');
+    return record.kind === 'cloud' ? manager.restoreCloud(id, body.passphrase ?? '', req.user!.id) : manager.restoreLocal(id, req.user!.id);
+  });
+  app.post('/api/backups/restore-upload', (req) => {
+    requireOwner(req);
+    const body = z.object({ file: z.string().min(1).max(200_000_000), encrypted: z.boolean().default(false), passphrase: z.string().max(500).optional() }).parse(req.body);
+    return requireBackup(backupManager).restoreUpload(Buffer.from(body.file, 'base64'), body.encrypted, body.passphrase, req.user!.id);
+  });
+
+  app.post('/api/demo/reset', (req) => {
+    requireOwner(req);
+    const body = z.object({ ownerPin: pin, confirmation: z.literal('مسح البيانات التجريبية') }).parse(req.body);
+    const approvedBy = verifyOwnerPin(db, body.ownerPin);
+    if (!approvedBy) throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
+    clearDemoData(db);
+    db.insert(auditLog).values({ userId: req.user!.id, approvedByUserId: approvedBy, action: 'demo.reset', entity: 'database', note: 'تم مسح البيانات التجريبية والبدء الفعلي' }).run();
+    return { ok: true };
+  });
+}

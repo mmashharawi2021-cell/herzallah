@@ -14,6 +14,8 @@ import { registerCashRoutes } from './cash-routes';
 import { registerPartiesRoutes } from './parties-routes';
 import { registerPosRoutes } from './pos-routes';
 import { registerReportRoutes } from './report-routes';
+import { registerSettingsRoutes } from './settings-routes';
+import type { BackupManager } from '../services/backup';
 
 export interface AuthUser {
   id: number;
@@ -54,7 +56,7 @@ class PinThrottle {
   }
 }
 
-export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstance {
+export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: BackupManager } = {}): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
   const tokens = new Map<string, { userId: number; expires: number }>();
   const throttle = new PinThrottle();
@@ -177,7 +179,12 @@ export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstan
       const body = z
         .object({ counts: z.array(z.object({ methodId: z.number().int(), counted: z.number().int().min(0) })), notes: z.string().max(500).optional() })
         .parse(req.body);
-      return closeSession(db, { userId: req.user!.id, counts: body.counts, notes: body.notes });
+      const result = closeSession(db, { userId: req.user!.id, counts: body.counts, notes: body.notes });
+      let backupError: string | undefined;
+      if (opts.backupManager) {
+        try { opts.backupManager.createLocal(); } catch (error) { backupError = error instanceof Error ? error.message : String(error); }
+      }
+      return { ...result, backupError };
     });
 
     r.get('/api/dashboard', async (req) => getDashboard(db, req.user!.role));
@@ -187,6 +194,7 @@ export function buildApp(db: Db, opts: { logger?: boolean } = {}): FastifyInstan
     registerPartiesRoutes(r, db);
     registerCashRoutes(r, db);
     registerReportRoutes(r, db);
+    registerSettingsRoutes(r, db, opts.backupManager);
   });
 
   return app;

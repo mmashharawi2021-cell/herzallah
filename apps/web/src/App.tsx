@@ -11,6 +11,7 @@ import { CashScreen } from '@/screens/cash/CashScreen';
 import { ProductsScreen } from '@/screens/products/ProductsScreen';
 import { SessionGate } from '@/screens/SessionGate';
 import { ReportsScreen } from '@/screens/reports/ReportsScreen';
+import { SettingsScreen } from '@/screens/settings/SettingsScreen';
 
 export function App() {
   const { user, loading } = useAuth();
@@ -30,6 +31,7 @@ export function App() {
         {screen === 'purchases' && <PurchasesScreen />}
         {screen === 'cash' && <CashScreen />}
         {screen === 'reports' && <ReportsScreen onNavigate={setScreen} />}
+        {screen === 'settings' && <SettingsScreen />}
       </SessionGate>
     </AppShell>
   );

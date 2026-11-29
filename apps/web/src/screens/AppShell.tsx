@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
+import { BarChart3, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,7 @@ const NAV = [
   { key: 'suppliers', label: 'الموردين', icon: Truck, ready: true, ownerOnly: true },
   { key: 'cash', label: 'الصندوق', icon: Coins, ready: true },
   { key: 'reports', label: 'التقارير', icon: BarChart3, ready: true },
+  { key: 'settings', label: 'الإعدادات', icon: Settings, ready: true, ownerOnly: true },
 ] as const;
 
 export type ScreenKey = (typeof NAV)[number]['key'];

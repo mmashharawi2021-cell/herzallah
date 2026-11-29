@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS (state after roadmap step 2, 2026-11-28)
+# HANDOVER — Herzallah POS (state after roadmap step 3, 2026-11-29)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **119 tests pass, typecheck and web build are clean.**
+where it lives, how it behaves, and exactly what is left. **123 tests pass, typecheck and web build are clean.**
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -61,6 +61,8 @@ data/demo.db               local dev DB (git-ignored)
 | `finance.ts` | `postReceipt`, `postSupplierPayment`, `postExpense`, `postClearing` (customer credit + supplier debit, **no cash rows**), `getVoucherDetail`, `getClearingDetail` |
 | `dashboard.ts` | `getDashboard(role)`: sales by tier, returns, gross/net profit (sales − returns − (cogs − restocked cogs) − expenses − cost variance + damage/count), receivables, payables, stock value, boxes, low stock, expiring, recent invoices, owner-PIN usage counter (owner only) |
 | `reports.ts` | All 13 date-filtered reports, FIFO debt aging, report RBAC, and generic RTL Excel export |
+| `settings.ts` | Owner settings dashboard; shop/printing/tier settings; users and PINs; permissions/alerts; payment methods; currencies and exchange rates |
+| `backup.ts` | Consistent `VACUUM INTO` snapshots and 30-file rotation; gzip + scrypt + AES-256-GCM; private Supabase Storage sync; staged safe restore with safety snapshot |
 
 Ledger `doc_type` values: `opening, sale, sale_payment, sale_return, return_refund, sale_void, sale_void_refund, receipt, payment, purchase, purchase_payment, purchase_return, purchase_return_refund, clearing`.
 `cash_transactions.doc_type`: `sale, sale_void, sale_return, receipt, payment, expense, purchase, purchase_return, transfer, owner_deposit, owner_withdrawal`.
@@ -92,6 +94,11 @@ GET  /api/sales?date&q · GET /api/sales/by-number/:number · GET /api/sales/:id
 POST /api/sales/:id/void · POST /api/sales/:id/edit (owner)
 POST /api/returns · GET /api/returns?date · GET /api/returns/:id
 GET  /api/reports/:id?from&to[...] · GET /api/reports/:id.xlsx?from&to[...]
+GET  /api/settings · PUT /api/settings/profile|security|backup
+POST /api/settings/users · PATCH /api/settings/users/:id
+POST /api/settings/payment-methods · PATCH /api/settings/payment-methods/:id · PUT /api/settings/currencies
+GET|POST /api/backups · POST /api/backups/sync · POST /api/backups/:id/restore · POST /api/backups/restore-upload
+POST /api/demo/reset
 ```
 Errors: 400 `BusinessError`, 401 `auth.required`, 403 `auth.forbidden` or `auth.owner_required` (+`actions`).
 Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, payment & clearing vouchers, customer edits, invoice edit.
@@ -100,9 +107,9 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 
 - `lib/api.ts` (fetch client; uses `http://127.0.0.1:4317` when loaded from `file://`), `lib/print.ts` (all print templates: invoice thermal/A4, return, receipt/payment voucher, clearing voucher, A4 statement; `printHtml` via hidden iframe), `lib/format.ts`, `lib/types.ts`, `lib/theme.ts`.
 - `components/`: `ui/` (button, card, dialog, field, controls), `PinPad`, `OwnerPinDialog` (`useOwnerApproval`), `PaymentLines` (mixed payments + FX).
-- `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`, `cash/CashScreen`, `reports/ReportsScreen`.
+- `screens/`: `LoginScreen`, `SessionGate` (mandatory open day / close stale day), `AppShell` (nav), `DashboardScreen`, `products/*` (list, form, detail, damage, count, Excel), `pos/*` (`PosScreen`, `usePos`, dialogs: customer F3, payment F10/F12, held F9, return F6, invoices F7), `parties/*` (customers/suppliers + statement + vouchers + clearing), `purchases/PurchasesScreen`, `cash/CashScreen`, `reports/ReportsScreen`, `settings/SettingsScreen`.
 - POS keys: F1 new (auto-holds a non-empty invoice) · F2 scan · F3 customer · F4 tier · F6 return · F7 previous invoices · F8 hold · F9 held · F10 save (never prints) · F12 save & print · Del line · ↑↓ line · +/− qty.
-- Cash and Reports navigation items are active. There is no settings screen yet.
+- Cash, Reports, and the owner-only Settings navigation items are active.
 
 ## 6. Roadmap for the next agent (in this order)
 
@@ -120,11 +127,12 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - Tests cover FIFO partial allocations across receipts, returns and clearing entries, P&L reconciliation from frozen COGS, sensitive report RBAC, all 13 JSON endpoints, and every owner Excel export.
 - Browser printing provides PDF through the print dialog. Native Electron `printToPDF` remains part of 6.4.
 
-### 6.3 Settings & backup — الإعدادات (owner)
-- Shop info (name, subtitle, activity, address, phone, logo, invoice footer) → `settings.shop`; tier display names; permissions (`cashierMaxDiscountPercent`, `ownerPinRequired` list, …); alert thresholds; printers per template; exchange rates; payment methods (activate/deactivate, sort); users (add cashier, change PIN — **force change of default PINs 1234/1111**).
-- Button **"مسح البيانات التجريبية والبدء"** → `clearDemoData` (already guarded by `demo.seeded`; add route + double confirmation).
-- **Backup**: local consistent copy with `VACUUM INTO` (or better-sqlite3 `backup()`), on day close and on app exit, keep last 30, folder configurable (USB). Manual "نسخة احتياطية الآن". Restore (owner) after backing up the current DB. Log rows in `backups`.
-- **Cloud backup (§14, §19.7)**: gzip → encrypt **AES-256-GCM** with a key derived by **scrypt** from a password set in settings (store salt + IV + auth tag in the file header; never store the password) → upload to **Supabase Storage, private bucket**, automatically when online + "مزامنة الآن" button; show last sync status. Restore = download → decrypt → verify → swap DB. Tests: encrypt/decrypt round-trip, wrong password fails.
+### 6.3 Settings & backup — الإعدادات (complete, owner)
+- `SettingsScreen` provides the four RTL sections for shop/printing/tier names/logo, users/PIN warnings/permissions, payment methods/currencies/rates, and backups/demo reset. The navigation item and every settings/backup API are owner-only.
+- Local backups use SQLite `VACUUM INTO`, validate with `integrity_check`, keep the latest 30 normal snapshots, run manually, after daily close, and during graceful server shutdown. History and errors are persisted in `backups`.
+- Cloud sync gzips and encrypts with AES-256-GCM using a scrypt-derived key. Salt, IV, and authentication tag are in the binary header; the passphrase is memory-only. Upload/download use authenticated Supabase Storage endpoints and reject public buckets.
+- Restore always makes a `safety-before-restore` snapshot, validates and stages the replacement, writes `backup.restore` to the restored audit log, and atomically applies it on the next `openDb()`/application restart.
+- Tests cover encryption round-trip and wrong passphrase, actual `VACUUM INTO` files and 30-file rotation, safety-snapshot restore and audit behavior, and owner-only settings/backup RBAC.
 
 ### 6.4 Electron & installer (§4, §7.6)
 - `apps/desktop/src/main.ts`: start the server in-process (`startServer({ dbFile: app.getPath('userData')/shop.db, migrationsFolder: process.resourcesPath/drizzle })`), then load `web/index.html` (copy `apps/web/dist` → `apps/desktop/web` in the build script). Single instance lock. Hide menu, disable devtools in production.

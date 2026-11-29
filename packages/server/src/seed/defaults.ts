@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   alerts: { expiryDays: 60, ownerPinDailyThreshold: 5 },
   printers: { thermal: null, a4: null },
   backup: { localFolder: null, keep: 30, supabase: { url: null, bucket: 'backups', enabled: false } },
+  currencies: { ILS: true, USD: true, JOD: true },
   theme: 'light',
 };
 
