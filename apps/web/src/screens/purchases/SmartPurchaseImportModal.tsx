@@ -19,7 +19,7 @@ import {
   type SmartInvoicePayload,
 } from '@herzallah/shared';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/controls';
+import { Badge, Select } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
@@ -59,6 +59,8 @@ interface ReviewItem {
   retailPrice: number;
   isBonus: boolean;
   expiryDate: string;
+  /** The owner removed the automatic match: create a new product, never re-match it on confirm. */
+  unlinked?: boolean;
 }
 
 const toText = (a: number) => formatShekel(a).replace(/,/g, '');
@@ -164,6 +166,45 @@ export function SmartPurchaseImportModal({
     );
   };
 
+  /** Owner rejects an automatic match: the line becomes a new, fully editable product again. */
+  const unlinkReviewItem = (key: string) => {
+    setReviewItems((list) =>
+      list.map((it) => {
+        if (it.key !== key) return it;
+        const packSize = Math.max(1, Math.round(it.original.packSize ?? 1));
+        const retail = it.original.retailPrice && it.original.retailPrice > 0
+          ? it.original.retailPrice
+          : Math.ceil((it.unitPrice / packSize) * 1.25);
+        return {
+          ...it,
+          matched: null,
+          unlinked: true,
+          name: it.original.name,
+          unitName: it.original.unitName || (packSize > 1 ? 'كرتونة' : 'حبة'),
+          packSize,
+          retailPrice: retail,
+        };
+      })
+    );
+  };
+
+  /** Picks which unit of the matched product this invoice line is bought in. */
+  const changeMatchedUnit = (key: string, unitId: number) => {
+    setReviewItems((list) =>
+      list.map((it) => {
+        if (it.key !== key || !it.matched) return it;
+        const unit = it.matched.product.units.find((u) => u.id === unitId);
+        if (!unit) return it;
+        return {
+          ...it,
+          matched: { ...it.matched, unitId: unit.id, factor: unit.factor },
+          unitName: unit.name,
+          packSize: unit.factor,
+        };
+      })
+    );
+  };
+
   const handleConfirmImport = async () => {
     setError(undefined);
     try {
@@ -198,7 +239,7 @@ export function SmartPurchaseImportModal({
 
       for (const reviewItem of reviewItems) {
         let item = reviewItem;
-        if (!item.matched) {
+        if (!item.matched && !item.unlinked) {
           const again = matchSmartInvoiceItem(item.original, currentProducts);
           if (again && (again.matchedBy === 'barcode' || again.matchedBy === 'code')) {
             item = {
@@ -481,7 +522,20 @@ export function SmartPurchaseImportModal({
                     >
                       <td className="px-3 py-2.5">
                         {item.matched ? (
-                          <Badge tone="primary">مطابق</Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            {item.matched.matchedBy === 'barcode' || item.matched.matchedBy === 'code' ? (
+                              <Badge tone="primary">مطابق</Badge>
+                            ) : (
+                              <Badge tone="warn">مطابق بالاسم — تأكد</Badge>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => unlinkReviewItem(item.key)}
+                              className="text-xs font-semibold text-primary underline underline-offset-2 hover:text-primary/80"
+                            >
+                              ليس هذا الصنف — صنف جديد
+                            </button>
+                          </div>
                         ) : (
                           <Badge tone="warn">جديد</Badge>
                         )}
@@ -512,7 +566,17 @@ export function SmartPurchaseImportModal({
                             className="h-8 w-20 text-xs"
                           />
                         ) : (
-                          <span className="font-medium">{item.unitName}</span>
+                          <Select
+                            value={item.matched!.unitId}
+                            onChange={(e) => changeMatchedUnit(item.key, Number(e.target.value))}
+                            className="h-8 w-28 text-xs"
+                          >
+                            {item.matched!.product.units.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.factor > 1 ? `${u.name} (${u.factor})` : u.name}
+                              </option>
+                            ))}
+                          </Select>
                         )}
                       </td>
 
