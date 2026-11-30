@@ -111,6 +111,7 @@ function registerIpc() {
       return { saved: true, filePath: target.filePath };
     } finally { win.destroy(); }
   });
+  ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('updater:state', () => updateState);
   ipcMain.handle('updater:check', () => checkForUpdates());
   ipcMain.handle('updater:download', async () => {

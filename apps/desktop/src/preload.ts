@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  getAppVersion: () => ipcRenderer.invoke('app:version'),
   getPrinters: () => ipcRenderer.invoke('printers:list'),
   printHtml: (input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }) => ipcRenderer.invoke('print:html', input),
   savePdf: (input: { html: string; defaultFilename: string }) => ipcRenderer.invoke('pdf:save', input),

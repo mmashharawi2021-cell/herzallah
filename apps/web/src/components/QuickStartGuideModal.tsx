@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { useAppVersion } from '@/lib/version';
 
 type GuideTab = 'pos' | 'purchases' | 'cash' | 'backup';
 
@@ -28,6 +29,7 @@ const TABS: { id: GuideTab; title: string; icon: typeof ShoppingCart }[] = [
 ];
 
 export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const version = useAppVersion();
   const [tab, setTab] = useState<GuideTab>('pos');
 
   return (
@@ -38,7 +40,7 @@ export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose
         <div className="flex items-center gap-2">
           <BookOpen className="size-6 text-primary" />
           <span>دليل الاستخدام السريع للنظام</span>
-          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">v1.2.1</span>
+          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">v{version}</span>
         </div>
       }
       className="w-[min(900px,calc(100vw-32px))]"

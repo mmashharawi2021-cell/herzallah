@@ -9,6 +9,7 @@ import type { SessionState, ShopInfo } from '@/lib/types';
 import { CloseDayDialog } from './SessionGate';
 import { AboutDialog } from '@/components/AboutDialog';
 import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
+import { useAppVersion } from '@/lib/version';
 
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
@@ -25,6 +26,7 @@ const NAV = [
 export type ScreenKey = (typeof NAV)[number]['key'];
 
 export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }: { children: ReactNode; theme: 'light' | 'dark'; onToggleTheme: () => void; screen: ScreenKey; onNavigate: (s: ScreenKey) => void }) {
+  const version = useAppVersion();
   const { user, logout } = useAuth();
   const qc = useQueryClient();
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
@@ -87,7 +89,7 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
       <footer className="mx-auto flex max-w-[1600px] items-center justify-end gap-4 px-5 pb-4">
         <button onClick={() => setGuide(true)} className="text-sm font-bold text-primary hover:underline">دليل الاستخدام السريع</button>
         <span className="text-muted">·</span>
-        <button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v1.2.1</button>
+        <button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v{version}</button>
       </footer>
       <AboutDialog open={about} onClose={() => setAbout(false)} onOpenGuide={() => setGuide(true)} />
       <QuickStartGuideModal open={guide} onClose={() => setGuide(false)} />

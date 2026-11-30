@@ -9,9 +9,11 @@ import { api, ApiError } from '@/lib/api';
 import { todayText, weekday } from '@/lib/format';
 import type { ShopInfo, User } from '@/lib/types';
 import { AboutDialog } from '@/components/AboutDialog';
+import { useAppVersion } from '@/lib/version';
 
 /** Quick login: pick your name, type your PIN. */
 export function LoginScreen({ theme, onToggleTheme }: { theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+  const version = useAppVersion();
   const { login } = useAuth();
   const users = useQuery({ queryKey: ['users'], queryFn: () => api<User[]>('/api/auth/users') });
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
@@ -82,7 +84,7 @@ export function LoginScreen({ theme, onToggleTheme }: { theme: 'light' | 'dark';
           </>
         )}
       </div>
-      <button onClick={() => setAbout(true)} className="absolute bottom-5 text-sm font-bold text-muted underline-offset-4 hover:text-primary hover:underline">حول النظام والدعم الفني · v1.1.0</button>
+      <button onClick={() => setAbout(true)} className="absolute bottom-5 text-sm font-bold text-muted underline-offset-4 hover:text-primary hover:underline">حول النظام والدعم الفني · v{version}</button>
       <AboutDialog open={about} onClose={() => setAbout(false)} />
     </main>
   );
