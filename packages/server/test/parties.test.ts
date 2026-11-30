@@ -24,7 +24,7 @@ async function login(role: 'owner' | 'cashier') {
   const users = (await app.inject({ method: 'GET', url: '/api/auth/users' })).json() as { id: number; role: string }[];
   return (await app.inject({ method: 'POST', url: '/api/auth/login', payload: { userId: users.find((u) => u.role === role)!.id, pin: DEFAULT_PINS[role] } })).json().token as string;
 }
-const call = (token: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) =>
+const call = (token: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
   app.inject({ method, url, payload: payload as object, headers: { authorization: `Bearer ${token}` } });
 
 beforeEach(async () => {
@@ -257,5 +257,36 @@ describe('purchases and purchase returns', () => {
     const list = (await call(owner, 'GET', `/api/purchases?supplierId=${supp(SUPPLIER_A)}`)).json();
     expect(list.map((x: { number: number }) => x.number)).toEqual([1]);
     expect(all(`SELECT id FROM purchase_invoices`)).toHaveLength(2);
+  });
+});
+
+describe('deleting a supplier', () => {
+  it('deletes an unused duplicate supplier and writes an audit row', async () => {
+    const created = (await call(owner, 'POST', '/api/suppliers', { name: 'مورد مكرر', phone: '0599000000' })).json() as { id: number };
+    expect((await call(cashier, 'DELETE', `/api/suppliers/${created.id}`)).statusCode).toBe(403);
+    const r = await call(owner, 'DELETE', `/api/suppliers/${created.id}`);
+    expect(r.statusCode).toBe(200);
+    expect(all(`SELECT id FROM suppliers WHERE id=?`, created.id)).toHaveLength(0);
+    expect(one<{ n: number }>(`SELECT COUNT(*) n FROM audit_log WHERE action='supplier.delete' AND entity_id=?`, created.id).n).toBe(1);
+  });
+
+  it('refuses a supplier with an opening balance', async () => {
+    const created = (await call(owner, 'POST', '/api/suppliers', { name: 'مورد برصيد', openingBalance: 50_000 })).json() as { id: number };
+    const r = await call(owner, 'DELETE', `/api/suppliers/${created.id}`);
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.code).toBe('supplier.has_balance');
+    expect(one<{ n: number }>(`SELECT COALESCE(SUM(credit - debit), 0) n FROM party_ledger WHERE party_type='supplier' AND party_id=?`, created.id).n).toBe(50_000);
+  });
+
+  it('refuses a supplier that has purchases, keeping invoices and balance intact', async () => {
+    const used = one<{ id: number } | undefined>(`SELECT supplier_id id FROM purchase_invoices LIMIT 1`)
+      ?? one<{ id: number } | undefined>(`SELECT party_id id FROM party_ledger WHERE party_type='supplier' AND doc_type <> 'opening' LIMIT 1`);
+    expect(used).toBeDefined();
+    const before = one<{ n: number }>(`SELECT COUNT(*) n FROM party_ledger WHERE party_type='supplier' AND party_id=?`, used!.id).n;
+    const r = await call(owner, 'DELETE', `/api/suppliers/${used!.id}`);
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.code).toBe('supplier.has_activity');
+    expect(all(`SELECT id FROM suppliers WHERE id=?`, used!.id)).toHaveLength(1);
+    expect(one<{ n: number }>(`SELECT COUNT(*) n FROM party_ledger WHERE party_type='supplier' AND party_id=?`, used!.id).n).toBe(before);
   });
 });

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from '../db/client';
 import { exportStatement } from '../services/excel';
 import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
-import { createCustomer, createSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
+import { createCustomer, createSupplier, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
 import { getPurchaseDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
@@ -62,6 +62,11 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   r.put('/api/suppliers/:id', async (req) => {
     requireOwner(req);
     updateSupplier(db, id.parse(req.params).id, { ...supplierBody.parse(req.body), userId: req.user!.id });
+    return { ok: true };
+  });
+  r.delete('/api/suppliers/:id', async (req) => {
+    requireOwner(req);
+    deleteSupplier(db, id.parse(req.params).id, req.user!.id);
     return { ok: true };
   });
   r.get('/api/suppliers/:id/statement', async (req) => {

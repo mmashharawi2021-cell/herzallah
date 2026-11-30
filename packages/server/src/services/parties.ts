@@ -1,6 +1,6 @@
 import { matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
 import { eq, sql } from 'drizzle-orm';
-import { customers, suppliers, type PriceTier } from '../db/schema';
+import { auditLog, customers, suppliers, type PriceTier } from '../db/schema';
 import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { nextNumber } from './sequences';
@@ -115,6 +115,36 @@ export function updateSupplier(
       openingBalance: input.openingBalance, openingDate, notes: input.notes ?? null, ...(input.active !== undefined ? { active: input.active } : {}),
     }).where(eq(suppliers.id, id)).run();
     if (input.openingBalance !== s.openingBalance || openingDate !== s.openingDate) setOpeningLedger(tx, 'supplier', id, input.openingBalance, openingDate, input.userId);
+  });
+}
+
+/**
+ * Permanently deletes a supplier that has no activity at all (e.g. a duplicate created by mistake).
+ * Any purchase, return, voucher, clearing or ledger movement — or a non-zero opening balance — blocks it;
+ * such a supplier can only be deactivated, so balances and history are never lost.
+ */
+export function deleteSupplier(db: DbLike, id: number, userId: number) {
+  db.transaction((tx) => {
+    const s = tx.get<{ name: string; phone: string | null; openingBalance: number } | undefined>(
+      sql`SELECT name, phone, opening_balance AS openingBalance FROM suppliers WHERE id = ${id}`);
+    if (!s) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+    const used = tx.get<{ n: number }>(sql`
+      SELECT (SELECT COUNT(*) FROM purchase_invoices WHERE supplier_id = ${id})
+           + (SELECT COUNT(*) FROM purchase_returns WHERE supplier_id = ${id})
+           + (SELECT COUNT(*) FROM clearing_vouchers WHERE supplier_id = ${id})
+           + (SELECT COUNT(*) FROM vouchers WHERE party_type = 'supplier' AND party_id = ${id})
+           + (SELECT COUNT(*) FROM party_ledger WHERE party_type = 'supplier' AND party_id = ${id} AND doc_type <> 'opening') AS n`)!.n;
+    if (used > 0) {
+      throw new BusinessError(`لا يمكن حذف المورد «${s.name}» لأن عليه حركات (فواتير أو سندات). يمكنك تعطيله بدلاً من الحذف.`, 'supplier.has_activity');
+    }
+    const opening = tx.get<{ n: number }>(sql`
+      SELECT COALESCE(SUM(ABS(credit - debit)), 0) AS n FROM party_ledger WHERE party_type = 'supplier' AND party_id = ${id}`)!.n;
+    if (s.openingBalance !== 0 || opening !== 0) {
+      throw new BusinessError(`لا يمكن حذف المورد «${s.name}» لأن له رصيداً افتتاحياً. صفّر الرصيد الافتتاحي أولاً ثم احذفه.`, 'supplier.has_balance');
+    }
+    tx.run(sql`DELETE FROM party_ledger WHERE party_type = 'supplier' AND party_id = ${id}`);
+    tx.delete(suppliers).where(eq(suppliers.id, id)).run();
+    tx.insert(auditLog).values({ userId, action: 'supplier.delete', entity: 'supplier', entityId: id, before: { name: s.name, phone: s.phone } }).run();
   });
 }
 

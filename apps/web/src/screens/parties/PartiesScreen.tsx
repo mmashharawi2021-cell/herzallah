@@ -72,7 +72,7 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
       </div>
 
       {dialog === 'new' && <PartyFormDialog kind={kind} onClose={() => setDialog(null)} onSaved={(id) => { setDialog(null); setSelected(id); }} />}
-      {dialog === 'edit' && party && <EditLoader kind={kind} id={party.id} onClose={() => setDialog(null)} />}
+      {dialog === 'edit' && party && <EditLoader kind={kind} id={party.id} onClose={() => setDialog(null)} onDeleted={() => { setDialog(null); setSelected(null); }} />}
       {dialog === 'voucher' && party && <VoucherDialog kind={kind} party={party} onClose={() => setDialog(null)} />}
       {dialog === 'clearing' && party && (
         <ClearingDialog customerId={kind === 'customer' ? party.id : undefined} supplierId={kind === 'supplier' ? party.id : undefined} onClose={() => setDialog(null)} />
@@ -81,10 +81,10 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   );
 }
 
-function EditLoader({ kind, id, onClose }: { kind: PartyKind; id: number; onClose: () => void }) {
+function EditLoader({ kind, id, onClose, onDeleted }: { kind: PartyKind; id: number; onClose: () => void; onDeleted: () => void }) {
   const q = useQuery({ queryKey: [kind, id], queryFn: () => api<Parameters<typeof PartyFormDialog>[0]['party']>(`/api/${kind === 'customer' ? 'customers' : 'suppliers'}/${id}`) });
   if (!q.data) return null;
-  return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} />;
+  return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} onDeleted={onDeleted} />;
 }
 
 function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing') => void }) {

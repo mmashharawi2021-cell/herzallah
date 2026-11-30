@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, HandCoins, Image, Printer, Save } from 'lucide-react';
+import { ArrowLeftRight, HandCoins, Image, Printer, Save, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
@@ -37,7 +37,7 @@ interface PartyRecord {
   isWalkIn?: boolean;
 }
 
-export function PartyFormDialog({ kind, party, onClose, onSaved }: { kind: PartyKind; party?: PartyRecord; onClose: () => void; onSaved: (id: number) => void }) {
+export function PartyFormDialog({ kind, party, onClose, onSaved, onDeleted }: { kind: PartyKind; party?: PartyRecord; onClose: () => void; onSaved: (id: number) => void; onDeleted?: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState(party?.name ?? '');
   const [phone, setPhone] = useState(party?.phone ?? '');
@@ -70,6 +70,16 @@ export function PartyFormDialog({ kind, party, onClose, onSaved }: { kind: Party
     onError: (e) => setError(msg(e, 'تعذر الحفظ')),
   });
 
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => api(`/api/suppliers/${party!.id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['suppliers'] });
+      onDeleted?.();
+    },
+    onError: (e) => { setConfirmDelete(false); setError(msg(e, 'تعذر حذف المورد')); },
+  });
+
   const label = kind === 'customer' ? 'عميل' : 'مورد';
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={party ? `تعديل ${label}: ${party.name}` : `${label} جديد`} className="w-[min(760px,calc(100vw-32px))]">
@@ -95,9 +105,27 @@ export function PartyFormDialog({ kind, party, onClose, onSaved }: { kind: Party
         <div className="col-span-2"><Field label="ملاحظات"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field></div>
       </div>
       <div className="mt-4"><ErrorText>{error}</ErrorText></div>
-      <div className="mt-4 flex justify-end gap-3">
-        <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
-        <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><Save className="size-5" /> حفظ</Button>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          {kind === 'supplier' && party && !confirmDelete && (
+            <Button variant="danger" size="lg" onClick={() => { setError(undefined); setConfirmDelete(true); }}>
+              <Trash2 className="size-5" /> حذف المورد
+            </Button>
+          )}
+          {kind === 'supplier' && party && confirmDelete && (
+            <>
+              <span className="font-bold text-danger">حذف «{party.name}» نهائياً؟</span>
+              <Button variant="danger" size="lg" disabled={remove.isPending} onClick={() => remove.mutate()}>
+                <Trash2 className="size-5" /> نعم، احذف
+              </Button>
+              <Button variant="ghost" size="lg" onClick={() => setConfirmDelete(false)}>تراجع</Button>
+            </>
+          )}
+        </div>
+        <div className="flex gap-3">
+          <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
+          <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><Save className="size-5" /> حفظ</Button>
+        </div>
       </div>
     </Dialog>
   );
