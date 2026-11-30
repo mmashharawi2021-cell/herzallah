@@ -6,7 +6,7 @@ import { BusinessError, addDays, today, type DbLike } from './context';
 export const REPORT_IDS = [
   'profit-loss', 'debt-aging', 'inventory', 'top-performance', 'audit', 'close-variances',
   'payment-methods', 'item-movement', 'party-statement', 'purchases', 'returns-adjustments',
-  'cash-movements', 'reorder',
+  'cash-movements', 'reorder', 'dead-stock', 'customer-profitability',
 ] as const;
 export type ReportId = (typeof REPORT_IDS)[number];
 export type ReportRole = 'owner' | 'cashier';
@@ -28,6 +28,7 @@ const TITLES: Record<ReportId, string> = {
   'item-movement': 'حركة الصنف', 'party-statement': 'كشف حساب عميل أو مورد',
   purchases: 'المشتريات حسب المورد', 'returns-adjustments': 'المرتجعات والتلف وفروقات الجرد',
   'cash-movements': 'حركة الصندوق اليومية', reorder: 'اقتراح طلبية',
+  'dead-stock': 'الأصناف الراكدة', 'customer-profitability': 'تحليل ربحية العملاء',
 };
 const TIER: Record<string, string> = { retail: 'مفرق', wholesale: 'جملة', super_wholesale: 'جملة الجملة' };
 const DAY = 86_400_000;
@@ -229,12 +230,150 @@ function reorder(db:DbLike,options:ReportOptions):ReportResult{
       (SELECT s.name FROM purchase_items pit JOIN purchase_invoices pi ON pi.id=pit.purchase_id JOIN suppliers s ON s.id=pi.supplier_id WHERE pit.product_id=p.id AND pi.status='posted' ORDER BY pi.date DESC,pi.id DESC LIMIT 1) supplier
     FROM products p LEFT JOIN sales_invoice_items x ON x.product_id=p.id LEFT JOIN sales_invoices i ON i.id=x.invoice_id
     WHERE p.active=1 AND p.min_stock_base>0 GROUP BY p.id HAVING p.stock_qty<=p.min_stock_base ORDER BY supplier,p.name`);
-  const rows=raw.map(p=>{const daily=Math.round(p.sold/days);const suggested=Math.max(0,p.minStock+daily*30-p.stock);const units=unitsOf(db,p.id);const carton=[...units].sort((a,b)=>b.factor-a.factor)[0]!;return{code:p.code,name:p.name,supplierId:p.supplierId,supplier:p.supplier??'بدون مورد سابق',current:formatQty(p.stock,units),minimum:formatQty(p.minStock,units),sold:p.sold,daily,suggested,suggestedText:formatQty(suggested,units),cartons:Math.ceil(suggested/carton.factor),unitName:carton.name}});
+  const rows=raw.map(p=>{const daily=Math.round(p.sold/days);const suggested=Math.max(0,p.minStock+daily*30-p.stock);const units=unitsOf(db,p.id);const carton=[...units].sort((a,b)=>b.factor-a.factor)[0]!;return{productId:p.id,code:p.code,name:p.name,supplierId:p.supplierId,supplier:p.supplier??'بدون مورد سابق',current:formatQty(p.stock,units),minimum:formatQty(p.minStock,units),sold:p.sold,daily,suggested,suggestedText:formatQty(suggested,units),cartons:Math.ceil(suggested/carton.factor),unitName:carton.name}});
   return base('reorder',r,[{key:'supplier',label:'آخر مورد'},{key:'code',label:'الرمز'},{key:'name',label:'الصنف'},{key:'current',label:'المتوفر'},{key:'minimum',label:'الحد الأدنى'},qty('sold','مبيعات الفترة'),qty('daily','متوسط يومي'),{key:'suggestedText',label:'الكمية المقترحة'},{key:'cartons',label:'وحدات الطلب',type:'number'},{key:'unitName',label:'وحدة الطلب'}],rows,{note:'الاقتراح يرفع المخزون إلى الحد الأدنى مع تغطية 30 يوماً، ومجموعات الطلب تعتمد آخر مورد شراء.'})
 }
 
+function deadStock(db: DbLike, role: ReportRole, options: ReportOptions): ReportResult {
+  const r = range(options);
+  const daysFilter = options.from && options.to ? Math.max(1, Math.floor((r.toMs - r.fromMs) / DAY)) : 60;
+  const cutoffMs = Date.now() - (daysFilter * DAY);
+
+  const raw = db.all<{
+    id: number; code: string; name: string; category: string | null; stockQty: number; stockValue: number;
+    lastSaleMs: number | null; nearestExpiry: string | null;
+  }>(sql`
+    SELECT p.id, p.code, p.name, c.name category, p.stock_qty stockQty, p.stock_value stockValue,
+      (SELECT MAX(i.posted_at) FROM sales_invoice_items x JOIN sales_invoices i ON i.id=x.invoice_id WHERE x.product_id=p.id AND i.status='posted') lastSaleMs,
+      (SELECT MIN(b.expiry_date) FROM batches b WHERE b.product_id=p.id AND b.qty_remaining>0 AND b.expiry_date IS NOT NULL) nearestExpiry
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    WHERE p.active = 1 AND p.stock_qty > 0
+    ORDER BY p.stock_value DESC, p.name ASC
+  `);
+
+  const filtered = raw.filter((p) => p.lastSaleMs === null || p.lastSaleMs < cutoffMs);
+  const now = Date.now();
+  const rows = filtered.map((p) => {
+    const units = unitsOf(db, p.id);
+    const daysSince = p.lastSaleMs ? Math.floor((now - p.lastSaleMs) / DAY) : null;
+    return {
+      code: p.code,
+      name: p.name,
+      category: p.category ?? 'عام',
+      stockText: formatQty(p.stockQty, units),
+      daysSinceText: daysSince !== null ? `${daysSince} يوم` : 'راكد تماماً (لم يُبع)',
+      lastSaleDate: p.lastSaleMs ? new Date(p.lastSaleMs).toLocaleDateString('en-CA') : 'لم يُبع مطلقاً',
+      nearestExpiry: p.nearestExpiry ?? '—',
+      stockValue: p.stockValue,
+    };
+  });
+
+  const columns: ReportColumn[] = [
+    { key: 'code', label: 'الرمز' },
+    { key: 'name', label: 'الصنف' },
+    { key: 'category', label: 'التصنيف' },
+    { key: 'stockText', label: 'الرصيد المتوفر' },
+    { key: 'daysSinceText', label: 'مدة الركود' },
+    { key: 'lastSaleDate', label: 'آخر بيع' },
+    { key: 'nearestExpiry', label: 'أقرب صلاحية' },
+  ];
+
+  if (role === 'owner') {
+    columns.push(money('stockValue', 'قيمة رأس المال المجمد'));
+  } else {
+    rows.forEach((x) => { delete (x as { stockValue?: number }).stockValue; });
+  }
+
+  const totalValue = rows.reduce((acc, r) => acc + (Number(r.stockValue) || 0), 0);
+  return base('dead-stock', r, columns, rows, {
+    summary: { count: rows.length, ...(role === 'owner' ? { stockValue: totalValue } : {}) },
+    note: `الأصناف المتوفرة في المخزن بدون حركة بيع منذ ${daysFilter} يوماً فأكثر.`,
+  });
+}
+
+function customerProfitability(db: DbLike, role: ReportRole, options: ReportOptions): ReportResult {
+  if (role !== 'owner') throw new BusinessError('تقرير تحليل ربحية العملاء متاح للمالك فقط', 'auth.forbidden');
+  const r = range(options);
+
+  const sales = db.all<{
+    id: number; name: string; tier: string; totalSales: number; totalPaid: number; invoiceCount: number; totalCogs: number;
+  }>(sql`
+    SELECT c.id, c.name, c.price_tier tier,
+      COALESCE(SUM(i.total), 0) totalSales,
+      COALESCE(SUM(i.paid), 0) totalPaid,
+      COUNT(DISTINCT i.id) invoiceCount,
+      COALESCE(SUM(x.cogs), 0) totalCogs
+    FROM customers c
+    JOIN sales_invoices i ON i.customer_id = c.id AND i.status = 'posted' AND i.posted_at >= ${r.fromMs} AND i.posted_at < ${r.toMs}
+    JOIN (SELECT invoice_id, SUM(cogs) cogs FROM sales_invoice_items GROUP BY invoice_id) x ON x.invoice_id = i.id
+    WHERE c.is_walk_in = 0
+    GROUP BY c.id
+  `);
+
+  const returns = db.all<{
+    customerId: number; totalReturns: number; restockedCogs: number;
+  }>(sql`
+    SELECT r.customer_id customerId,
+      COALESCE(SUM(ri.total), 0) totalReturns,
+      COALESCE(SUM(CASE WHEN ri.to_damaged = 0 THEN ri.cogs ELSE 0 END), 0) restockedCogs
+    FROM sales_returns r
+    JOIN sales_return_items ri ON ri.return_id = r.id
+    WHERE r.created_at >= ${r.fromMs} AND r.created_at < ${r.toMs} AND r.customer_id IS NOT NULL
+    GROUP BY r.customer_id
+  `);
+
+  const rows = sales.map((s) => {
+    const ret = returns.find((x) => x.customerId === s.id);
+    const revenue = s.totalSales - (ret?.totalReturns ?? 0);
+    const netCogs = s.totalCogs - (ret?.restockedCogs ?? 0);
+    const profit = revenue - netCogs;
+    const margin = revenue > 0 ? Math.round((profit / revenue) * 1000) / 10 : 0;
+    const bal = db.get<{ v: number | null }>(sql`SELECT SUM(debit - credit) v FROM party_ledger WHERE party_type='customer' AND party_id=${s.id}`).v ?? 0;
+    return {
+      name: s.name,
+      tier: TIER[s.tier] ?? s.tier,
+      invoiceCount: s.invoiceCount,
+      sales: s.totalSales,
+      revenue,
+      cogs: netCogs,
+      profit,
+      marginText: `${margin}%`,
+      balance: bal,
+      paid: s.totalPaid,
+    };
+  });
+
+  rows.sort((a, b) => b.profit - a.profit);
+
+  const totals = rows.reduce(
+    (a, x) => ({
+      sales: a.sales + x.sales,
+      revenue: a.revenue + x.revenue,
+      cogs: a.cogs + x.cogs,
+      grossProfit: a.grossProfit + x.profit,
+      invoices: a.invoices + x.invoiceCount,
+    }),
+    { sales: 0, revenue: 0, cogs: 0, grossProfit: 0, invoices: 0 }
+  );
+
+  return base('customer-profitability', r, [
+    { key: 'name', label: 'العميل' },
+    { key: 'tier', label: 'الشريحة' },
+    { key: 'invoiceCount', label: 'عدد الفواتير', type: 'number' },
+    money('revenue', 'صافي المبيعات'),
+    money('cogs', 'التكلفة المحققة'),
+    money('profit', 'صافي الربح'),
+    { key: 'marginText', label: 'نسبة الهامش' },
+    money('balance', 'الرصيد المدين الحالي'),
+  ], rows, {
+    summary: { ...totals, netProfit: totals.grossProfit },
+    note: 'ترتيب العملاء حسب صافي الربح المحقق (المبيعات مطروحاً منها المرتجعات وتكلفة البضاعة المباعة).',
+  });
+}
+
 export function getReport(db: DbLike, id: ReportId, role: ReportRole, options: ReportOptions = {}): ReportResult {
-  switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,options);case'purchases':return purchases(db,options);case'returns-adjustments':return returnsAdjustments(db,options);case'cash-movements':return cashMovements(db,options);case'reorder':return reorder(db,options)}
+  switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,options);case'purchases':return purchases(db,options);case'returns-adjustments':return returnsAdjustments(db,options);case'cash-movements':return cashMovements(db,options);case'reorder':return reorder(db,options);case'dead-stock':return deadStock(db,role,options);case'customer-profitability':return customerProfitability(db,role,options)}
 }
 
 export async function exportReportExcel(report: ReportResult) {

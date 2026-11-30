@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.1.1 (desktop release complete, 2026-11-29)
+# HANDOVER — Herzallah POS v1.2.0 (Phase 1 complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **127 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
+where it lives, how it behaves, and exactly what is left. **134 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -168,6 +168,23 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
   # - apps/desktop/release/Herzallah-POS-Setup-<version>.exe.blockmap
   ```
 - **Upgrade integrity test**: `packages/server/test/seed.test.ts` includes an automated integration test verifying that upgrading an existing populated store DB preserves every single user, product, unit, customer, supplier, invoice, movement, and ledger balance without injecting demo fixtures or altering any record.
+
+### 6.7 Phase 1 of v1.2.0 — Quick-Pick Grid, Below-Cost Guard, Draft Purchase, and Profitability Reports (complete)
+- **POS Quick-Pick Grid (`شاشة البيع السريع / الأصناف المفضلة`)**:
+  - Touch-friendly drawer on POS screen displaying up to 16 cards (color-coded with an 8-color palette) with item name, default selling unit, and price in ₪.
+  - Single-click adds 1 base/unit directly into the active cart draft.
+  - Owner can pin/unpin products directly from the grid (`POST /api/pos/quick-picks/pin`); pinned list is saved in `settings` under key `pos.quick_picks` (zero DB schema migrations needed). When fewer than 16 pinned, top-selling items auto-populate the remaining slots.
+- **One-Click Draft Purchase Invoice from Low-Stock Suggestions**:
+  - In `ReportsScreen` (Supplier Reorder / Low-Stock suggestions), each supplier block features a "إنشاء مسودة فاتورة شراء" button.
+  - Fetches suggested purchase draft (`GET /api/purchases/suggested-draft/:supplierId`) resolving low-stock products, largest purchase units, suggested quantities, and last purchase prices, stores it in `sessionStorage`, and transitions cleanly to `PurchasesScreen` pre-populating the purchase invoice ready for review and confirmation.
+- **Below-Cost Sale Guard (`قفل البيع بأقل من التكلفة`)**:
+  - Service layer (`sales.ts` & `drafts.ts`) guards against selling below unit cost (`WAC` or last purchase cost).
+  - Cashier sessions see a red warning badge `⚠️ أقل من التكلفة (يتطلب إذن المالك)` on offending cart rows without exposing underlying cost or profit figures (preserving cashier cost secrecy invariant).
+  - Attempting to complete the sale requires Owner PIN approval (`price.below_cost` in `GUARDED_ACTIONS`). Owner sessions see a soft confirmation warning without re-entering PIN.
+- **Dead Stock & Customer Profitability Reports**:
+  - `dead-stock` report: lists active items in stock (`qty > 0`) with zero sales over 30, 60, or 90 days. Displays days since last sale, stock quantity, frozen capital value (`qty * WAC`, stripped for cashiers), and nearest batch expiry.
+  - `customer-profitability` report (owner-only): ranks retail and wholesale customers by net realized profit (`revenue - COGS`), profit margin %, total revenue, and current debt balance.
+- **Verification**: `packages/server/test/v120-features.test.ts` added; all 134 tests pass across 17 test suites.
 
 ## 7. Gotchas learned the hard way
 

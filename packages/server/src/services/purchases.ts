@@ -211,3 +211,72 @@ export function postPurchaseReturn(
     return { id: returnId, number, total };
   });
 }
+
+export interface SuggestedPurchaseDraft {
+  supplierId: number;
+  supplierName: string;
+  lines: {
+    productId: number;
+    name: string;
+    code: string;
+    unitId: number;
+    unitName: string;
+    factor: number;
+    suggestedQty: number;
+    lastCostAgorot: number;
+    stockQty: number;
+    minStockBase: number;
+  }[];
+}
+
+export function getSuggestedPurchaseDraft(db: DbLike, supplierId: number): SuggestedPurchaseDraft {
+  const supplier = db.select().from(suppliers).where(eq(suppliers.id, supplierId)).get();
+  if (!supplier) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+
+  const raw = db.all<{
+    id: number; code: string; name: string; stockQty: number; minStockBase: number;
+    lastCostAgorot: number | null; lastCostBaseQty: number | null;
+  }>(sql`
+    SELECT p.id, p.code, p.name, p.stock_qty stockQty, p.min_stock_base minStockBase,
+      p.last_cost_agorot lastCostAgorot, p.last_cost_base_qty lastCostBaseQty
+    FROM products p
+    WHERE p.active = 1 AND p.min_stock_base > 0 AND p.stock_qty <= p.min_stock_base
+      AND (
+        SELECT pi.supplier_id FROM purchase_items pit JOIN purchase_invoices pi ON pi.id=pit.purchase_id
+        WHERE pit.product_id=p.id AND pi.status='posted' ORDER BY pi.date DESC, pi.id DESC LIMIT 1
+      ) = ${supplierId}
+    ORDER BY p.name
+  `);
+
+  const lines = raw.map((p) => {
+    const units = db.all<{ id: number; name: string; factor: number; isDefaultPurchase: boolean }>(
+      sql`SELECT id, name, factor, is_default_purchase isDefaultPurchase FROM product_units WHERE product_id=${p.id} AND active=1`
+    );
+    const unit = units.find((u) => u.isDefaultPurchase) ?? [...units].sort((a, b) => b.factor - a.factor)[0]!;
+    const neededBase = Math.max(0, p.minStockBase - p.stockQty);
+    const suggestedQty = Math.max(1, Math.ceil(neededBase / (unit?.factor || 1)));
+    const baseCost = (p.lastCostAgorot && p.lastCostBaseQty)
+      ? Math.round(p.lastCostAgorot / p.lastCostBaseQty)
+      : 0;
+    const lastCostAgorot = baseCost * (unit?.factor || 1);
+
+    return {
+      productId: p.id,
+      name: p.name,
+      code: p.code,
+      unitId: unit.id,
+      unitName: unit.name,
+      factor: unit.factor,
+      suggestedQty,
+      lastCostAgorot,
+      stockQty: p.stockQty,
+      minStockBase: p.minStockBase,
+    };
+  });
+
+  return {
+    supplierId,
+    supplierName: supplier.name,
+    lines,
+  };
+}

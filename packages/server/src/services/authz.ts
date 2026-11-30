@@ -7,6 +7,7 @@ import { BusinessError, type DbLike } from './context';
 export const GUARDED_ACTIONS = {
   'discount.over_limit': 'خصم أكبر من الحد المسموح للكاشير',
   'price.override': 'تعديل السعر يدوياً',
+  'price.below_cost': 'البيع بأقل من سعر التكلفة',
   'tier.downgrade': 'التبديل إلى شريحة أسعار أرخص من شريحة العميل',
   'credit.over_limit': 'تجاوز الحد الائتماني للعميل',
   'credit.not_allowed': 'البيع الآجل',
@@ -33,7 +34,11 @@ const FALLBACK: Permissions = {
 
 export function getPermissions(db: DbLike): Permissions {
   const row = db.select().from(settings).where(eq(settings.key, 'permissions')).get();
-  return { ...FALLBACK, ...((row?.value as Partial<Permissions>) ?? {}) };
+  const perms = { ...FALLBACK, ...((row?.value as Partial<Permissions>) ?? {}) };
+  if (Array.isArray(perms.ownerPinRequired) && !perms.ownerPinRequired.includes('price.below_cost')) {
+    perms.ownerPinRequired.push('price.below_cost');
+  }
+  return perms;
 }
 
 export function getActiveUser(db: DbLike, userId: number) {

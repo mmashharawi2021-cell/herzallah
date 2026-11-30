@@ -85,6 +85,22 @@ export function postSale(
       if (discount < 0 || discount > gross) throw new BusinessError('خصم السطر غير صالح', 'sale.line_discount');
       if (discount > percentOf(gross, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
       if (unitPrice < listPrice) needed.push('price.override');
+
+      const p = tx.select({
+        stockQty: products.stockQty, stockValue: products.stockValue,
+        lastCostAgorot: products.lastCostAgorot, lastCostBaseQty: products.lastCostBaseQty,
+      }).from(products).where(eq(products.id, l.productId)).get();
+      if (p) {
+        const costBase = (p.stockQty > 0 && p.stockValue > 0)
+          ? Math.round(p.stockValue / p.stockQty)
+          : (p.lastCostAgorot && p.lastCostBaseQty ? Math.round(p.lastCostAgorot / p.lastCostBaseQty) : 0);
+        const costUnit = costBase * unit.factor;
+        const netLineTotal = gross - discount;
+        const effectiveUnitPrice = l.qty > 0 ? Math.floor(netLineTotal / l.qty) : 0;
+        if (costUnit > 0 && effectiveUnitPrice < costUnit) {
+          needed.push('price.below_cost');
+        }
+      }
       return {
         ...l, unitPrice, discount, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor),
         total: gross - discount, priceOverridden: unitPrice !== listPrice,

@@ -196,6 +196,40 @@ export interface DraftView {
   replacesNumber: number | null;
   lines: { productId: number; unitId: number; qty: number; unitPrice: number; discount: number }[];
   products: ProductRow[];
+  belowCostLineIndices?: number[];
+}
+
+export interface QuickPickItem {
+  productId: number;
+  name: string;
+  code: string;
+  categoryId: number | null;
+  categoryName: string | null;
+  unitId: number;
+  unitName: string;
+  factor: number;
+  priceRetail: number;
+  priceWholesale: number;
+  priceSuperWholesale: number;
+  isPinned: boolean;
+  colorIndex: number;
+}
+
+export interface SuggestedPurchaseDraft {
+  supplierId: number;
+  supplierName: string;
+  lines: {
+    productId: number;
+    name: string;
+    code: string;
+    unitId: number;
+    unitName: string;
+    factor: number;
+    suggestedQty: number;
+    lastCostAgorot: number;
+    stockQty: number;
+    minStockBase: number;
+  }[];
 }
 
 export interface Permissions {

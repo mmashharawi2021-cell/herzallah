@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { percentOf } from '@herzallah/shared';
 import { useAuth } from '@/auth/AuthContext';
 import { api } from '@/lib/api';
-import type { Customer, DraftView, Permissions, PriceTier, ProductRow, ProductUnit } from '@/lib/types';
+import type { Customer, DraftView, Permissions, PriceTier, ProductRow, ProductUnit, QuickPickItem } from '@/lib/types';
 
 export const TIERS: PriceTier[] = ['retail', 'wholesale', 'super_wholesale'];
 export const TIER_RANK: Record<PriceTier, number> = { retail: 0, wholesale: 1, super_wholesale: 2 };
@@ -62,6 +62,7 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
     [walkIn],
   );
   const [state, setState] = useState<PosState>(() => empty());
+  const [belowCostLines, setBelowCostLines] = useState<number[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [saveError, setSaveError] = useState<string>();
   const dirty = useRef(false);
@@ -87,6 +88,7 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
           return [{ key: newKey(), product: p, unitId: l.unitId, qty: l.qty, unitPrice: l.unitPrice, discount: l.discount, overridden: !!u && l.unitPrice !== tierPrice(u, d.priceTier) }];
         }),
       });
+      setBelowCostLines(d.belowCostLineIndices ?? []);
     },
     [customers.data, walkIn, empty],
   );
@@ -105,7 +107,7 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
       const s = stateRef.current;
       if (!s.customer) return s.draftId;
       try {
-        const r = await api<{ id: number }>('/api/drafts', {
+        const r = await api<{ id: number; belowCostLineIndices?: number[] }>('/api/drafts', {
           method: 'PUT',
           body: {
             id: s.draftId, customerId: s.customer.id, priceTier: s.tier, invoiceDiscount: s.invoiceDiscount, notes: s.notes || null,
@@ -113,6 +115,7 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
           },
         });
         setSaveError(undefined);
+        if (r.belowCostLineIndices) setBelowCostLines(r.belowCostLineIndices);
         if (r.id !== stateRef.current.draftId) setState((x) => ({ ...x, draftId: r.id }));
         stateRef.current = { ...stateRef.current, draftId: r.id };
         return r.id;
@@ -230,8 +233,23 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
   const setCustomer = (c: Customer) => update((x) => ({ ...x, customer: c, tier: c.priceTier, lines: reprice(x.lines, c.priceTier) }));
   const setNotes = (notes: string) => update((x) => ({ ...x, notes }));
 
+  const addQuickPick = async (item: QuickPickItem) => {
+    const s = stateRef.current;
+    const existing = s.lines.find((l) => l.product.id === item.productId);
+    if (existing) {
+      return addProduct(existing.product, item.unitId);
+    }
+    try {
+      const p = await api<ProductRow>(`/api/products/${item.productId}`);
+      return addProduct(p, item.unitId);
+    } catch {
+      return -1;
+    }
+  };
+
   const reset = () => {
     dirty.current = false;
+    setBelowCostLines([]);
     setState(empty());
   };
 
@@ -240,9 +258,9 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
 
   return {
     state, loaded, saveError, customers: customers.data ?? [], walkIn, isOwner, maxDiscount,
-    subtotal, total, pieces: state.lines.reduce((a, l) => a + l.qty, 0),
-    addProduct, setQty, setUnit, removeLine, setPrice, setDiscount, setInvoiceDiscount, setTier, cycleTier, setCustomer, setNotes,
-    flush, reset, hydrate, refreshCustomers: customers.refetch,
+    subtotal, total, pieces: state.lines.reduce((a, l) => a + l.qty, 0), belowCostLines,
+    addProduct, addQuickPick, setQty, setUnit, removeLine, setPrice, setDiscount, setInvoiceDiscount, setTier, cycleTier, setCustomer, setNotes,
+    flush, reset, hydrate, refreshCustomers: customers.refetch, ensure,
   };
 }
 

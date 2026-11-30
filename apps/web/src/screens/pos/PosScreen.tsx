@@ -1,12 +1,12 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClipboardList, CreditCard, FilePlus2, History, Pause, RotateCcw, Save, Search, Trash2 } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ClipboardList, CreditCard, FilePlus2, History, Pause, Pin, RotateCcw, Save, Search, Trash2, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
 import { cn, shekel, TIER_LABELS } from '@/lib/format';
 import { api, ApiError } from '@/lib/api';
 import { printInvoice, type PrintTemplate } from '@/lib/print';
-import type { DraftView, PaymentMethod, ProductRow, SaleDetail, ShopInfo } from '@/lib/types';
+import type { DraftView, PaymentMethod, ProductRow, QuickPickItem, SaleDetail, ShopInfo } from '@/lib/types';
 import { CustomerDialog, HeldDialog, PaymentDialog, useConfirm, type PaymentLine } from './PosDialogs';
 import { InvoicesDialog, ReturnDialog } from './SalesDialogs';
 import { lineTotal, lineUnit, TIERS, usePos } from './usePos';
@@ -46,6 +46,13 @@ export function PosScreen() {
   const { state } = pos;
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
+  const quickPicks = useQuery({ queryKey: ['quick-picks'], queryFn: () => api<QuickPickItem[]>('/api/pos/quick-picks') });
+  const [showQuickPicks, setShowQuickPicks] = useState(true);
+  const pinMutation = useMutation({
+    mutationFn: ({ productId, pinned }: { productId: number; pinned: boolean }) =>
+      api<QuickPickItem[]>('/api/pos/quick-picks/pin', { method: 'POST', body: { productId, pinned } }),
+    onSuccess: (data) => qc.setQueryData(['quick-picks'], data),
+  });
   const [defaultMethod, setDefaultMethod] = useState<number | null>(null);
   const [selected, setSelected] = useState(0);
   const [modal, setModal] = useState<Modal>(null);
@@ -126,8 +133,11 @@ export function PosScreen() {
       flash('error', e instanceof ApiError ? e.message : 'تعذر الاسترجاع');
     }
   };
-  const openPay = (print: boolean) => {
+  const openPay = async (print: boolean) => {
     if (state.lines.length === 0) return flash('error', 'الفاتورة فارغة');
+    if (!pos.isOwner && pos.belowCostLines.length > 0) {
+      if (!(await pos.ensure('price.below_cost'))) return;
+    }
     setPayError(undefined);
     setModal(print ? 'payPrint' : 'pay');
   };
@@ -308,6 +318,95 @@ export function PosScreen() {
       )}
       {pos.saveError && <div className="rounded-xl bg-danger/10 px-4 py-2 font-bold text-danger">لم تُحفظ المسودة: {pos.saveError}</div>}
 
+      {/* Quick-Pick Grid (شاشة البيع السريع / الأصناف المفضلة) */}
+      <section className="rounded-xl border border-border bg-surface p-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="text-lg font-extrabold text-primary flex items-center gap-1.5">
+              <Zap className="size-5 text-amber-500 fill-amber-500" />
+              البيع السريع (الأصناف المفضلة وبدون باركود)
+            </span>
+            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">
+              {quickPicks.data?.length ?? 0} أصناف
+            </span>
+            {pos.isOwner && (
+              <span className="hidden sm:inline text-xs text-muted font-medium">
+                (اضغط رمز 📌 للتثبيت في المفضلة)
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowQuickPicks(!showQuickPicks)}
+            className="text-sm font-bold text-muted hover:text-primary transition-colors cursor-pointer"
+          >
+            {showQuickPicks ? 'إخفاء ▲' : 'إظهار ▼'}
+          </button>
+        </div>
+
+        {showQuickPicks && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 pt-1">
+            {quickPicks.data?.map((item) => {
+              const price = state.tier === 'retail'
+                ? item.priceRetail
+                : state.tier === 'wholesale'
+                ? item.priceWholesale
+                : item.priceSuperWholesale;
+              const colorClasses = [
+                'border-teal-500/40 bg-teal-500/5 hover:border-teal-500 text-teal-950 dark:text-teal-100',
+                'border-sky-500/40 bg-sky-500/5 hover:border-sky-500 text-sky-950 dark:text-sky-100',
+                'border-amber-500/40 bg-amber-500/5 hover:border-amber-500 text-amber-950 dark:text-amber-100',
+                'border-emerald-500/40 bg-emerald-500/5 hover:border-emerald-500 text-emerald-950 dark:text-emerald-100',
+                'border-indigo-500/40 bg-indigo-500/5 hover:border-indigo-500 text-indigo-950 dark:text-indigo-100',
+                'border-rose-500/40 bg-rose-500/5 hover:border-rose-500 text-rose-950 dark:text-rose-100',
+                'border-purple-500/40 bg-purple-500/5 hover:border-purple-500 text-purple-950 dark:text-purple-100',
+                'border-orange-500/40 bg-orange-500/5 hover:border-orange-500 text-orange-950 dark:text-orange-100',
+              ][item.colorIndex % 8];
+
+              return (
+                <div
+                  key={item.productId}
+                  onClick={() => {
+                    void pos.addQuickPick(item);
+                    focusScan();
+                  }}
+                  className={cn(
+                    'group relative flex flex-col justify-between rounded-xl border-2 p-2.5 cursor-pointer select-none transition-all duration-150 hover:shadow-md active:scale-95 text-start min-h-[76px]',
+                    colorClasses
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-1">
+                    <span className="text-sm font-black line-clamp-2 leading-snug">
+                      {item.name}
+                    </span>
+                    {pos.isOwner && (
+                      <button
+                        type="button"
+                        title={item.isPinned ? 'إلغاء التثبيت' : 'تثبيت في البيع السريع'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          pinMutation.mutate({ productId: item.productId, pinned: !item.isPinned });
+                        }}
+                        className={cn(
+                          'shrink-0 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer',
+                          item.isPinned ? 'text-primary' : 'text-muted/60 opacity-0 group-hover:opacity-100'
+                        )}
+                      >
+                        <Pin className={cn('size-3.5', item.isPinned && 'fill-current text-primary')} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between text-xs font-bold">
+                    <span className="text-muted/80">{item.unitName}</span>
+                    <span className="num font-black text-sm text-ink">{shekel(price)}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* lines */}
       <section className="overflow-hidden rounded-xl border border-border bg-surface">
         <table className="w-full text-[17px]">
@@ -325,7 +424,23 @@ export function PosScreen() {
               return (
                 <tr key={l.key} onClick={() => setSelected(i)} className={cn('border-b border-border font-semibold', i === selected ? 'bg-warn-bg' : i % 2 ? 'bg-canvas/60' : '')}>
                   <td className="px-3 py-1.5">{i + 1}</td>
-                  <td className="px-3 py-1.5 font-bold">{l.product.name}{l.overridden && <span className="ms-2 text-sm text-warn">(سعر معدّل)</span>}</td>
+                  <td className="px-3 py-1.5 font-bold">
+                    <div>{l.product.name}</div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                      {l.overridden && <span className="text-xs text-warn bg-warn-bg px-1.5 py-0.5 rounded font-bold">(سعر معدّل)</span>}
+                      {pos.belowCostLines.includes(i) && (
+                        pos.isOwner ? (
+                          <span className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded font-bold">
+                            ⚠️ السعر أقل من التكلفة
+                          </span>
+                        ) : (
+                          <span className="text-xs text-rose-700 dark:text-rose-300 bg-rose-500/15 px-1.5 py-0.5 rounded font-bold">
+                            ⚠️ أقل من التكلفة (يتطلب إذن المالك)
+                          </span>
+                        )
+                      )}
+                    </div>
+                  </td>
                   <td className="px-3 py-1.5">
                     <select value={l.unitId} onChange={(e) => pos.setUnit(i, Number(e.target.value))} className="rounded-md bg-chip-bg px-2 py-0.5 text-[15px] font-bold text-chip-fg">
                       {l.product.units.map((x) => <option key={x.id} value={x.id}>{x.name}{x.factor > 1 ? ` ×${x.factor}` : ''}</option>)}

@@ -7,6 +7,7 @@ import { BusinessError } from '../services/context';
 import { deleteDraft, draftFromInvoice, getCurrentDraft, getDraft, holdDraft, listHeld, postDraft, resumeHeld, saveDraft } from '../services/drafts';
 import { listCustomers } from '../services/parties';
 import { getReturnDetail, listReturns, postSalesReturn } from '../services/returns';
+import { getQuickPicks, toggleQuickPickPin } from '../services/products';
 import { findActiveByNumber, getSaleDetail, listSales, voidSale } from '../services/sales-admin';
 import { requireOwner } from './catalog-routes';
 
@@ -31,6 +32,12 @@ const ownerPin = z.string().min(1).max(12).optional();
 export function registerPosRoutes(r: FastifyInstance, db: Db) {
   r.get('/api/settings/permissions', async () => getPermissions(db));
   r.get('/api/exchange-rates', async () => listExchangeRates(db));
+  r.get('/api/pos/quick-picks', async () => getQuickPicks(db));
+  r.post('/api/pos/quick-picks/pin', async (req) => {
+    requireOwner(req);
+    const { productId, pinned } = z.object({ productId: z.number().int(), pinned: z.boolean() }).parse(req.body);
+    return toggleQuickPickPin(db, productId, pinned);
+  });
   r.post('/api/payment-methods', async (req) => {
     const { name } = z.object({ name: z.string() }).parse(req.body);
     if (req.user!.role !== 'owner' && !getPermissions(db).cashierCanAddPaymentMethod) {

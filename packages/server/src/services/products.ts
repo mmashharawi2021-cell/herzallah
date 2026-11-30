@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { assertAgorot, formatQty, matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
-import { auditLog, batches, categories, productUnits, products, unitBarcodes } from '../db/schema';
+import { auditLog, batches, categories, productUnits, products, settings, unitBarcodes } from '../db/schema';
 import { BusinessError, addDays, today, type DbLike } from './context';
 import { nextNumber } from './sequences';
 
@@ -403,4 +403,135 @@ export function updateUnitPrices(
       after: units,
     }).run();
   });
+}
+
+export interface QuickPickItem {
+  productId: number;
+  name: string;
+  code: string;
+  categoryId: number | null;
+  categoryName: string | null;
+  unitId: number;
+  unitName: string;
+  factor: number;
+  priceRetail: number;
+  priceWholesale: number;
+  priceSuperWholesale: number;
+  isPinned: boolean;
+  colorIndex: number;
+}
+
+export function getQuickPicks(db: DbLike): QuickPickItem[] {
+  const row = db.select().from(settings).where(eq(settings.key, 'pos.quick_picks')).get();
+  const pinnedIds: number[] = Array.isArray(row?.value) ? (row.value as number[]) : [];
+
+  const items: QuickPickItem[] = [];
+  const seenIds = new Set<number>();
+
+  if (pinnedIds.length > 0) {
+    for (const pid of pinnedIds) {
+      if (items.length >= 16) break;
+      const p = db.all<{
+        id: number; name: string; code: string; categoryId: number | null; categoryName: string | null;
+      }>(sql`
+        SELECT p.id, p.name, p.code, p.category_id categoryId, c.name categoryName
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE p.id = ${pid} AND p.active = 1
+      `)[0];
+      if (p) {
+        const units = db.all<{
+          id: number; name: string; factor: number; priceRetail: number; priceWholesale: number; priceSuperWholesale: number; isDefaultSale: boolean;
+        }>(sql`
+          SELECT id, name, factor, price_retail priceRetail, price_wholesale priceWholesale, price_super_wholesale priceSuperWholesale, is_default_sale isDefaultSale
+          FROM product_units WHERE product_id = ${p.id} AND active = 1
+        `);
+        const u = units.find((x) => x.isDefaultSale) ?? units.find((x) => x.factor === 1) ?? units[0];
+        if (u) {
+          seenIds.add(p.id);
+          items.push({
+            productId: p.id,
+            name: p.name,
+            code: p.code,
+            categoryId: p.categoryId,
+            categoryName: p.categoryName,
+            unitId: u.id,
+            unitName: u.name,
+            factor: u.factor,
+            priceRetail: u.priceRetail,
+            priceWholesale: u.priceWholesale,
+            priceSuperWholesale: u.priceSuperWholesale,
+            isPinned: true,
+            colorIndex: (p.categoryId ?? items.length) % 8,
+          });
+        }
+      }
+    }
+  }
+
+  // Auto-populate up to 16 with top-selling items
+  if (items.length < 16) {
+    const topSold = db.all<{
+      id: number; name: string; code: string; categoryId: number | null; categoryName: string | null; totalSold: number;
+    }>(sql`
+      SELECT p.id, p.name, p.code, p.category_id categoryId, c.name categoryName, COALESCE(SUM(si.base_qty), 0) totalSold
+      FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN sales_invoice_items si ON si.product_id = p.id
+      LEFT JOIN sales_invoices inv ON inv.id = si.invoice_id AND inv.status = 'posted'
+      WHERE p.active = 1
+      GROUP BY p.id
+      ORDER BY totalSold DESC, p.id ASC
+    `);
+
+    for (const p of topSold) {
+      if (items.length >= 16) break;
+      if (seenIds.has(p.id)) continue;
+      const units = db.all<{
+        id: number; name: string; factor: number; priceRetail: number; priceWholesale: number; priceSuperWholesale: number; isDefaultSale: boolean;
+      }>(sql`
+        SELECT id, name, factor, price_retail priceRetail, price_wholesale priceWholesale, price_super_wholesale priceSuperWholesale, is_default_sale isDefaultSale
+        FROM product_units WHERE product_id = ${p.id} AND active = 1
+      `);
+      const u = units.find((x) => x.isDefaultSale) ?? units.find((x) => x.factor === 1) ?? units[0];
+      if (u) {
+        seenIds.add(p.id);
+        items.push({
+          productId: p.id,
+          name: p.name,
+          code: p.code,
+          categoryId: p.categoryId,
+          categoryName: p.categoryName,
+          unitId: u.id,
+          unitName: u.name,
+          factor: u.factor,
+          priceRetail: u.priceRetail,
+          priceWholesale: u.priceWholesale,
+          priceSuperWholesale: u.priceSuperWholesale,
+          isPinned: false,
+          colorIndex: (p.categoryId ?? items.length) % 8,
+        });
+      }
+    }
+  }
+
+  return items;
+}
+
+export function toggleQuickPickPin(db: DbLike, productId: number, pinned: boolean): QuickPickItem[] {
+  const row = db.select().from(settings).where(eq(settings.key, 'pos.quick_picks')).get();
+  const current: number[] = Array.isArray(row?.value) ? (row.value as number[]) : [];
+  let updated: number[];
+  if (pinned) {
+    if (!current.includes(productId)) {
+      updated = [...current, productId].slice(0, 16);
+    } else {
+      updated = current;
+    }
+  } else {
+    updated = current.filter((id) => id !== productId);
+  }
+  db.insert(settings).values({ key: 'pos.quick_picks', value: updated, updatedAt: Date.now() })
+    .onConflictDoUpdate({ target: settings.key, set: { value: updated, updatedAt: Date.now() } }).run();
+  return getQuickPicks(db);
 }

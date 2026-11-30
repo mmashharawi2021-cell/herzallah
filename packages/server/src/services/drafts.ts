@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { assertAgorot, lineTotal, toBaseQty, type Agorot } from '@herzallah/shared';
-import { customers, salesInvoiceItems, salesInvoices, type PriceTier } from '../db/schema';
+import { customers, products, salesInvoiceItems, salesInvoices, type PriceTier } from '../db/schema';
 import type { PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { listProducts, loadUnit, type ProductRow } from './products';
@@ -32,6 +32,32 @@ export interface DraftView extends DraftInput {
   updatedAt: number | null;
   /** Product rows for every line (units, prices, stock) so the POS can render and re-price. */
   products: ProductRow[];
+  belowCostLineIndices?: number[];
+}
+
+export function checkBelowCostLines(db: DbLike, lines: DraftLineInput[]): number[] {
+  const belowCost: number[] = [];
+  lines.forEach((l, i) => {
+    const unit = loadUnit(db, l.productId, l.unitId);
+    const gross = lineTotal(l.unitPrice, l.qty);
+    const discount = Math.min(Math.max(l.discount ?? 0, 0), gross);
+    const netLineTotal = gross - discount;
+    const effectiveUnitPrice = l.qty > 0 ? Math.floor(netLineTotal / l.qty) : 0;
+    const p = db.select({
+      stockQty: products.stockQty, stockValue: products.stockValue,
+      lastCostAgorot: products.lastCostAgorot, lastCostBaseQty: products.lastCostBaseQty,
+    }).from(products).where(eq(products.id, l.productId)).get();
+    if (p) {
+      const costBase = (p.stockQty > 0 && p.stockValue > 0)
+        ? Math.round(p.stockValue / p.stockQty)
+        : (p.lastCostAgorot && p.lastCostBaseQty ? Math.round(p.lastCostAgorot / p.lastCostBaseQty) : 0);
+      const costUnit = costBase * unit.factor;
+      if (costUnit > 0 && effectiveUnitPrice < costUnit) {
+        belowCost.push(i);
+      }
+    }
+  });
+  return belowCost;
 }
 
 function writeItems(db: DbLike, invoiceId: number, lines: DraftLineInput[]) {
@@ -55,7 +81,7 @@ function writeItems(db: DbLike, invoiceId: number, lines: DraftLineInput[]) {
  * Autosave of the open POS invoice (spec §7.4): called on every edit, persists everything in SQLite
  * (WAL + synchronous=FULL) so a generator cut never loses the invoice. Creates the draft if `id` is null.
  */
-export function saveDraft(db: DbLike, input: DraftInput & { id?: number | null; userId: number }): { id: number } {
+export function saveDraft(db: DbLike, input: DraftInput & { id?: number | null; userId: number }): { id: number; belowCostLineIndices: number[] } {
   return db.transaction((tx) => {
     if (!tx.select().from(customers).where(eq(customers.id, input.customerId)).get()) throw new BusinessError('العميل غير موجود', 'customer.not_found');
     let id = input.id ?? null;
@@ -73,7 +99,7 @@ export function saveDraft(db: DbLike, input: DraftInput & { id?: number | null; 
       customerId: input.customerId, priceTier: input.priceTier, userId: input.userId, subtotal, invoiceDiscount, total, paid: 0, onAccount: total,
       notes: input.notes ?? null, updatedAt: Date.now(),
     }).where(eq(salesInvoices.id, id)).run();
-    return { id };
+    return { id, belowCostLineIndices: checkBelowCostLines(tx, input.lines) };
   });
 }
 
@@ -86,6 +112,7 @@ function toView(db: DbLike, inv: typeof salesInvoices.$inferSelect): DraftView {
     updatedAt: inv.updatedAt,
     lines: items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount })),
     products: items.length ? listProducts(db, { role: 'cashier', ids: [...new Set(items.map((i) => i.productId))] }) : [],
+    belowCostLineIndices: checkBelowCostLines(db, items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount }))),
   };
 }
 

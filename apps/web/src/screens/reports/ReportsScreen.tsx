@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { CalendarDays, Copy, FileText, FileSpreadsheet, Printer } from 'lucide-react';
+import { CalendarDays, Copy, FileText, FileSpreadsheet, PackagePlus, Printer } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -9,15 +9,15 @@ import { api, downloadFile } from '@/lib/api';
 import { cn, dateText, shekel, timeText } from '@/lib/format';
 import { printDoc, reportHtml, savePdf } from '@/lib/print';
 import type { ScreenKey } from '../AppShell';
-import type { ShopInfo } from '@/lib/types';
+import type { ShopInfo, SuggestedPurchaseDraft } from '@/lib/types';
 
-type ReportId = 'profit-loss'|'debt-aging'|'inventory'|'top-performance'|'audit'|'close-variances'|'payment-methods'|'item-movement'|'party-statement'|'purchases'|'returns-adjustments'|'cash-movements'|'reorder';
+type ReportId = 'profit-loss'|'debt-aging'|'inventory'|'top-performance'|'audit'|'close-variances'|'payment-methods'|'item-movement'|'party-statement'|'purchases'|'returns-adjustments'|'cash-movements'|'reorder'|'dead-stock'|'customer-profitability';
 type Cell = string|number|null;
 type Result = { id:ReportId;title:string;from:string;to:string;columns:{key:string;label:string;type?:string}[];rows:Record<string,Cell>[];summary?:Record<string,number>;note?:string };
 type Option = { id:number;name:string;code?:string;role?:string };
 const REPORTS: {id:ReportId;label:string;group:string;owner?:boolean}[] = [
-  {id:'profit-loss',label:'الأرباح والخسائر',group:'مالية',owner:true},{id:'debt-aging',label:'الديون وأعمارها',group:'مالية'},
-  {id:'inventory',label:'المخزون وقيمته',group:'مخزون',owner:true},{id:'top-performance',label:'الأكثر مبيعاً وربحاً والأقل حركة',group:'مبيعات'},
+  {id:'profit-loss',label:'الأرباح والخسائر',group:'مالية',owner:true},{id:'customer-profitability',label:'تحليل ربحية العملاء',group:'مالية',owner:true},{id:'debt-aging',label:'الديون وأعمارها',group:'مالية'},
+  {id:'inventory',label:'المخزون وقيمته',group:'مخزون',owner:true},{id:'dead-stock',label:'الأصناف الراكدة',group:'مخزون'},{id:'top-performance',label:'الأكثر مبيعاً وربحاً والأقل حركة',group:'مبيعات'},
   {id:'audit',label:'سجل العمليات',group:'رقابة'},{id:'close-variances',label:'فروقات إغلاق الصندوق',group:'صندوق'},
   {id:'payment-methods',label:'المبيعات حسب طريقة الدفع',group:'مبيعات'},{id:'item-movement',label:'حركة الصنف',group:'مخزون'},
   {id:'party-statement',label:'كشف حساب عميل أو مورد',group:'ذمم'},{id:'purchases',label:'المشتريات حسب المورد',group:'مشتريات'},
@@ -26,7 +26,7 @@ const REPORTS: {id:ReportId;label:string;group:string;owner?:boolean}[] = [
 ];
 const iso=(d:Date)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const SELECT='h-11 rounded-xl border-2 border-border bg-surface px-3 text-base font-bold outline-none focus:border-primary';
-const SUMMARY_LABELS:Record<string,string>={sales:'المبيعات',returns:'المرتجعات',cogs:'تكلفة البضاعة',grossProfit:'مجمل الربح',expenses:'المصاريف',adjustments:'التلف وفروقات الجرد',netProfit:'صافي الربح',stockValue:'قيمة المخزون'};
+const SUMMARY_LABELS:Record<string,string>={sales:'المبيعات',returns:'المرتجعات',cogs:'تكلفة البضاعة',grossProfit:'مجمل الربح',expenses:'المصاريف',adjustments:'التلف وفروقات الجرد',netProfit:'صافي الربح',stockValue:'قيمة المخزون',count:'عدد الأصناف',totalSales:'إجمالي المبيعات',totalCogs:'إجمالي التكلفة',totalProfit:'إجمالي الأرباح'};
 
 export function ReportsScreen({onNavigate}:{onNavigate:(screen:ScreenKey)=>void}){
   const {user}=useAuth();const now=new Date();const [id,setId]=useState<ReportId>('debt-aging');
@@ -53,7 +53,7 @@ export function ReportsScreen({onNavigate}:{onNavigate:(screen:ScreenKey)=>void}
       <div className="flex gap-1"><Button variant="outline" onClick={()=>preset('today')}>اليوم</Button><Button variant="outline" onClick={()=>preset('week')}>هذا الأسبوع</Button><Button variant="outline" onClick={()=>preset('month')}>هذا الشهر</Button></div>
       <Field label="من"><Input className="h-11 w-40 num" type="date" value={from} onChange={e=>setFrom(e.target.value)}/></Field><Field label="إلى"><Input className="h-11 w-40 num" type="date" value={to} onChange={e=>setTo(e.target.value)}/></Field>
       <Button variant="outline" disabled={!query.data} onClick={print}><Printer className="size-5"/>طباعة A4</Button><Button variant="outline" disabled={!query.data} onClick={pdf}><FileText className="size-5"/>تصدير PDF</Button><Button variant="outline" disabled={!query.data} onClick={()=>void downloadFile(`/api/reports/${id}.xlsx?${params}`,`${query.data?.title??'تقرير'}.xlsx`)}><FileSpreadsheet className="size-5"/>Excel</Button>
-    </div>{supplierOrders.length>0&&<div className="mt-3 flex flex-wrap gap-2 rounded-xl bg-warn-bg p-3">{supplierOrders.map(([supplier,items])=><Button key={supplier} variant="outline" onClick={()=>void copyOrder(supplier,items)}><Copy className="size-4"/>نسخ طلبية للمورد: {supplier}</Button>)}</div>}<div className="mt-3 flex flex-wrap items-end gap-3">
+    </div>{supplierOrders.length>0&&<div className="mt-3 flex flex-wrap gap-3 rounded-xl bg-warn-bg p-3">{supplierOrders.map(([supplier,items])=>{const supplierId=(items[0]?.supplierId as number)||null;return <div key={supplier} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface/80 p-1.5 border border-border"><Button variant="outline" onClick={()=>void copyOrder(supplier,items)}><Copy className="size-4"/>نسخ طلبية للمورد: {supplier}</Button>{supplierId&&<Button variant="pay" onClick={async()=>{try{const draft=await api<SuggestedPurchaseDraft>(`/api/purchases/suggested-draft/${supplierId}`);sessionStorage.setItem('pending_purchase_draft',JSON.stringify(draft));onNavigate('purchases')}catch(e){alert(e instanceof Error?e.message:'تعذر إنشاء مسودة الشراء')}}}><PackagePlus className="size-4"/>إنشاء مسودة فاتورة شراء</Button>}</div>})}</div>}<div className="mt-3 flex flex-wrap items-end gap-3">
       {id==='profit-loss'&&<Field label="التجميع"><select className={SELECT} value={group} onChange={e=>setGroup(e.target.value as 'daily'|'monthly')}><option value="daily">يومي</option><option value="monthly">شهري</option></select></Field>}
       {id==='audit'&&<><Field label="المستخدم"><select className={SELECT} value={userId} onChange={e=>setUserId(e.target.value)}><option value="">الكل</option>{users.data?.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field><Field label="نوع الإجراء"><Input className="h-11 w-52" value={action} onChange={e=>setAction(e.target.value)} placeholder="مثال: invoice.void"/></Field></>}
       {id==='item-movement'&&<Field label="الصنف"><select className={SELECT} value={productId} onChange={e=>setProductId(e.target.value)}><option value="">كل الأصناف</option>{products.data?.map(x=><option key={x.id} value={x.id}>{x.code} · {x.name}</option>)}</select></Field>}

@@ -5,7 +5,7 @@ import { exportStatement } from '../services/excel';
 import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
 import { createCustomer, createSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
-import { getPurchaseDetail, listPurchases, postPurchase, postPurchaseReturn } from '../services/purchases';
+import { getPurchaseDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
 
 const id = z.object({ id: z.coerce.number().int() });
@@ -105,6 +105,11 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   r.get('/api/purchases', async (req) => {
     requireOwner(req);
     return listPurchases(db, z.object({ supplierId: z.coerce.number().int().optional(), from: date.optional(), to: date.optional() }).parse(req.query));
+  });
+  r.get('/api/purchases/suggested-draft/:supplierId', async (req) => {
+    requireOwner(req);
+    const { supplierId } = z.object({ supplierId: z.coerce.number().int() }).parse(req.params);
+    return getSuggestedPurchaseDraft(db, supplierId);
   });
   r.get('/api/purchases/:id', async (req) => {
     requireOwner(req);

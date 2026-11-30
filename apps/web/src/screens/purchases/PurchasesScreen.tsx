@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, PackagePlus, RotateCcw, Save, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
 import { Button } from '@/components/ui/button';
@@ -10,7 +10,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, dateText, shekel } from '@/lib/format';
-import type { PaymentMethod, ProductDetail, ProductRow, Supplier } from '@/lib/types';
+import type { PaymentMethod, ProductDetail, ProductRow, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -80,6 +80,36 @@ function PurchaseForm() {
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<{ number: number; total: number; paid: number; costChanges: CostChange[] } | null>(null);
   const [formKey, setFormKey] = useState(0);
+
+  useEffect(() => {
+    const raw = sessionStorage.getItem('pending_purchase_draft');
+    if (!raw) return;
+    sessionStorage.removeItem('pending_purchase_draft');
+    try {
+      const draft = JSON.parse(raw) as SuggestedPurchaseDraft;
+      if (draft.supplierId) setSupplierId(String(draft.supplierId));
+      if (Array.isArray(draft.lines) && draft.lines.length > 0) {
+        void Promise.all(
+          draft.lines.map(async (l) => {
+            const d = await api<ProductDetail>(`/api/products/${l.productId}`);
+            return {
+              key: Date.now() + Math.random(),
+              product: d,
+              unitId: l.unitId,
+              qty: String(l.suggestedQty),
+              cost: toText(l.lastCostAgorot),
+              isBonus: false,
+              expiry: '',
+            };
+          })
+        ).then((newLines) => {
+          setLines(newLines);
+        });
+      }
+    } catch (e) {
+      console.error('Failed to parse pending purchase draft', e);
+    }
+  }, []);
 
   const add = async (p: ProductRow) => {
     const d = await api<ProductDetail>(`/api/products/${p.id}`);
