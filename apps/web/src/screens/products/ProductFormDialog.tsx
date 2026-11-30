@@ -198,8 +198,18 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
         const factor = Number(u.factor);
         if (!u.name.trim()) throw new Error('اسم الوحدة مطلوب');
         if (!Number.isSafeInteger(factor) || factor < 1) throw new Error(`عدد حبات "${u.name}" يجب أن يكون عدداً صحيحاً ≥ 1`);
-        const prices = [u.retail, u.wholesale, u.superWholesale].map(parsePrice);
-        if (prices.some((p) => p === null)) throw new Error(`أسعار "${u.name}" غير صالحة (بالشيكل، خانتان عشريتان)`);
+        const unitLabel = u.name.trim();
+        if (!u.retail.trim()) throw new Error(`اكتب سعر البيع المفرق للوحدة "${unitLabel}"`);
+        const retail = parsePrice(u.retail);
+        if (retail === null) throw new Error(`سعر المفرق للوحدة "${unitLabel}" غير صالح (رقم بالشيكل، خانتان عشريتان كحد أقصى)`);
+        // Wholesale / special left empty = same as retail, so the owner doesn't type one price three times.
+        const tierPrice = (t: string, label: string) => {
+          if (!t.trim()) return retail;
+          const p = parsePrice(t);
+          if (p === null) throw new Error(`سعر ${label} للوحدة "${unitLabel}" غير صالح (رقم بالشيكل، خانتان عشريتان كحد أقصى)`);
+          return p;
+        };
+        const prices = [retail, tierPrice(u.wholesale, 'الجملة'), tierPrice(u.superWholesale, 'الخاص')];
         const pend = u.pending.trim();
         return {
           id: u.id,
@@ -323,6 +333,8 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
                       dir="ltr"
                       inputMode="decimal"
                       value={u.wholesale}
+                      placeholder={u.retail.trim() || undefined}
+                      title="فارغ = نفس سعر المفرق"
                       onChange={(e) => patch(u.key, { wholesale: e.target.value })}
                     />
                   </td>
@@ -332,6 +344,8 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
                       dir="ltr"
                       inputMode="decimal"
                       value={u.superWholesale}
+                      placeholder={u.retail.trim() || undefined}
+                      title="فارغ = نفس سعر المفرق"
                       onChange={(e) => patch(u.key, { superWholesale: e.target.value })}
                     />
                   </td>
