@@ -302,3 +302,45 @@ describe('validation errors name the field', () => {
     expect(r.json().error.message).toBe('بيانات غير صالحة: السطر 2 ← تاريخ الصلاحية');
   });
 });
+
+describe('fractional purchase quantities and the autosaved purchase form', () => {
+  const unitOf = (product: string, factor: number) =>
+    one<{ productId: number; unitId: number }>(`SELECT p.id productId, u.id unitId FROM products p JOIN product_units u ON u.product_id=p.id WHERE p.name=? AND u.factor=?`, product, factor);
+  const stock = (pid: number) => one<{ q: number; v: number }>(`SELECT stock_qty q, stock_value v FROM products WHERE id=?`, pid);
+
+  it('posts 1.5 cartons of 12 as 18 pieces with the exact typed total, reconciling stock and supplier', async () => {
+    const tide = unitOf('مسحوق غسيل تايد يدوي 1 كغ', 12);
+    const base = unitOf('مسحوق غسيل تايد يدوي 1 كغ', 1);
+    const before = stock(tide.productId);
+    const balBefore = one<{ b: number }>(`SELECT COALESCE(SUM(credit-debit),0) b FROM party_ledger WHERE party_type='supplier' AND party_id=?`, supp(SUPPLIER_A)).b;
+    // 1.5 × 370.01 = 555.015 → 555.02 (half-up); 18 pieces
+    const r = await call(owner, 'POST', '/api/purchases', { supplierId: supp(SUPPLIER_A), lines: [{ ...tide, qty: 1.5, unitCost: 37001 }] });
+    expect(r.statusCode).toBe(200);
+    const body = r.json();
+    expect(body.total).toBe(55502);
+    // 55502 over 18 pieces = 8 × 30.84 + 10 × 30.83 (exact, satisfies total = qty × unitCost)
+    expect(body.purchase.items.map((i: { unitId: number; factor: number; qty: number; unitCost: number; total: number }) => [i.unitId, i.factor, i.qty, i.unitCost, i.total]))
+      .toEqual([[base.unitId, 1, 8, 3084, 24672], [base.unitId, 1, 10, 3083, 30830]]);
+    expect(stock(tide.productId)).toEqual({ q: before.q + 18, v: before.v + 55502 });
+    const balAfter = one<{ b: number }>(`SELECT COALESCE(SUM(credit-debit),0) b FROM party_ledger WHERE party_type='supplier' AND party_id=?`, supp(SUPPLIER_A)).b;
+    expect(balAfter - balBefore).toBe(55502);
+  });
+
+  it('refuses a fraction that is not a whole number of pieces', async () => {
+    const tide = unitOf('مسحوق غسيل تايد يدوي 1 كغ', 12);
+    const r = await call(owner, 'POST', '/api/purchases', { supplierId: supp(SUPPLIER_A), lines: [{ ...tide, qty: 1.3, unitCost: 10000 }] });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.code).toBe('purchase.fraction');
+  });
+
+  it('autosaves the unposted purchase form per owner and clears it once the invoice is posted', async () => {
+    const tide = unitOf('مسحوق غسيل تايد يدوي 1 كغ', 12);
+    expect((await call(owner, 'GET', '/api/purchases/draft')).json()).toBeNull();
+    const draft = { supplierId: String(supp(SUPPLIER_A)), invoiceNo: 'X-1', date: '2026-11-30', discount: '', lines: [{ ...tide, qty: '1.5', cost: '370', isBonus: false, expiry: '' }] };
+    expect((await call(owner, 'PUT', '/api/purchases/draft', draft)).statusCode).toBe(200);
+    expect((await call(cashier, 'GET', '/api/purchases/draft')).statusCode).toBe(403);
+    expect((await call(owner, 'GET', '/api/purchases/draft')).json()).toMatchObject(draft);
+    await call(owner, 'POST', '/api/purchases', { supplierId: supp(SUPPLIER_A), lines: [{ ...tide, qty: 1, unitCost: 100 }] });
+    expect((await call(owner, 'GET', '/api/purchases/draft')).json()).toBeNull();
+  });
+});

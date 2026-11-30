@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, PackagePlus, Plus, RotateCcw, Save, Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,7 @@ import { Badge, Select, stopEnter, Tabs } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
-import { cn, dateText, shekel } from '@/lib/format';
+import { cn, dateText, shekel, timeText } from '@/lib/format';
 import type { PaymentMethod, ProductDetail, ProductRow, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 import { ProductFormDialog } from '../products/ProductFormDialog';
@@ -54,6 +54,15 @@ export function PurchasesScreen() {
 
 // ------------------------------------------------------------------ new purchase
 
+/** Shape of the autosaved, not-yet-posted purchase form (GET/PUT /api/purchases/draft). */
+interface PurchaseFormDraftData {
+  supplierId: string;
+  invoiceNo: string;
+  date: string;
+  discount: string;
+  lines: { productId: number; unitId: number; qty: string; cost: string; isBonus: boolean; expiry: string }[];
+}
+
 interface Line {
   key: number;
   product: ProductDetail;
@@ -84,6 +93,72 @@ function PurchaseForm() {
   const [formKey, setFormKey] = useState(0);
   const [creatingProduct, setCreatingProduct] = useState(false);
   const [smartImportOpen, setSmartImportOpen] = useState(false);
+
+  // ---- crash safety: the typed invoice is autosaved in the database and restored on return
+  const [fromSuggestion] = useState(() => !!sessionStorage.getItem('pending_purchase_draft'));
+  const [restored, setRestored] = useState(false); // autosave starts only after the saved draft was loaded
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+  const draftBody = () => ({
+    supplierId, invoiceNo: invoiceNo.slice(0, 40), date: date.slice(0, 10), discount: discount.slice(0, 20),
+    lines: lines.map((l) => ({ productId: l.product.id, unitId: l.unitId, qty: l.qty.slice(0, 20), cost: l.cost.slice(0, 20), isBonus: l.isBonus, expiry: l.expiry.slice(0, 10) })),
+  });
+  const latestDraft = useRef<ReturnType<typeof draftBody> | null>(null);
+  const posting = useRef(false); // no autosave while the invoice is being posted (it would resurrect it)
+  latestDraft.current = restored ? draftBody() : null;
+
+  useEffect(() => {
+    if (fromSuggestion) { setRestored(true); return; }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const d = await api<(PurchaseFormDraftData & { savedAt: number }) | null>('/api/purchases/draft');
+        if (cancelled || !d) return;
+        const restoredLines = (await Promise.all(d.lines.map(async (l, i): Promise<Line | null> => {
+          try {
+            const p = await api<ProductDetail>(`/api/products/${l.productId}`);
+            if (!p.units.some((u) => u.id === l.unitId)) return null;
+            return { key: Date.now() + i + Math.random(), product: p, unitId: l.unitId, qty: l.qty, cost: l.cost, isBonus: l.isBonus, expiry: l.expiry };
+          } catch { return null; } // product deleted meanwhile
+        }))).filter((x): x is Line => x !== null);
+        if (cancelled) return;
+        setSupplierId(d.supplierId);
+        setInvoiceNo(d.invoiceNo);
+        if (d.date) setDate(d.date);
+        setDiscount(d.discount);
+        setLines(restoredLines);
+        if (restoredLines.length > 0) setRestoredNotice(`تم استرجاع فاتورة لم تُحفظ بعد (${restoredLines.length} صنف) — آخر تعديل ${dateText(iso(new Date(d.savedAt)))} ${timeText(d.savedAt)}`);
+      } catch { /* no draft or offline server: start empty */ } finally {
+        if (!cancelled) setRestored(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [fromSuggestion]);
+
+  // Debounced autosave on every edit…
+  useEffect(() => {
+    if (!restored) return;
+    const t = setTimeout(() => {
+      if (posting.current) return;
+      void api('/api/purchases/draft', { method: 'PUT', body: draftBody() }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restored, supplierId, invoiceNo, date, discount, lines]);
+  // …and an immediate save when leaving the screen (tab switch), so the last keystrokes are kept.
+  useEffect(() => () => {
+    if (latestDraft.current && !posting.current) void api('/api/purchases/draft', { method: 'PUT', body: latestDraft.current }).catch(() => {});
+  }, []);
+
+  const startNewInvoice = () => {
+    setLines([]);
+    setInvoiceNo('');
+    setDiscount('');
+    setSupplierId('');
+    setDate(iso(new Date()));
+    setRestoredNotice(null);
+    setError(undefined);
+    void api('/api/purchases/draft', { method: 'DELETE' }).catch(() => {});
+  };
 
   useEffect(() => {
     const raw = sessionStorage.getItem('pending_purchase_draft');
@@ -122,7 +197,7 @@ function PurchaseForm() {
     setLines((ls) => [...ls, { key: Date.now(), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
   };
   const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
-  const lineTotal = (l: Line) => (parse(l.cost) ?? 0) * (Number(l.qty) || 0);
+  const lineTotal = (l: Line) => Math.round((parse(l.cost) ?? 0) * (Number(l.qty) || 0));
   const subtotal = lines.reduce((a, l) => a + lineTotal(l), 0);
   const disc = parse(discount) ?? 0;
   const total = subtotal - disc;
@@ -131,13 +206,21 @@ function PurchaseForm() {
   const save = useMutation({
     mutationFn: () => {
       if (!supplierId) throw new Error('اختر المورد');
+      posting.current = true;
       if (lines.length === 0) throw new Error('أضف أصنافاً');
       const body = {
         supplierId: Number(supplierId), supplierInvoiceNo: invoiceNo || undefined, date, discount: disc, payments: pay.lines,
         lines: lines.map((l) => {
-          const qty = Number(l.qty);
+          const qty = Number(l.qty.trim());
           const cost = parse(l.cost);
-          if (!Number.isSafeInteger(qty) || qty < 1) throw new Error(`كمية غير صالحة في "${l.product.name}"`);
+          const unit = l.product.units.find((u) => u.id === l.unitId)!;
+          if (!l.qty.trim() || !Number.isFinite(qty) || qty <= 0 || !/^\d+(\.\d{1,3})?$/.test(l.qty.trim())) {
+            throw new Error(`كمية غير صالحة في "${l.product.name}" (رقم موجب، مثل 2 أو 1.5)`);
+          }
+          // A fraction is fine as long as it is a whole number of pieces (1.5 × 24 = 36).
+          if (!Number.isInteger(qty) && Math.abs(Math.round(qty * unit.factor) - qty * unit.factor) > 1e-9) {
+            throw new Error(`الكمية ${qty} ${unit.name} في "${l.product.name}" لا تساوي عدداً صحيحاً من الحبات (${unit.name} = ${unit.factor} حبة)`);
+          }
           if (cost === null) throw new Error(`سعر شراء غير صالح في "${l.product.name}"`);
           if (l.product.trackExpiry && !l.expiry) throw new Error(`أدخل تاريخ صلاحية "${l.product.name}"`);
           return { productId: l.product.id, unitId: l.unitId, qty, unitCost: cost, isBonus: l.isBonus, expiryDate: l.expiry || null };
@@ -147,8 +230,10 @@ function PurchaseForm() {
       if (pay.totalIls > total) throw new Error('المدفوع أكبر من إجمالي الفاتورة');
       return api<{ number: number; total: number; paid: number; costChanges: CostChange[] }>('/api/purchases', { body });
     },
+    onSettled: () => { posting.current = false; },
     onSuccess: (r) => {
       setResult(r);
+      setRestoredNotice(null);
       setLines([]);
       setDiscount('');
       setInvoiceNo('');
@@ -161,6 +246,15 @@ function PurchaseForm() {
 
   return (
     <div className="space-y-4" onKeyDown={stopEnter}>
+      {restoredNotice && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/40 bg-warn-bg px-4 py-3 font-bold text-warn">
+          <span>{restoredNotice}</span>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setRestoredNotice(null)}>متابعة الفاتورة</Button>
+            <Button variant="danger" onClick={startNewInvoice}>تفريغها وبدء فاتورة جديدة</Button>
+          </div>
+        </div>
+      )}
       <Card className="p-4">
         <div className="grid grid-cols-4 gap-4">
           <div className="col-span-2">
@@ -217,7 +311,7 @@ function PurchaseForm() {
                       {l.product.units.map((u) => <option key={u.id} value={u.id}>{u.name}{u.factor > 1 ? ` ×${u.factor}` : ''}</option>)}
                     </Select>
                   </td>
-                  <td className="px-2 py-2"><Input className="h-11 w-24 text-right" dir="ltr" inputMode="numeric" value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} /></td>
+                  <td className="px-2 py-2"><Input className="h-11 w-24 text-right" dir="ltr" inputMode="decimal" value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} /></td>
                   <td className="px-2 py-2"><Input className={cn('h-11 w-32 text-right num', cost === null && 'border-danger', higher && 'border-warn')} dir="ltr" inputMode="decimal" value={l.cost} disabled={l.isBonus} onChange={(e) => patch(l.key, { cost: e.target.value })} /><label className="mt-2 flex items-center gap-2 whitespace-nowrap font-bold"><input type="checkbox" checked={l.isBonus} onChange={(e) => patch(l.key, { isBonus: e.target.checked, cost: e.target.checked ? '0.00' : hint.last !== null ? toText(hint.last) : '' })} />بونص / مجاني</label></td>
                   <td className="px-2 py-2 text-sm">
                     <div>آخر شراء: <b className="num">{hint.last !== null ? shekel(hint.last) : '—'}</b></div>

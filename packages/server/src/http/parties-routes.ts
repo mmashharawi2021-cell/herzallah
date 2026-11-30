@@ -5,7 +5,10 @@ import { exportStatement } from '../services/excel';
 import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
 import { createCustomer, createSupplier, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
-import { getPurchaseDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn } from '../services/purchases';
+import {
+  clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
+  savePurchaseFormDraft,
+} from '../services/purchases';
 import { requireOwner } from './catalog-routes';
 
 const id = z.object({ id: z.coerce.number().int() });
@@ -125,10 +128,33 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     const b = z.object({
       supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
       notes: z.string().max(500).optional(), payments: payments.default([]),
-      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().int().positive(), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
+      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().positive().max(1_000_000), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
     }).parse(req.body);
     const res = postPurchase(db, { ...b, userId: req.user!.id });
+    clearPurchaseFormDraft(db, req.user!.id); // the typed invoice is now a posted document
     return { ...res, purchase: getPurchaseDetail(db, res.id) };
+  });
+  // Unsaved purchase form, autosaved while typing (crash safety, like the POS drafts).
+  r.get('/api/purchases/draft', async (req) => {
+    requireOwner(req);
+    return getPurchaseFormDraft(db, req.user!.id);
+  });
+  r.put('/api/purchases/draft', async (req) => {
+    requireOwner(req);
+    const text = (max: number) => z.string().max(max);
+    const d = z.object({
+      supplierId: text(20), invoiceNo: text(40), date: text(10), discount: text(20),
+      lines: z.array(z.object({
+        productId: z.number().int(), unitId: z.number().int(), qty: text(20), cost: text(20), isBonus: z.boolean(), expiry: text(10),
+      })).max(500),
+    }).parse(req.body);
+    savePurchaseFormDraft(db, req.user!.id, d);
+    return { ok: true };
+  });
+  r.delete('/api/purchases/draft', async (req) => {
+    requireOwner(req);
+    clearPurchaseFormDraft(db, req.user!.id);
+    return { ok: true };
   });
   r.post('/api/purchase-returns', async (req) => {
     requireOwner(req);

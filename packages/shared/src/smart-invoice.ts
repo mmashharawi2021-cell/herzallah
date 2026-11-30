@@ -160,8 +160,9 @@ export function parseSmartInvoiceJson(rawInput: string): SmartInvoicePayload {
     packSize = Math.round(packSize);
 
     let qty = Number(it.qty ?? it.quantity ?? it.count ?? it['الكمية'] ?? 1);
-    if (!Number.isFinite(qty) || qty < 1) qty = 1;
-    qty = Math.round(qty);
+    // Fractions are allowed (1.5 كرتونة); keep at most 3 decimals, like the purchase screen.
+    if (!Number.isFinite(qty) || qty <= 0) qty = 1;
+    qty = Math.round(qty * 1000) / 1000;
 
     let unitPrice = Number(it.unitPrice ?? it.price ?? it.cost ?? it['سعر الشراء'] ?? it['السعر'] ?? 0);
     if (!Number.isFinite(unitPrice) || unitPrice < 0) unitPrice = 0;

@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { allocate, assertAgorot, lineTotal, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
-import { productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, suppliers } from '../db/schema';
+import { productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
 import { getOpenSession, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
@@ -16,6 +16,40 @@ export interface PurchaseLineInput {
   /** Free supplier quantity: enters stock at zero value without replacing the last paid purchase cost. */
   isBonus?: boolean;
   expiryDate?: string | null;
+}
+
+/**
+ * A fractional quantity of a pack unit (e.g. 1.5 كرتونة of 24 = 36 حبة). Quantities are integers in the
+ * database, so the line is posted in the product's base unit. Its total is exactly what was typed
+ * (unitCost × qty, half-up to the agora). Because a DB check requires total = qty × unitCost and that total
+ * rarely divides evenly by the pieces, it is split into at most two base-unit lines whose per-piece costs
+ * differ by one agora (e.g. 555.00 for 36 = 24 × 15.42 + 12 × 15.41) — no residue, nothing lost.
+ */
+function fractionalLine(
+  tx: DbLike,
+  l: PurchaseLineInput,
+  unit: { id: number; name: string; factor: number },
+) {
+  if (!(l.qty > 0) || !Number.isFinite(l.qty)) throw new BusinessError('الكمية غير صالحة', 'purchase.qty');
+  // qty has at most 3 decimals (validated at the route); work in thousandths to stay exact.
+  const milli = Math.round(l.qty * 1000);
+  if (Math.abs(milli - l.qty * 1000) > 1e-6) throw new BusinessError('الكمية: ثلاث خانات عشرية كحد أقصى', 'purchase.qty');
+  const baseMilli = milli * unit.factor;
+  if (baseMilli % 1000 !== 0) {
+    throw new BusinessError(
+      `الكمية ${l.qty} ${unit.name} لا تساوي عدداً صحيحاً من الحبات (${unit.name} = ${unit.factor} حبة). اختر كمية أخرى أو وحدة أصغر.`,
+      'purchase.fraction',
+    );
+  }
+  const baseQty = baseMilli / 1000;
+  const base = tx.select().from(productUnits).where(and(eq(productUnits.productId, l.productId), eq(productUnits.factor, 1))).get();
+  if (!base) throw new BusinessError('الصنف بلا وحدة أساسية', 'product.base_unit');
+  const total = mulDivRound(l.unitCost, milli, 1000);
+  assertAgorot(total, 'إجمالي السطر');
+  const low = Math.floor(total / baseQty);
+  const extra = total - low * baseQty; // pieces that cost one agora more
+  const piece = (qty: number, unitCost: number) => ({ ...l, unitId: base.id, factor: 1, qty, baseQty: qty, unitCost, total: qty * unitCost });
+  return extra === 0 ? [piece(baseQty, low)] : [piece(extra, low + 1), piece(baseQty - extra, low)];
 }
 
 /**
@@ -41,8 +75,11 @@ export function postPurchase(
       const unit = loadUnit(tx, l.productId, l.unitId);
       assertAgorot(l.unitCost, 'سعر الشراء');
       if (l.isBonus && l.unitCost !== 0) throw new BusinessError('سطر البونص يجب أن تكون تكلفته صفراً', 'purchase.bonus_cost');
-      return { ...l, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor), total: lineTotal(l.unitCost, l.qty) };
-    });
+      if (Number.isInteger(l.qty)) {
+        return [{ ...l, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor), total: lineTotal(l.unitCost, l.qty) }];
+      }
+      return fractionalLine(tx, l, unit);
+    }).flat();
     const subtotal = sum(lines.map((l) => l.total));
     const discount = input.discount ?? 0;
     if (discount < 0 || discount > subtotal) throw new BusinessError('خصم الشراء غير صالح', 'purchase.discount');
@@ -279,4 +316,37 @@ export function getSuggestedPurchaseDraft(db: DbLike, supplierId: number): Sugge
     supplierName: supplier.name,
     lines,
   };
+}
+
+// ---------------------------------------------------------------- unsaved purchase form (crash safety)
+
+/** What the purchase screen is typing, saved as-is so an unposted invoice survives a tab switch or crash. */
+export interface PurchaseFormDraft {
+  supplierId: string;
+  invoiceNo: string;
+  date: string;
+  discount: string;
+  lines: { productId: number; unitId: number; qty: string; cost: string; isBonus: boolean; expiry: string }[];
+}
+
+const draftKey = (userId: number) => `purchase.form_draft.${userId}`;
+
+export function getPurchaseFormDraft(db: DbLike, userId: number): (PurchaseFormDraft & { savedAt: number }) | null {
+  const row = db.select().from(settings).where(eq(settings.key, draftKey(userId))).get();
+  if (!row || !row.value || typeof row.value !== 'object') return null;
+  return { ...(row.value as PurchaseFormDraft), savedAt: row.updatedAt };
+}
+
+export function savePurchaseFormDraft(db: DbLike, userId: number, draft: PurchaseFormDraft) {
+  const now = Date.now();
+  if (draft.lines.length === 0 && !draft.supplierId && !draft.invoiceNo && !draft.discount) {
+    clearPurchaseFormDraft(db, userId);
+    return;
+  }
+  db.insert(settings).values({ key: draftKey(userId), value: draft, updatedAt: now })
+    .onConflictDoUpdate({ target: settings.key, set: { value: draft, updatedAt: now } }).run();
+}
+
+export function clearPurchaseFormDraft(db: DbLike, userId: number) {
+  db.delete(settings).where(eq(settings.key, draftKey(userId))).run();
 }

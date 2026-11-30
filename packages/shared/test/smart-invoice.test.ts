@@ -231,3 +231,10 @@ describe('smart-invoice', () => {
     });
   });
 });
+
+describe('fractional quantities', () => {
+  it('keeps a fractional qty such as 1.5 cartons instead of rounding it', () => {
+    const res = parseSmartInvoiceJson(JSON.stringify({ items: [{ name: 'شامبو', packSize: 24, qty: 1.5, unitPrice: 370 }, { name: 'بانتين', packSize: 24, qty: 0.5, unitPrice: 332 }] }));
+    expect(res.items.map((i) => i.qty)).toEqual([1.5, 0.5]);
+  });
+});
