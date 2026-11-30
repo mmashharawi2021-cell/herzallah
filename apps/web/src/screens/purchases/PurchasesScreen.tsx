@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, PackagePlus, Plus, RotateCcw, Save, X } from 'lucide-react';
+import { AlertTriangle, PackagePlus, Plus, RotateCcw, Save, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
@@ -13,6 +13,7 @@ import { cn, dateText, shekel } from '@/lib/format';
 import type { PaymentMethod, ProductDetail, ProductRow, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 import { ProductFormDialog } from '../products/ProductFormDialog';
+import { SmartPurchaseImportModal } from './SmartPurchaseImportModal';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const toText = (a: number) => formatShekel(a).replace(/,/g, '');
@@ -82,6 +83,7 @@ function PurchaseForm() {
   const [result, setResult] = useState<{ number: number; total: number; paid: number; costChanges: CostChange[] } | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [creatingProduct, setCreatingProduct] = useState(false);
+  const [smartImportOpen, setSmartImportOpen] = useState(false);
 
   useEffect(() => {
     const raw = sessionStorage.getItem('pending_purchase_draft');
@@ -179,6 +181,15 @@ function PurchaseForm() {
           <div className="min-w-[300px] flex-1">
             <ProductPicker onPick={(p) => void add(p)} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" />
           </div>
+          <Button
+            type="button"
+            size="lg"
+            variant="outline"
+            onClick={() => setSmartImportOpen(true)}
+            className="shrink-0 gap-2 border-primary/30 text-primary hover:bg-primary/5"
+          >
+            <Sparkles className="size-5 text-amber-500" /> استيراد فاتورة ذكي (لصق)
+          </Button>
           <Button type="button" size="lg" onClick={() => setCreatingProduct(true)} className="shrink-0">
             <Plus className="size-5" /> صنف جديد
           </Button>
@@ -241,6 +252,18 @@ function PurchaseForm() {
       </div>
 
       {result && <CostChangesDialog result={result} onClose={() => setResult(null)} />}
+      {smartImportOpen && (
+        <SmartPurchaseImportModal
+          onClose={() => setSmartImportOpen(false)}
+          existingSuppliers={suppliers.data ?? []}
+          onImport={({ supplierId: sId, invoiceNo: invNo, date: d, lines: importedLines }) => {
+            setSupplierId(sId);
+            if (invNo) setInvoiceNo(invNo);
+            if (d) setDate(d);
+            setLines((prev) => [...prev, ...importedLines]);
+          }}
+        />
+      )}
       {creatingProduct && (
         <ProductFormDialog
           onClose={() => setCreatingProduct(false)}

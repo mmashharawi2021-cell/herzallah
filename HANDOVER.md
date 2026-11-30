@@ -1,7 +1,7 @@
 # HANDOVER — Herzallah POS v1.2.1 (complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **134 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
+where it lives, how it behaves, and exactly what is left. **148 tests pass across 18 test files, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -211,7 +211,7 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
   - In `apps/desktop/package.json`: added `"release:github": "electron-builder --win nsis --publish always"` and `"package:win": "electron-builder --win nsis --publish never"`.
   - Bumped version to `1.2.0` across all workspace packages and UI dialogs.
 
-### 6.9 Release v1.2.1 — Simplified Product Form, Purchase Cost Entry & In-Purchase Item Creation (complete)
+### 6.9 Release v1.2.1 — Simplified Product Form, Purchase Cost Entry & Offline Smart Invoice Paste Import (complete)
 - **Merchant-Friendly Terminology in Product Form (`ProductFormDialog.tsx`)**:
   - Replaced technical labels with familiar Gaza merchant terms:
     - `المعامل` → **`عدد الحبات بداخلها`** with live helper hint (e.g. `= 12 حبة`).
@@ -229,7 +229,20 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - **In-Purchase Quick Item Creation (`PurchasesScreen.tsx`)**:
   - Added a `+ صنف جديد` shortcut button directly in the purchase invoice entry bar.
   - Opens `ProductFormDialog`, saves the item, and immediately inserts it into the active invoice lines with its default purchase unit and pre-filled cost, without losing the supplier, invoice number, or other entered lines.
-- **Version Bump**: Workspace version updated to `1.2.1`.
+- **100% Offline Smart Purchase Invoice Paste Import (`استيراد فاتورة ذكي`)**:
+  - `packages/shared/src/smart-invoice.ts`:
+    - Pure offline parser `parseSmartInvoiceJson`: extracts JSON from raw text, markdown code blocks (````json ... ````), or conversational outputs, with flexible key aliases in Arabic and English, sanitizing numbers, quantities, dates (DD/MM/YYYY to YYYY-MM-DD), and bonus items.
+    - Tailored Arabic AI prompt generator (`getSmartInvoiceAIPrompt()`): allows the merchant to copy a complete prompt with one click to use with ChatGPT or Gemini reading photos of physical supplier invoices.
+    - Pure offline supplier matcher (`matchSupplier`): matches by normalized Arabic text, token sets, and substring inclusion.
+    - Pure offline item/unit matcher (`matchSmartInvoiceItem`): matches existing catalog items by barcode, product code, normalized name, or tokens, and selects the matching unit by pack size or unit name.
+  - Interactive Review & Import Modal (`apps/web/src/screens/purchases/SmartPurchaseImportModal.tsx`):
+    - Accessible via "استيراد فاتورة ذكي (لصق)" in `PurchasesScreen.tsx`.
+    - Shows parsed invoice details, supplier registration status (with inline creation if new), and a table of items.
+    - Matched items display catalog matches with badges; unmatched items provide editable fields for product name, unit name, pack size (`عدد الحبات بداخلها`), and selling price (`سعر بيع الحبة مفرق ₪`).
+    - One-click confirmation batch-creates new suppliers (`POST /api/suppliers`), batch-creates new products with multi-units and default purchase costs (`POST /api/products`), and populates the active purchase invoice with all lines ready for saving.
+- **Version Bump & Packaging**:
+  - Workspace version updated to `1.2.1`.
+  - Windows NSIS installer packaged: `Herzallah-POS-Setup-1.2.1.exe`, `Herzallah-POS-Setup-1.2.1.exe.blockmap`, and `latest.yml` in `apps/desktop/release/`.
 
 ## 7. Gotchas learned the hard way
 
