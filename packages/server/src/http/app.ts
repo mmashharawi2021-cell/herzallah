@@ -57,6 +57,31 @@ class PinThrottle {
   }
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  lines: 'السطر', items: 'السطر', units: 'الوحدة', payments: 'الدفعة',
+  supplierId: 'المورد', customerId: 'العميل', productId: 'الصنف', unitId: 'الوحدة', qty: 'الكمية',
+  unitCost: 'سعر الشراء', unitPrice: 'السعر', expiryDate: 'تاريخ الصلاحية', date: 'التاريخ', discount: 'الخصم',
+  supplierInvoiceNo: 'رقم فاتورة المورد', amount: 'المبلغ', rateMicro: 'سعر الصرف', reference: 'رقم الحوالة',
+  name: 'الاسم', phone: 'الهاتف', notes: 'الملاحظات', factor: 'عدد الحبات', barcodes: 'الباركود',
+  priceRetail: 'سعر المفرق', priceWholesale: 'سعر الجملة', priceSuperWholesale: 'السعر الخاص', methodId: 'طريقة الدفع',
+};
+
+/** "بيانات غير صالحة: السطر 2 ← تاريخ الصلاحية" — names the exact field instead of a bare generic message. */
+function describeZodIssue(err: ZodError): string {
+  const issue = err.issues[0];
+  if (!issue || issue.path.length === 0) return 'بيانات غير صالحة';
+  const parts: string[] = [];
+  for (let i = 0; i < issue.path.length; i++) {
+    const seg = issue.path[i];
+    if (typeof seg === 'number') {
+      if (parts.length) parts[parts.length - 1] += ` ${seg + 1}`;
+      continue;
+    }
+    parts.push(FIELD_LABELS[String(seg)] ?? String(seg));
+  }
+  return `بيانات غير صالحة: ${parts.join(' ← ')}`;
+}
+
 export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: BackupManager } = {}): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
   void app.register(cors, {
@@ -77,7 +102,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
       return reply.status(status).send({ error: { code: err.code, message: err.message } });
     }
     if (err instanceof ZodError) {
-      return reply.status(400).send({ error: { code: 'validation', message: 'بيانات غير صالحة', issues: err.issues } });
+      return reply.status(400).send({ error: { code: 'validation', message: describeZodIssue(err), issues: err.issues } });
     }
     app.log.error(err);
     return reply.status(500).send({ error: { code: 'internal', message: 'حدث خطأ غير متوقع' } });

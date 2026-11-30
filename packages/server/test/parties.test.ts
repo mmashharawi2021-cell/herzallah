@@ -290,3 +290,15 @@ describe('deleting a supplier', () => {
     expect(one<{ n: number }>(`SELECT COUNT(*) n FROM party_ledger WHERE party_type='supplier' AND party_id=?`, used!.id).n).toBe(before);
   });
 });
+
+describe('validation errors name the field', () => {
+  it('points at the bad line and field instead of a bare generic message', async () => {
+    const r = await call(owner, 'POST', '/api/purchases', {
+      supplierId: supp(SUPPLIER_A),
+      lines: [{ productId: 1, unitId: 1, qty: 1, unitCost: 100 }, { productId: 1, unitId: 1, qty: 1, unitCost: 100, expiryDate: '30/11/2026' }],
+    });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.code).toBe('validation');
+    expect(r.json().error.message).toBe('بيانات غير صالحة: السطر 2 ← تاريخ الصلاحية');
+  });
+});
