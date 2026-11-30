@@ -1,5 +1,6 @@
 import { formatScaled, parseForeign, parseRate } from '@herzallah/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, Copy, Image as ImageIcon } from 'lucide-react';
 import { useState, type ComponentProps } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
@@ -8,7 +9,8 @@ import { Dialog } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { currencyLabel, dateText, money, timeText } from '@/lib/format';
-import type { Currency, SessionBox, SessionState } from '@/lib/types';
+import type { Currency, Dashboard, SessionBox, SessionState, ShopInfo } from '@/lib/types';
+import { buildShiftDigestText, copyShiftDigestCard, type ShiftDigestCardInput } from '@/lib/whatsapp-card';
 import { CloseDayDialog } from '../SessionGate';
 
 const TYPES: Record<string, string> = {
@@ -130,6 +132,8 @@ const documentNumber = (m: Movement) => m.documentNumber ?? m.docId;
 export function CashScreen() {
   const { user } = useAuth();
   const qc = useQueryClient();
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/api/dashboard') });
   const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session') });
   const sessionId = session.data?.session?.id;
   const movements = useQuery({
@@ -140,13 +144,75 @@ export function CashScreen() {
   const [boxFilter, setBoxFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [selected, setSelected] = useState<Movement>();
+  const [toast, setToast] = useState<string | null>(null);
   const today = session.data;
   const rows = (movements.data ?? []).filter((m) => (!boxFilter || m.methodId === Number(boxFilter)) && (!typeFilter || m.type === typeFilter));
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const getDigestInput = (): ShiftDigestCardInput => {
+    if (!today?.session) throw new Error('لا توجد جلسة نشطة');
+    const cashBox = today.boxes.find((b) => b.kind === 'cash' && b.currency === 'ILS') ?? today.boxes[0];
+    const electronicTransfers = today.boxes
+      .filter((b) => b.kind === 'electronic')
+      .map((b) => ({ name: b.name, amount: b.incoming }));
+    const dailyExpenses = (movements.data ?? [])
+      .filter((m) => m.type === 'expense')
+      .reduce((sum, m) => sum + m.ilsAmount, 0);
+
+    return {
+      shopName: shop.data?.shop?.name ?? 'حرز الله - عالم النظافة',
+      logo: shop.data?.shop?.logo,
+      dateText: dateText(today.session.businessDate),
+      totalSales: dashboard.data?.salesTotal ?? 0,
+      cashCollected: cashBox?.incoming ?? 0,
+      expectedCash: cashBox?.expected ?? 0,
+      cashVariance: null,
+      electronicTransfers,
+      dailyExpenses,
+      estimatedNetProfit: user?.role === 'owner' ? (dashboard.data?.owner?.netProfit ?? null) : null,
+    };
+  };
+
+  const handleCopyCard = async () => {
+    try {
+      await copyShiftDigestCard(getDigestInput());
+      showToast('تم نسخ بطاقة ملخص الوردية كصورة للواتساب بنجاح 📋');
+    } catch (e) {
+      showToast('تعذر نسخ الصورة: ' + (e instanceof Error ? e.message : 'خطأ غير معروف'));
+    }
+  };
+
+  const handleCopyText = async () => {
+    try {
+      const text = buildShiftDigestText(getDigestInput());
+      await navigator.clipboard.writeText(text);
+      showToast('تم نسخ نص ملخص الوردية للواتساب بنجاح 📋');
+    } catch (e) {
+      showToast('تعذر نسخ النص: ' + (e instanceof Error ? e.message : 'خطأ غير معروف'));
+    }
+  };
+
   if (!today?.session) return null;
   return <div className="space-y-5">
+    {toast && (
+      <div className="fixed bottom-6 start-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-2xl bg-slate-900/95 px-5 py-3 text-base font-bold text-teal-300 shadow-2xl backdrop-blur-md">
+        <Check className="size-5 text-teal-400" />
+        <span>{toast}</span>
+      </div>
+    )}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-extrabold">الصندوق <span className="num text-base text-muted">{dateText(today.session.businessDate)}</span></h1>
       <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={() => void handleCopyCard()} title="نسخ ملخص الوردية كصورة للواتساب">
+          <ImageIcon className="size-4" /> نسخ كصورة للواتساب
+        </Button>
+        <Button variant="outline" onClick={() => void handleCopyText()} title="نسخ ملخص الوردية كنص للواتساب">
+          <Copy className="size-4" /> نسخ النص
+        </Button>
         <Button onClick={() => setOperation('expense')}>تسجيل مصروف</Button>
         <Button variant="outline" onClick={() => setOperation('transfer')}>تحويل بين الصناديق</Button>
         {user?.role === 'owner' && <>

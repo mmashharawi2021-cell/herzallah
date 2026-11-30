@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { CalendarClock, Plus, Search } from 'lucide-react';
+import { CalendarClock, Plus, Search, Tag } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button, Kbd } from '@/components/ui/button';
@@ -10,6 +10,7 @@ import { cn, dateText, shekel } from '@/lib/format';
 import type { Category, ProductRow } from '@/lib/types';
 import { ProductDetailDialog } from './ProductDetailDialog';
 import { ProductFormDialog } from './ProductFormDialog';
+import { ShelfLabelsDialog } from './ShelfLabelsDialog';
 
 type Status = 'all' | 'low' | 'expiring' | 'inactive';
 
@@ -21,6 +22,7 @@ export function ProductsList() {
   const [status, setStatus] = useState<Status>('all');
   const [open, setOpen] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
   const search = useRef<HTMLInputElement>(null);
 
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<Category[]>('/api/categories') });
@@ -68,6 +70,9 @@ export function ProductsList() {
           <option value="">كل التصنيفات</option>
           {categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.products})</option>)}
         </Select>
+        <Button size="lg" variant="outline" onClick={() => setLabelsOpen(true)}>
+          <Tag className="size-5" /> ملصقات الرفوف
+        </Button>
         {isOwner && (
           <Button size="lg" onClick={() => setCreating(true)}>
             <Plus className="size-5" /> صنف جديد
@@ -155,6 +160,7 @@ export function ProductsList() {
 
       {open !== null && <ProductDetailDialog productId={open} onClose={() => setOpen(null)} />}
       {creating && <ProductFormDialog onClose={() => setCreating(false)} onSaved={(id) => { setCreating(false); setOpen(id); }} />}
+      {labelsOpen && <ShelfLabelsDialog products={rows} categories={categories.data ?? []} onClose={() => setLabelsOpen(false)} />}
     </div>
   );
 }

@@ -1,14 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, DoorOpen, Lock } from 'lucide-react';
+import { AlertTriangle, Check, Copy, DoorOpen, Image as ImageIcon, Lock } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { formatForeign, parseForeign } from '@herzallah/shared';
+import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, currencyLabel, dateText, money } from '@/lib/format';
 import { closeDayHtml, printHtml } from '@/lib/print';
-import type { Currency, PaymentMethod, SessionState, ShopInfo } from '@/lib/types';
+import type { Currency, Dashboard, PaymentMethod, SessionState, ShopInfo } from '@/lib/types';
+import { buildShiftDigestText, copyShiftDigestCard, type ShiftDigestCardInput } from '@/lib/whatsapp-card';
 
 /** Parses a typed amount in a currency; returns null when invalid, 0 when empty. */
 function parseAmount(text: string, currency: Currency): number | null {
@@ -78,14 +80,60 @@ function OpenDayDialog({ onDone }: { onDone: () => void }) {
 
 /** Close-day dialog shared by the cash screen, header and stale-day gate. */
 export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: SessionState; mandatory?: boolean; onDone: () => void; onCancel?: () => void }) {
+  const { user } = useAuth();
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/api/dashboard') });
   const [values, setValues] = useState<Record<number, string>>({});
   const [error, setError] = useState<string>();
+  const [toast, setToast] = useState<string | null>(null);
   const rows = state.boxes.map((b) => {
     const counted = parseAmount(values[b.methodId] ?? '', b.currency);
     return { b, counted, filled: (values[b.methodId] ?? '').trim() !== '' };
   });
   const ready = rows.every((r) => r.filled && r.counted !== null);
+
+  const getDigest = (): ShiftDigestCardInput => {
+    const cashBox = state.boxes.find((b) => b.kind === 'cash' && b.currency === 'ILS') ?? state.boxes[0];
+    const electronicTransfers = state.boxes
+      .filter((b) => b.kind === 'electronic')
+      .map((b) => ({ name: b.name, amount: b.incoming }));
+    const countedVal = parseAmount(values[cashBox?.methodId ?? 0] ?? '', cashBox?.currency ?? 'ILS');
+    const cashVariance = countedVal !== null && cashBox ? countedVal - cashBox.expected : null;
+
+    return {
+      shopName: shop.data?.shop?.name ?? 'حرز الله - عالم النظافة',
+      logo: shop.data?.shop?.logo,
+      dateText: dateText(state.session!.businessDate),
+      totalSales: dashboard.data?.salesTotal ?? 0,
+      cashCollected: cashBox?.incoming ?? 0,
+      expectedCash: cashBox?.expected ?? 0,
+      cashVariance,
+      electronicTransfers,
+      dailyExpenses: dashboard.data?.owner?.expenses ?? 0,
+      estimatedNetProfit: user?.role === 'owner' ? (dashboard.data?.owner?.netProfit ?? null) : null,
+    };
+  };
+
+  const handleCopyCard = async () => {
+    try {
+      await copyShiftDigestCard(getDigest());
+      setToast('تم نسخ بطاقة ملخص الوردية كصورة للواتساب بنجاح 📋');
+      setTimeout(() => setToast(null), 3500);
+    } catch (e) {
+      setToast('تعذر نسخ الصورة: ' + (e instanceof Error ? e.message : 'خطأ غير معروف'));
+    }
+  };
+
+  const handleCopyText = async () => {
+    try {
+      const text = buildShiftDigestText(getDigest());
+      await navigator.clipboard.writeText(text);
+      setToast('تم نسخ نص ملخص الوردية للواتساب بنجاح 📋');
+      setTimeout(() => setToast(null), 3500);
+    } catch (e) {
+      setToast('تعذر نسخ النص: ' + (e instanceof Error ? e.message : 'خطأ غير معروف'));
+    }
+  };
 
   const close = useMutation({
     mutationFn: () => api<{ boxes: { methodId: number; expected: number; counted: number; variance: number }[] }>(
@@ -142,10 +190,26 @@ export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: 
           })}
         </tbody>
       </table>
+      {toast && (
+        <div className="mb-3 flex items-center gap-2 rounded-xl bg-slate-900/90 px-4 py-2.5 text-sm font-bold text-teal-300">
+          <Check className="size-4 text-teal-400" />
+          <span>{toast}</span>
+        </div>
+      )}
       <div className="mb-4"><ErrorText>{error}</ErrorText></div>
-      <Button size="lg" className="w-full" disabled={!ready || close.isPending} onClick={() => close.mutate()}>
-        <Lock className="size-6" /> إغلاق اليوم
-      </Button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="md" onClick={() => void handleCopyCard()} title="نسخ ملخص الوردية كصورة للواتساب">
+            <ImageIcon className="size-4" /> نسخ كصورة للواتساب
+          </Button>
+          <Button type="button" variant="outline" size="md" onClick={() => void handleCopyText()} title="نسخ ملخص الوردية كنص للواتساب">
+            <Copy className="size-4" /> نسخ النص
+          </Button>
+        </div>
+        <Button size="lg" className="min-w-44" disabled={!ready || close.isPending} onClick={() => close.mutate()}>
+          <Lock className="size-6" /> إغلاق اليوم
+        </Button>
+      </div>
     </Dialog>
   );
 }

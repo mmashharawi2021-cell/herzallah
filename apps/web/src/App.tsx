@@ -1,17 +1,33 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { useTheme } from '@/lib/theme';
 import { AppShell, type ScreenKey } from '@/screens/AppShell';
 import { DashboardScreen } from '@/screens/DashboardScreen';
 import { LoginScreen } from '@/screens/LoginScreen';
-import { PartiesScreen } from '@/screens/parties/PartiesScreen';
 import { PosScreen } from '@/screens/pos/PosScreen';
-import { PurchasesScreen } from '@/screens/purchases/PurchasesScreen';
-import { CashScreen } from '@/screens/cash/CashScreen';
-import { ProductsScreen } from '@/screens/products/ProductsScreen';
 import { SessionGate } from '@/screens/SessionGate';
-import { ReportsScreen } from '@/screens/reports/ReportsScreen';
-import { SettingsScreen } from '@/screens/settings/SettingsScreen';
+
+// Lazy-loaded heavy secondary screens for fast initial bundle & code-splitting
+const PartiesScreen = lazy(() => import('@/screens/parties/PartiesScreen').then((m) => ({ default: m.PartiesScreen })));
+const PurchasesScreen = lazy(() => import('@/screens/purchases/PurchasesScreen').then((m) => ({ default: m.PurchasesScreen })));
+const CashScreen = lazy(() => import('@/screens/cash/CashScreen').then((m) => ({ default: m.CashScreen })));
+const ProductsScreen = lazy(() => import('@/screens/products/ProductsScreen').then((m) => ({ default: m.ProductsScreen })));
+const ReportsScreen = lazy(() => import('@/screens/reports/ReportsScreen').then((m) => ({ default: m.ReportsScreen })));
+const SettingsScreen = lazy(() => import('@/screens/settings/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
+
+function ScreenFallback() {
+  return (
+    <div className="space-y-4 animate-pulse p-2">
+      <div className="h-10 w-48 rounded-xl bg-slate-200 dark:bg-slate-800" />
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="h-32 rounded-2xl bg-slate-100 dark:bg-slate-800/60" />
+        <div className="h-32 rounded-2xl bg-slate-100 dark:bg-slate-800/60" />
+        <div className="h-32 rounded-2xl bg-slate-100 dark:bg-slate-800/60" />
+      </div>
+      <div className="h-80 rounded-2xl bg-slate-100 dark:bg-slate-800/60" />
+    </div>
+  );
+}
 
 export function App() {
   const { user, loading } = useAuth();
@@ -23,15 +39,17 @@ export function App() {
   return (
     <AppShell theme={theme} onToggleTheme={toggle} screen={screen} onNavigate={setScreen}>
       <SessionGate>
-        {screen === 'dashboard' && <DashboardScreen />}
-        {screen === 'pos' && <PosScreen />}
-        {screen === 'products' && <ProductsScreen />}
-        {screen === 'customers' && <PartiesScreen key="customers" kind="customer" />}
-        {screen === 'suppliers' && <PartiesScreen key="suppliers" kind="supplier" />}
-        {screen === 'purchases' && <PurchasesScreen />}
-        {screen === 'cash' && <CashScreen />}
-        {screen === 'reports' && <ReportsScreen onNavigate={setScreen} />}
-        {screen === 'settings' && <SettingsScreen />}
+        <Suspense fallback={<ScreenFallback />}>
+          {screen === 'dashboard' && <DashboardScreen />}
+          {screen === 'pos' && <PosScreen />}
+          {screen === 'products' && <ProductsScreen />}
+          {screen === 'customers' && <PartiesScreen key="customers" kind="customer" />}
+          {screen === 'suppliers' && <PartiesScreen key="suppliers" kind="supplier" />}
+          {screen === 'purchases' && <PurchasesScreen />}
+          {screen === 'cash' && <CashScreen />}
+          {screen === 'reports' && <ReportsScreen onNavigate={setScreen} />}
+          {screen === 'settings' && <SettingsScreen />}
+        </Suspense>
       </SessionGate>
     </AppShell>
   );

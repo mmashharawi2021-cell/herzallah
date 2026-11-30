@@ -1,4 +1,4 @@
-# HANDOVER — Herzallah POS v1.2.0 (Phase 1 complete, 2026-11-30)
+# HANDOVER — Herzallah POS v1.2.0 (complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
 where it lives, how it behaves, and exactly what is left. **134 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
@@ -185,6 +185,31 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
   - `dead-stock` report: lists active items in stock (`qty > 0`) with zero sales over 30, 60, or 90 days. Displays days since last sale, stock quantity, frozen capital value (`qty * WAC`, stripped for cashiers), and nearest batch expiry.
   - `customer-profitability` report (owner-only): ranks retail and wholesale customers by net realized profit (`revenue - COGS`), profit margin %, total revenue, and current debt balance.
 - **Verification**: `packages/server/test/v120-features.test.ts` added; all 134 tests pass across 17 test suites.
+
+### 6.8 Phase 2 of v1.2.0 — WhatsApp Shift Digest, Shelf Price Labels, Quick-Start Guide, Code-Splitting & Release Automation (complete)
+- **WhatsApp Shift Digest Card (`بطاقة ملخص الوردية للواتساب`)**:
+  - Implemented in `apps/web/src/lib/whatsapp-card.ts` (`copyShiftDigestCard` and `buildShiftDigestText`), integrated in both `CashScreen` and `CloseDayDialog`.
+  - Renders a 1080×1080 sleek, high-contrast canvas card (and matching text summary) showing: shop header, date/shift, total sales (₪), cash collected vs. expected cash drawer balance & variance, bank/e-wallet transfers (`بنك فلسطين`, `بال باي`, `جوال باي`), daily expenses (₪), and estimated net profit (₪).
+  - **Strict Cashier Cost Invariant**: Estimated net profit is strictly omitted and hidden when generated from a Cashier session; full-width expense block is rendered instead.
+  - Copies directly to clipboard as PNG (`image/png`) with instant toast confirmation.
+- **Printable Shelf Price Labels (`طباعة ملصقات أسعار الرفوف`)**:
+  - In `ProductsList`, added a "ملصقات الرفوف" action opening `ShelfLabelsDialog`.
+  - Pure SVG vector barcode generator (`apps/web/src/lib/barcode.ts`, Code 128B, zero runtime dependencies) ensures crisp barcode bars at any printer DPI.
+  - Supports two standard label sizes:
+    - `50×30mm`: Thermal sticker labels (single label per page, `@page { size: 50mm 30mm; margin: 0; }`).
+    - `A4`: 3×8 grid sheet (24 labels per page with cut borders).
+  - Displays shop name, Arabic product name, selling unit, barcode SVG + numbers, and bold retail price in Shekels (₪).
+- **Interactive Quick-Start Guide Modal (`دليل الاستخدام السريع`)**:
+  - `QuickStartGuideModal.tsx` provides a tabbed Arabic quick reference covering 4 core workflows:
+    1. نقطة البيع والبيع السريع والباركود (shortcuts F1-F12, quick-pick, below-cost guard, crash safety).
+    2. المشتريات والبونص المجاني وتنبيهات النواقص (zero-cost bonus, FEFO batches, one-click draft purchase from reorder suggestions, WhatsApp orders).
+    3. الصندوق اليومي والديون وسندات القبض والصرف (cash sessions, counting, direct clearing vouchers, WhatsApp shift digest card).
+    4. النسخ الاحتياطي الآمن والتحديثات التلقائية (VACUUM INTO snapshots, AES-256-GCM cloud backup, iOS glass pill auto-updater).
+  - Accessible via header button, footer link, and `AboutDialog`.
+- **Vite Code-Splitting & GitHub Release Automation**:
+  - Heavy secondary screens (`ReportsScreen`, `PurchasesScreen`, `PartiesScreen`, `SettingsScreen`, `ProductsScreen`, `CashScreen`) lazy-loaded via `React.lazy` + `Suspense` with an RTL shimmer skeleton fallback, reducing initial POS bundle size.
+  - In `apps/desktop/package.json`: added `"release:github": "electron-builder --win nsis --publish always"` and `"package:win": "electron-builder --win nsis --publish never"`.
+  - Bumped version to `1.2.0` across all workspace packages and UI dialogs.
 
 ## 7. Gotchas learned the hard way
 

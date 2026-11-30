@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
+import { BarChart3, BookOpen, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -8,6 +8,7 @@ import { cn, todayText, weekday } from '@/lib/format';
 import type { SessionState, ShopInfo } from '@/lib/types';
 import { CloseDayDialog } from './SessionGate';
 import { AboutDialog } from '@/components/AboutDialog';
+import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
 
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
@@ -30,6 +31,7 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
   const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session') });
   const [closing, setClosing] = useState(false);
   const [about, setAbout] = useState(false);
+  const [guide, setGuide] = useState(false);
 
   return (
     <div className="min-h-screen">
@@ -65,6 +67,9 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
             {weekday()} <span className="num">{todayText()}</span>
           </span>
           <span className="rounded-lg bg-white/10 px-3 py-1.5 text-base font-bold">👤 {user?.name}</span>
+          <Button variant="nav" onClick={() => setGuide(true)} title="دليل الاستخدام السريع">
+            <BookOpen className="size-5" /> <span className="hidden xl:inline">دليل الاستخدام</span>
+          </Button>
           {session.data?.session && (
             <Button variant="nav" onClick={() => setClosing(true)} title="إغلاق اليوم مع عدّ الصندوق">
               <Lock className="size-5" /> <span className="hidden xl:inline">إغلاق اليوم</span>
@@ -79,8 +84,13 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
         </div>
       </header>
       <main className="mx-auto max-w-[1600px] p-5">{children}</main>
-      <footer className="mx-auto flex max-w-[1600px] justify-end px-5 pb-4"><button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v1.1.0</button></footer>
-      <AboutDialog open={about} onClose={() => setAbout(false)} />
+      <footer className="mx-auto flex max-w-[1600px] items-center justify-end gap-4 px-5 pb-4">
+        <button onClick={() => setGuide(true)} className="text-sm font-bold text-primary hover:underline">دليل الاستخدام السريع</button>
+        <span className="text-muted">·</span>
+        <button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v1.2.0</button>
+      </footer>
+      <AboutDialog open={about} onClose={() => setAbout(false)} onOpenGuide={() => setGuide(true)} />
+      <QuickStartGuideModal open={guide} onClose={() => setGuide(false)} />
       {closing && session.data?.session && (
         <CloseDayDialog
           state={session.data}
