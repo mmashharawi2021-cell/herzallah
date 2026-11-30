@@ -183,12 +183,30 @@ export function SmartPurchaseImportModal({
           },
         });
         finalSupplierId = createdSupplier.id;
+        // Remember it so a retry after a later failure reuses this supplier instead of creating a duplicate.
+        setMatchedSupplierId(createdSupplier.id);
       }
 
       // 2. Resolve Products and build purchase lines
       const lines: PurchaseLineItem[] = [];
 
-      for (const item of reviewItems) {
+      // Re-match items still marked "new" against the current catalog: a previous attempt that failed
+      // half-way may already have created some of them (their barcodes would now be "taken").
+      const currentProducts = reviewItems.some((it) => !it.matched)
+        ? await api<ProductRow[]>('/api/products')
+        : [];
+
+      for (const reviewItem of reviewItems) {
+        let item = reviewItem;
+        if (!item.matched) {
+          const again = matchSmartInvoiceItem(item.original, currentProducts);
+          if (again && (again.matchedBy === 'barcode' || again.matchedBy === 'code')) {
+            item = {
+              ...item,
+              matched: { product: again.product, unitId: again.unit.id, factor: again.unit.factor, matchedBy: again.matchedBy },
+            };
+          }
+        }
         let productDetail: ProductDetail;
         let selectedUnitId: number;
 
@@ -231,7 +249,7 @@ export function SmartPurchaseImportModal({
             });
           }
 
-          const created = await api<{ id: number }>('/api/products', {
+          const created = await api<{ productId: number }>('/api/products', {
             body: {
               name: item.name.trim(),
               code: item.original.code || undefined,
@@ -241,7 +259,7 @@ export function SmartPurchaseImportModal({
             },
           });
 
-          productDetail = await api<ProductDetail>(`/api/products/${created.id}`);
+          productDetail = await api<ProductDetail>(`/api/products/${created.productId}`);
           const defaultUnit = productDetail.units.find((u) => u.isDefaultPurchase) ?? productDetail.units[productDetail.units.length - 1]!;
           selectedUnitId = defaultUnit.id;
         }
