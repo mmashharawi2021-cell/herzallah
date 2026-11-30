@@ -24,6 +24,7 @@ export interface ProductInput {
   trackExpiry?: boolean;
   notes?: string | null;
   code?: string;
+  purchaseCost?: Agorot | null;
   units: UnitInput[];
 }
 
@@ -116,6 +117,10 @@ function validate(input: ProductInput) {
     assertAgorot(p, 'السعر');
     if (p < 0) throw new BusinessError('السعر لا يكون سالباً', 'unit.price');
   }
+  if (input.purchaseCost !== undefined && input.purchaseCost !== null) {
+    assertAgorot(input.purchaseCost, 'سعر الشراء');
+    if (input.purchaseCost < 0) throw new BusinessError('سعر الشراء لا يكون سالباً', 'product.purchase_cost');
+  }
   if (!Number.isSafeInteger(input.minStockBase ?? 0) || (input.minStockBase ?? 0) < 0) throw new BusinessError('حد النقص غير صالح', 'product.min');
 }
 
@@ -141,6 +146,7 @@ export function createProduct(db: DbLike, input: ProductInput): { productId: num
       .values({
         code, name: input.name.trim(), nameNormalized: normalizeArabic(input.name), categoryId: input.categoryId ?? null,
         minStockBase: input.minStockBase ?? 0, trackExpiry: input.trackExpiry ?? false, notes: input.notes ?? null,
+        ...(input.purchaseCost !== undefined && input.purchaseCost !== null ? { lastCostAgorot: input.purchaseCost, lastCostBaseQty: 1 } : {}),
       })
       .returning({ id: products.id })
       .get().id;
@@ -179,6 +185,7 @@ export function updateProduct(db: DbLike, productId: number, input: ProductInput
         name: input.name.trim(), nameNormalized: normalizeArabic(input.name), categoryId: input.categoryId ?? null,
         minStockBase: input.minStockBase ?? 0, trackExpiry: input.trackExpiry ?? false, notes: input.notes ?? null,
         ...(input.code ? { code: input.code.trim() } : {}),
+        ...(input.purchaseCost !== undefined && input.purchaseCost !== null ? { lastCostAgorot: input.purchaseCost, lastCostBaseQty: 1 } : {}),
       })
       .where(eq(products.id, productId))
       .run();

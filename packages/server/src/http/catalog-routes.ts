@@ -22,6 +22,7 @@ const unitSchema = z.object({
   priceRetail: money,
   priceWholesale: money,
   priceSuperWholesale: money,
+  priceCost: money.nullable().optional(),
   barcodes: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
   isDefaultSale: z.boolean().optional(),
   isDefaultPurchase: z.boolean().optional(),
@@ -32,6 +33,7 @@ const productSchema = z.object({
   categoryId: z.number().int().nullable().optional(),
   minStockBase: z.number().int().min(0).default(0),
   trackExpiry: z.boolean().default(false),
+  purchaseCost: money.nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
   units: z.array(unitSchema).min(1).max(10),
 });

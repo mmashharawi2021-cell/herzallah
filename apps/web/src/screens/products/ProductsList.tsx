@@ -103,7 +103,7 @@ export function ProductsList() {
               <th className="px-3 py-3 text-start">الوحدة</th>
               <th className="px-3 py-3 text-start">مفرق</th>
               <th className="px-3 py-3 text-start">جملة</th>
-              <th className="px-3 py-3 text-start">جملة الجملة</th>
+              <th className="px-3 py-3 text-start">سعر خاص</th>
               <th className="px-3 py-3 text-start">أقرب انتهاء</th>
               {isOwner && <th className="px-3 py-3 text-start">متوسط التكلفة</th>}
               {isOwner && <th className="px-3 py-3 text-start">قيمة المخزون</th>}

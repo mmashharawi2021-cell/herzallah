@@ -87,7 +87,7 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
       <footer className="mx-auto flex max-w-[1600px] items-center justify-end gap-4 px-5 pb-4">
         <button onClick={() => setGuide(true)} className="text-sm font-bold text-primary hover:underline">دليل الاستخدام السريع</button>
         <span className="text-muted">·</span>
-        <button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v1.2.0</button>
+        <button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v1.2.1</button>
       </footer>
       <AboutDialog open={about} onClose={() => setAbout(false)} onOpenGuide={() => setGuide(true)} />
       <QuickStartGuideModal open={guide} onClose={() => setGuide(false)} />

@@ -38,7 +38,7 @@ export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose
         <div className="flex items-center gap-2">
           <BookOpen className="size-6 text-primary" />
           <span>دليل الاستخدام السريع للنظام</span>
-          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">v1.2.0</span>
+          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">v1.2.1</span>
         </div>
       }
       className="w-[min(900px,calc(100vw-32px))]"

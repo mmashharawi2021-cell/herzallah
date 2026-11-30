@@ -76,7 +76,7 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
           {tab === 'units' && (
             <table className="w-full text-base">
               <thead className="border-b-2 border-border text-muted">
-                <tr><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">المعامل</th><th className="py-2 text-start">مفرق</th><th className="py-2 text-start">جملة</th><th className="py-2 text-start">جملة الجملة</th><th className="py-2 text-start">الباركودات</th></tr>
+                <tr><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">عدد الحبات</th><th className="py-2 text-start">مفرق</th><th className="py-2 text-start">جملة</th><th className="py-2 text-start">سعر خاص</th><th className="py-2 text-start">الباركودات</th></tr>
               </thead>
               <tbody>
                 {p.units.map((u) => (

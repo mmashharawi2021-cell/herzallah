@@ -15,22 +15,37 @@ interface UnitDraft {
   id?: number;
   name: string;
   factor: string;
+  cost: string;
   retail: string;
   wholesale: string;
   superWholesale: string;
   barcodes: string[];
   pending: string;
+  costOverridden?: boolean;
 }
 
 const PRESETS = [
-  { name: 'درزن', factor: 12 },
+  { name: 'كرتونة', factor: 6 },
+  { name: 'كرتونة', factor: 12 },
   { name: 'كرتونة', factor: 24 },
-  { name: 'جالون 20 لتر', factor: 20 },
+  { name: 'شوال', factor: 10 },
+  { name: 'شوال', factor: 5 },
 ];
 
 const priceText = (a: number) => formatShekel(a).replace(/,/g, '');
 let seq = 0;
-const blankUnit = (name = '', factor = ''): UnitDraft => ({ key: `n${++seq}`, name, factor, retail: '', wholesale: '', superWholesale: '', barcodes: [], pending: '' });
+const blankUnit = (name = '', factor = '', cost = ''): UnitDraft => ({
+  key: `n${++seq}`,
+  name,
+  factor,
+  cost,
+  retail: '',
+  wholesale: '',
+  superWholesale: '',
+  barcodes: [],
+  pending: '',
+  costOverridden: false,
+});
 
 function parsePrice(t: string): number | null {
   try {
@@ -50,17 +65,100 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
   const [categoryId, setCategoryId] = useState<string>(product?.categoryId ? String(product.categoryId) : '');
   const [minStock, setMinStock] = useState(String(product?.minStockBase ?? 0));
   const [trackExpiry, setTrackExpiry] = useState(product?.trackExpiry ?? true);
+
+  const initialBaseCost = product?.lastCostAgorot && product?.lastCostBaseQty
+    ? Math.round(product.lastCostAgorot / product.lastCostBaseQty)
+    : product?.avgCost ?? null;
+
   const [units, setUnits] = useState<UnitDraft[]>(
     product
-      ? product.units.map((u) => ({
-          key: `u${u.id}`, id: u.id, name: u.name, factor: String(u.factor), retail: priceText(u.priceRetail),
-          wholesale: priceText(u.priceWholesale), superWholesale: priceText(u.priceSuperWholesale), barcodes: u.barcodes, pending: '',
-        }))
+      ? product.units.map((u) => {
+          const unitCost = initialBaseCost ? Math.round(initialBaseCost * u.factor) : null;
+          return {
+            key: `u${u.id}`,
+            id: u.id,
+            name: u.name,
+            factor: String(u.factor),
+            cost: unitCost ? priceText(unitCost) : '',
+            retail: priceText(u.priceRetail),
+            wholesale: priceText(u.priceWholesale),
+            superWholesale: priceText(u.priceSuperWholesale),
+            barcodes: u.barcodes,
+            pending: '',
+            costOverridden: false,
+          };
+        })
       : [blankUnit('حبة', '1')],
   );
   const [error, setError] = useState<string>();
 
   const patch = (key: string, p: Partial<UnitDraft>) => setUnits((us) => us.map((u) => (u.key === key ? { ...u, ...p } : u)));
+
+  const handleCostChange = (key: string, newCost: string) => {
+    const target = units.find((u) => u.key === key);
+    if (!target) return;
+
+    if (target.factor === '1') {
+      const baseCostNum = parsePrice(newCost);
+      setUnits((us) =>
+        us.map((u) => {
+          if (u.key === key) return { ...u, cost: newCost };
+          if (!u.costOverridden && baseCostNum !== null) {
+            const f = Number(u.factor);
+            if (f > 1) return { ...u, cost: priceText(baseCostNum * f) };
+          }
+          return u;
+        }),
+      );
+    } else {
+      patch(key, { cost: newCost, costOverridden: true });
+    }
+  };
+
+  const handleFactorChange = (key: string, newFactor: string) => {
+    const base = units.find((u) => u.factor === '1');
+    const baseCostNum = base ? parsePrice(base.cost) : null;
+    const f = Number(newFactor);
+    setUnits((us) =>
+      us.map((u) => {
+        if (u.key !== key) return u;
+        const updated = { ...u, factor: newFactor };
+        if (!u.costOverridden && baseCostNum !== null && Number.isSafeInteger(f) && f > 0) {
+          updated.cost = priceText(baseCostNum * f);
+        }
+        return updated;
+      }),
+    );
+  };
+
+  const addPresetUnit = (pName: string, pFactor: number) => {
+    const base = units.find((u) => u.factor === '1');
+    const baseCostNum = base ? parsePrice(base.cost) : null;
+    const initialCost = baseCostNum !== null ? priceText(baseCostNum * pFactor) : '';
+    const baseRetail = base ? parsePrice(base.retail) : null;
+    const initialRetail = baseRetail !== null ? priceText(baseRetail * pFactor) : '';
+    const baseWholesale = base ? parsePrice(base.wholesale) : null;
+    const initialWholesale = baseWholesale !== null ? priceText(baseWholesale * pFactor) : '';
+    const baseSuper = base ? parsePrice(base.superWholesale) : null;
+    const initialSuper = baseSuper !== null ? priceText(baseSuper * pFactor) : '';
+
+    setUnits((us) => [
+      ...us,
+      {
+        key: `n${++seq}`,
+        name: pName,
+        factor: String(pFactor),
+        cost: initialCost,
+        retail: initialRetail,
+        wholesale: initialWholesale,
+        superWholesale: initialSuper,
+        barcodes: [],
+        pending: '',
+        costOverridden: false,
+      },
+    ]);
+  };
+
   const addBarcode = (u: UnitDraft, code = u.pending.trim()) => {
     if (!code) return;
     const everywhere = units.flatMap((x) => x.barcodes);
@@ -84,22 +182,33 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
   const build = () => {
     if (!name.trim()) throw new Error('اسم الصنف مطلوب');
     const min = Number(minStock || 0);
-    if (!Number.isSafeInteger(min) || min < 0) throw new Error('حد النقص يجب أن يكون عدداً صحيحاً');
+    if (!Number.isSafeInteger(min) || min < 0) throw new Error('حد التنبيه للنواقص يجب أن يكون عدداً صحيحاً');
+
+    const baseUnitItem = units.find((u) => u.factor === '1');
+    const basePurchaseCost = baseUnitItem?.cost ? parsePrice(baseUnitItem.cost) : null;
+
     return {
       name: name.trim(),
       code: code.trim() || undefined,
       categoryId: categoryId ? Number(categoryId) : null,
       minStockBase: min,
       trackExpiry,
+      purchaseCost: basePurchaseCost !== null ? basePurchaseCost : undefined,
       units: units.map((u) => {
         const factor = Number(u.factor);
         if (!u.name.trim()) throw new Error('اسم الوحدة مطلوب');
-        if (!Number.isSafeInteger(factor) || factor < 1) throw new Error(`معامل "${u.name}" يجب أن يكون عدداً صحيحاً ≥ 1`);
+        if (!Number.isSafeInteger(factor) || factor < 1) throw new Error(`عدد حبات "${u.name}" يجب أن يكون عدداً صحيحاً ≥ 1`);
         const prices = [u.retail, u.wholesale, u.superWholesale].map(parsePrice);
         if (prices.some((p) => p === null)) throw new Error(`أسعار "${u.name}" غير صالحة (بالشيكل، خانتان عشريتان)`);
         const pend = u.pending.trim();
         return {
-          id: u.id, name: u.name.trim(), factor, priceRetail: prices[0]!, priceWholesale: prices[1]!, priceSuperWholesale: prices[2]!,
+          id: u.id,
+          name: u.name.trim(),
+          factor,
+          priceRetail: prices[0]!,
+          priceWholesale: prices[1]!,
+          priceSuperWholesale: prices[2]!,
+          priceCost: u.cost ? parsePrice(u.cost) ?? undefined : undefined,
           barcodes: pend ? [...u.barcodes, pend] : u.barcodes,
         };
       }),
@@ -127,7 +236,7 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
   const baseUnit = units.find((u) => u.factor === '1');
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={product ? `تعديل: ${product.name}` : 'صنف جديد'} className="w-[min(1100px,calc(100vw-32px))]">
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={product ? `تعديل: ${product.name}` : 'صنف جديد'} className="w-[min(1240px,calc(100vw-32px))]">
       <div className="grid grid-cols-[2fr_1fr_1.2fr_1fr] gap-4" onKeyDown={stopEnter}>
         <Field label="اسم الصنف *">
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="مثال: سائل جلي ليمون 1 لتر" />
@@ -141,13 +250,13 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
             {categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </Select>
         </Field>
-        <Field label={`حد النقص (${baseUnit?.name || 'بالوحدة الأساسية'})`}>
+        <Field label={`حد التنبيه للنواقص (${baseUnit?.name || 'حبة'})`}>
           <Input inputMode="numeric" value={minStock} onChange={(e) => setMinStock(e.target.value)} dir="ltr" className="text-right" />
         </Field>
       </div>
       <label className="mt-3 inline-flex cursor-pointer items-center gap-3 text-base font-bold">
         <input type="checkbox" className="size-5 accent-[var(--color-primary)]" checked={trackExpiry} onChange={(e) => setTrackExpiry(e.target.checked)} />
-        يتتبع تاريخ الصلاحية (يُسجَّل التاريخ مع كل دفعة شراء)
+        له تاريخ انتهاء صلاحية (يُسجَّل التاريخ مع كل دفعة شراء)
       </label>
 
       <h3 className="mb-2 mt-6 text-xl font-extrabold text-primary">الوحدات والأسعار</h3>
@@ -156,10 +265,11 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
           <thead className="bg-canvas text-muted">
             <tr>
               <th className="px-3 py-2 text-start">الوحدة</th>
-              <th className="w-24 px-2 py-2 text-start">المعامل</th>
-              <th className="w-28 px-2 py-2 text-start">مفرق ₪</th>
-              <th className="w-28 px-2 py-2 text-start">جملة ₪</th>
-              <th className="w-28 px-2 py-2 text-start">جملة الجملة ₪</th>
+              <th className="w-32 px-2 py-2 text-start">عدد الحبات بداخلها</th>
+              <th className="w-28 px-2 py-2 text-start">سعر الشراء ₪</th>
+              <th className="w-28 px-2 py-2 text-start">بيع مفرق ₪</th>
+              <th className="w-28 px-2 py-2 text-start">بيع جملة ₪</th>
+              <th className="w-28 px-2 py-2 text-start">سعر خاص ₪</th>
               <th className="px-2 py-2 text-start">الباركودات</th>
               <th className="w-12" />
             </tr>
@@ -171,16 +281,60 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
                 <tr key={u.key} className="border-t border-border align-top">
                   <td className="px-3 py-2">
                     <Input className="h-11" value={u.name} onChange={(e) => patch(u.key, { name: e.target.value })} />
-                    {isBase && <div className="mt-1 text-sm font-bold text-primary">الوحدة الأساسية</div>}
+                    {isBase && <div className="mt-1 text-xs font-bold text-primary">الوحدة الأساسية</div>}
                   </td>
-                  <td className="px-2 py-2">
-                    <Input className="h-11 text-right" dir="ltr" inputMode="numeric" disabled={isBase && !!u.id} value={u.factor} onChange={(e) => patch(u.key, { factor: e.target.value })} />
+                  <td className="w-32 px-2 py-2">
+                    <Input
+                      className="h-11 text-right"
+                      dir="ltr"
+                      inputMode="numeric"
+                      disabled={isBase && !!u.id}
+                      value={u.factor}
+                      onChange={(e) => handleFactorChange(u.key, e.target.value)}
+                    />
+                    {!isBase && (
+                      <div className="mt-1 text-xs text-muted num font-bold">
+                        = {u.factor || '؟'} {baseUnit?.name || 'حبة'}
+                      </div>
+                    )}
                   </td>
-                  {(['retail', 'wholesale', 'superWholesale'] as const).map((k) => (
-                    <td key={k} className="px-2 py-2">
-                      <Input className={cn('h-11 text-right num', u[k] && parsePrice(u[k]) === null && 'border-danger')} dir="ltr" inputMode="decimal" value={u[k]} onChange={(e) => patch(u.key, { [k]: e.target.value })} />
-                    </td>
-                  ))}
+                  <td className="w-28 px-2 py-2">
+                    <Input
+                      className={cn('h-11 text-right num', u.cost && parsePrice(u.cost) === null && 'border-danger')}
+                      dir="ltr"
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      value={u.cost}
+                      onChange={(e) => handleCostChange(u.key, e.target.value)}
+                    />
+                  </td>
+                  <td className="w-28 px-2 py-2">
+                    <Input
+                      className={cn('h-11 text-right num', u.retail && parsePrice(u.retail) === null && 'border-danger')}
+                      dir="ltr"
+                      inputMode="decimal"
+                      value={u.retail}
+                      onChange={(e) => patch(u.key, { retail: e.target.value })}
+                    />
+                  </td>
+                  <td className="w-28 px-2 py-2">
+                    <Input
+                      className={cn('h-11 text-right num', u.wholesale && parsePrice(u.wholesale) === null && 'border-danger')}
+                      dir="ltr"
+                      inputMode="decimal"
+                      value={u.wholesale}
+                      onChange={(e) => patch(u.key, { wholesale: e.target.value })}
+                    />
+                  </td>
+                  <td className="w-28 px-2 py-2">
+                    <Input
+                      className={cn('h-11 text-right num', u.superWholesale && parsePrice(u.superWholesale) === null && 'border-danger')}
+                      dir="ltr"
+                      inputMode="decimal"
+                      value={u.superWholesale}
+                      onChange={(e) => patch(u.key, { superWholesale: e.target.value })}
+                    />
+                  </td>
                   <td className="px-2 py-2">
                     <div className="flex gap-2">
                       <div className="relative flex-1">
@@ -230,9 +384,9 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
         </table>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="text-base font-bold text-muted">إضافة وحدة:</span>
-        {PRESETS.filter((p) => !units.some((u) => u.name === p.name)).map((p) => (
-          <Button key={p.name} type="button" variant="outline" onClick={() => setUnits((us) => [...us, blankUnit(p.name, String(p.factor))])}>
+        <span className="text-base font-bold text-muted">إضافة وحدة سريعة:</span>
+        {PRESETS.map((p) => (
+          <Button key={`${p.name}-${p.factor}`} type="button" variant="outline" onClick={() => addPresetUnit(p.name, p.factor)}>
             <Plus className="size-4" /> {p.name} ({p.factor})
           </Button>
         ))}

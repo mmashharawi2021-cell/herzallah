@@ -1,4 +1,4 @@
-# HANDOVER — Herzallah POS v1.2.0 (complete, 2026-11-30)
+# HANDOVER — Herzallah POS v1.2.1 (complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
 where it lives, how it behaves, and exactly what is left. **134 tests pass, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
@@ -210,6 +210,26 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
   - Heavy secondary screens (`ReportsScreen`, `PurchasesScreen`, `PartiesScreen`, `SettingsScreen`, `ProductsScreen`, `CashScreen`) lazy-loaded via `React.lazy` + `Suspense` with an RTL shimmer skeleton fallback, reducing initial POS bundle size.
   - In `apps/desktop/package.json`: added `"release:github": "electron-builder --win nsis --publish always"` and `"package:win": "electron-builder --win nsis --publish never"`.
   - Bumped version to `1.2.0` across all workspace packages and UI dialogs.
+
+### 6.9 Release v1.2.1 — Simplified Product Form, Purchase Cost Entry & In-Purchase Item Creation (complete)
+- **Merchant-Friendly Terminology in Product Form (`ProductFormDialog.tsx`)**:
+  - Replaced technical labels with familiar Gaza merchant terms:
+    - `المعامل` → **`عدد الحبات بداخلها`** with live helper hint (e.g. `= 12 حبة`).
+    - `جملة الجملة ₪` → **`سعر خاص ₪`**.
+    - `يتتبع تاريخ الصلاحية` → **`له تاريخ انتهاء صلاحية`**.
+    - `حد النقص (حبة)` → **`حد التنبيه للنواقص (حبة)`**.
+  - Updated `ProductDetailDialog` and `ProductsList` headers to match (`سعر خاص` and `عدد الحبات`).
+- **Direct Purchase Cost Entry (`سعر الشراء ₪`) in Product Form**:
+  - Added `سعر الشراء ₪` column directly in the Units table before the selling prices, matching the Purchases screen workflow:
+    (`الوحدة` | `عدد الحبات بداخلها` | `سعر الشراء ₪` | `بيع مفرق ₪` | `بيع جملة ₪` | `سعر خاص ₪` | `الباركودات`).
+  - Auto-calculates secondary unit costs (`basePurchaseCost * factor`) as soon as the base unit purchase cost is entered, while allowing manual overrides.
+  - Automatically persists the base unit purchase cost to `products.lastCostAgorot` so new items have their purchase cost pre-filled immediately when selected in `PurchasesScreen`.
+- **Detergent Shop Unit Presets**:
+  - Quick one-click buttons for Gaza cleaning shops: `+ كرتونة (6)`, `+ كرتونة (12)`, `+ كرتونة (24)`, `+ شوال (10)`, `+ شوال (5)`, and `+ وحدة أخرى`, auto-multiplying purchase and retail prices from the base unit.
+- **In-Purchase Quick Item Creation (`PurchasesScreen.tsx`)**:
+  - Added a `+ صنف جديد` shortcut button directly in the purchase invoice entry bar.
+  - Opens `ProductFormDialog`, saves the item, and immediately inserts it into the active invoice lines with its default purchase unit and pre-filled cost, without losing the supplier, invoice number, or other entered lines.
+- **Version Bump**: Workspace version updated to `1.2.1`.
 
 ## 7. Gotchas learned the hard way
 

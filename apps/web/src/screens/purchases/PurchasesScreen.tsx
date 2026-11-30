@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, PackagePlus, RotateCcw, Save, X } from 'lucide-react';
+import { AlertTriangle, PackagePlus, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
@@ -12,6 +12,7 @@ import { api, ApiError } from '@/lib/api';
 import { cn, dateText, shekel } from '@/lib/format';
 import type { PaymentMethod, ProductDetail, ProductRow, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
+import { ProductFormDialog } from '../products/ProductFormDialog';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const toText = (a: number) => formatShekel(a).replace(/,/g, '');
@@ -80,6 +81,7 @@ function PurchaseForm() {
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<{ number: number; total: number; paid: number; costChanges: CostChange[] } | null>(null);
   const [formKey, setFormKey] = useState(0);
+  const [creatingProduct, setCreatingProduct] = useState(false);
 
   useEffect(() => {
     const raw = sessionStorage.getItem('pending_purchase_draft');
@@ -173,7 +175,14 @@ function PurchaseForm() {
       </Card>
 
       <Card>
-        <div className="p-4"><ProductPicker onPick={(p) => void add(p)} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" /></div>
+        <div className="flex flex-wrap items-center gap-3 p-4">
+          <div className="min-w-[300px] flex-1">
+            <ProductPicker onPick={(p) => void add(p)} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" />
+          </div>
+          <Button type="button" size="lg" onClick={() => setCreatingProduct(true)} className="shrink-0">
+            <Plus className="size-5" /> صنف جديد
+          </Button>
+        </div>
         <table className="w-full text-base">
           <thead className="bg-bar text-white">
             <tr><th className="px-3 py-2.5 text-start">الصنف</th><th className="px-2 py-2.5 text-start">الوحدة</th><th className="px-2 py-2.5 text-start">الكمية</th>
@@ -232,6 +241,33 @@ function PurchaseForm() {
       </div>
 
       {result && <CostChangesDialog result={result} onClose={() => setResult(null)} />}
+      {creatingProduct && (
+        <ProductFormDialog
+          onClose={() => setCreatingProduct(false)}
+          onSaved={async (id) => {
+            setCreatingProduct(false);
+            try {
+              const d = await api<ProductDetail>(`/api/products/${id}`);
+              const unit = d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
+              const { last } = unitCostHint(d, unit.factor);
+              setLines((ls) => [
+                ...ls,
+                {
+                  key: Date.now() + Math.random(),
+                  product: d,
+                  unitId: unit.id,
+                  qty: '1',
+                  cost: last ? toText(last) : '',
+                  isBonus: false,
+                  expiry: '',
+                },
+              ]);
+            } catch (err) {
+              console.error('Failed to load created product', err);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

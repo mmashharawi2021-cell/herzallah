@@ -22,7 +22,7 @@ export function AboutDialog({ open, onClose, onOpenGuide }: { open: boolean; onC
           <div><div className="text-sm font-bold text-white/65">المطور</div><div className="text-xl font-extrabold">م. مهند أنور المشهراوي</div><div className="text-white/80">مهندس برمجيات ونظم معلومات جغرافية</div></div>
           <div><div className="text-sm font-bold text-white/65">رقم الجوال / واتساب للدعم الفني</div><div className="num mt-1 flex items-center gap-2 text-xl font-extrabold"><MessageCircle className="size-5"/>0599876261</div></div>
           <button className="flex max-w-full items-center gap-2 break-all text-start font-bold text-teal-200 underline underline-offset-4" onClick={() => void openWebsite()}><ExternalLink className="size-5 shrink-0"/>{SUPPORT_URL}</button>
-          <div className="inline-flex rounded-full bg-white/10 px-4 py-1.5 font-extrabold">الإصدار v1.2.0</div>
+          <div className="inline-flex rounded-full bg-white/10 px-4 py-1.5 font-extrabold">الإصدار v1.2.1</div>
         </div>
         {qr ? <img src={qr} alt="رمز QR لموقع المطور" className="size-40 shrink-0 rounded-2xl bg-white p-2"/> : <div className="size-40 shrink-0 animate-pulse rounded-2xl bg-white/10"/>}
       </div>
