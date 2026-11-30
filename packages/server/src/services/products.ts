@@ -227,6 +227,46 @@ export function setProductActive(db: DbLike, productId: number, active: boolean,
   });
 }
 
+/**
+ * Permanently deletes a product that never moved (e.g. created by mistake or duplicated by an import).
+ * Any stock, batch, stock movement, sale, purchase, return or adjustment line blocks it — such a product
+ * can only be deactivated ("إيقاف الصنف") so history, stock value and COGS stay intact.
+ */
+export function deleteProduct(db: DbLike, productId: number, userId: number) {
+  db.transaction((tx) => {
+    const p = tx.get<{ name: string; code: string; stockQty: number } | undefined>(
+      sql`SELECT name, code, stock_qty AS stockQty FROM products WHERE id = ${productId}`);
+    if (!p) throw new BusinessError('الصنف غير موجود', 'product.not_found');
+    const used = tx.get<{ n: number }>(sql`
+      SELECT (SELECT COUNT(*) FROM stock_movements WHERE product_id = ${productId})
+           + (SELECT COUNT(*) FROM batches WHERE product_id = ${productId})
+           + (SELECT COUNT(*) FROM stock_adjustment_items WHERE product_id = ${productId})
+           + (SELECT COUNT(*) FROM purchase_items WHERE product_id = ${productId})
+           + (SELECT COUNT(*) FROM purchase_return_items WHERE product_id = ${productId})
+           + (SELECT COUNT(*) FROM sales_invoice_items WHERE product_id = ${productId})
+           + (SELECT COUNT(*) FROM sales_return_items WHERE product_id = ${productId}) AS n`)!.n;
+    if (used > 0 || p.stockQty !== 0) {
+      throw new BusinessError(`لا يمكن حذف الصنف «${p.name}» لأن عليه حركات (مشتريات أو مبيعات أو مخزون). يمكنك إيقافه بدلاً من الحذف.`, 'product.has_activity');
+    }
+    const before = getProductDetail(tx, productId, 'owner');
+    const unitIds = before.units.map((u) => u.id);
+    const allUnitIds = tx.all<{ id: number }>(sql`SELECT id FROM product_units WHERE product_id = ${productId}`).map((r) => r.id);
+    if (allUnitIds.length) tx.delete(unitBarcodes).where(inArray(unitBarcodes.unitId, allUnitIds)).run();
+    tx.delete(productUnits).where(eq(productUnits.productId, productId)).run();
+    tx.delete(products).where(eq(products.id, productId)).run();
+    // Drop it from the POS quick-pick grid if it was pinned.
+    const qp = tx.select().from(settings).where(eq(settings.key, 'pos.quick_picks')).get();
+    if (Array.isArray(qp?.value) && (qp.value as number[]).includes(productId)) {
+      const updated = (qp.value as number[]).filter((id) => id !== productId);
+      tx.update(settings).set({ value: updated, updatedAt: Date.now() }).where(eq(settings.key, 'pos.quick_picks')).run();
+    }
+    tx.insert(auditLog).values({
+      userId, action: 'product.delete', entity: 'product', entityId: productId,
+      before: { name: p.name, code: p.code, units: before.units.map((u) => ({ id: u.id, name: u.name, factor: u.factor, retail: u.priceRetail, barcodes: u.barcodes })), unitIds },
+    }).run();
+  });
+}
+
 /** Loads a unit and checks it belongs to the product. */
 export function loadUnit(db: DbLike, productId: number, unitId: number) {
   const u = db.select().from(productUnits).where(eq(productUnits.id, unitId)).get();

@@ -284,3 +284,33 @@ describe('Excel import', () => {
     expect(ws.actualRowCount - 1).toBe(unitRows);
   });
 });
+
+describe('deleting a product', () => {
+  const newProduct = async (name: string, barcode: string) => (await call(owner, 'POST', '/api/products', {
+    name, units: [{ name: 'حبة', factor: 1, priceRetail: 500, priceWholesale: 450, priceSuperWholesale: 400, barcodes: [barcode] }],
+  })).json() as { productId: number };
+
+  it('deletes a product that never moved, frees its barcode and writes an audit row', async () => {
+    const { productId } = await newProduct('صنف بالخطأ', '7000000000011');
+    expect((await call(owner, 'POST', '/api/pos/quick-picks/pin', { productId, pinned: true })).statusCode).toBe(200);
+    expect((await call(cashier, 'DELETE', `/api/products/${productId}`)).statusCode).toBe(403);
+    const r = await call(owner, 'DELETE', `/api/products/${productId}`);
+    expect(r.statusCode).toBe(200);
+    expect(all(`SELECT id FROM products WHERE id=?`, productId)).toHaveLength(0);
+    expect(all(`SELECT id FROM product_units WHERE product_id=?`, productId)).toHaveLength(0);
+    expect(all(`SELECT barcode FROM unit_barcodes WHERE barcode='7000000000011'`)).toHaveLength(0);
+    expect(one<{ n: number }>(`SELECT COUNT(*) n FROM audit_log WHERE action='product.delete' AND entity_id=?`, productId).n).toBe(1);
+    const qp = one<{ value: string } | undefined>(`SELECT value FROM settings WHERE key='pos.quick_picks'`);
+    expect(qp ? (JSON.parse(qp.value) as number[]).includes(productId) : false).toBe(false);
+    // the barcode can be reused by a new product
+    expect((await newProduct('صنف صحيح', '7000000000011')).productId).toBeGreaterThan(0);
+  });
+
+  it('refuses a product with stock movements and keeps it intact', async () => {
+    const moved = one<{ id: number }>(`SELECT product_id id FROM stock_movements LIMIT 1`);
+    const r = await call(owner, 'DELETE', `/api/products/${moved.id}`);
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.code).toBe('product.has_activity');
+    expect(all(`SELECT id FROM products WHERE id=?`, moved.id)).toHaveLength(1);
+  });
+});

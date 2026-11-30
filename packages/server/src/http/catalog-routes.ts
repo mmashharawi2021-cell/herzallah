@@ -6,7 +6,7 @@ import { buildImportTemplate, commitImport, exportProducts, previewImport } from
 import { DAMAGE_REASONS, postDamage, postStockCount, previewCount } from '../services/inventory';
 import {
   createProduct, deleteCategory, ensureCategory, findByBarcode, generateBarcode, getProductDetail, listCategories, listProducts,
-  productMovements, renameCategory, setProductActive, updateProduct,
+  productMovements, renameCategory, setProductActive, updateProduct, deleteProduct,
 } from '../services/products';
 
 /** Catalog writes, stock adjustments and imports are owner-only; the cashier can browse (without costs). */
@@ -93,6 +93,11 @@ export function registerCatalogRoutes(r: FastifyInstance, db: Db) {
     const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
     updateProduct(db, id, productSchema.parse(req.body), req.user!.id);
     return getProductDetail(db, id, 'owner');
+  });
+  r.delete('/api/products/:id', async (req) => {
+    requireOwner(req);
+    deleteProduct(db, z.object({ id: z.coerce.number().int() }).parse(req.params).id, req.user!.id);
+    return { ok: true };
   });
   r.post('/api/products/:id/active', async (req) => {
     requireOwner(req);

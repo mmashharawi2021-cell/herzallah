@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Power } from 'lucide-react';
+import { Pencil, Power, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -29,6 +29,18 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
     },
   });
 
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string>();
+  const remove = useMutation({
+    mutationFn: () => api(`/api/products/${productId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['products'] });
+      void qc.invalidateQueries({ queryKey: ['dashboard'] });
+      onClose();
+    },
+    onError: (e) => { setConfirmDelete(false); setDeleteError(e instanceof Error ? e.message : 'تعذر حذف الصنف'); },
+  });
+
   const p = product.data;
   if (editing && p) return <ProductFormDialog product={p} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} />;
 
@@ -41,6 +53,7 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
       className="w-[min(1000px,calc(100vw-32px))]"
     >
       {product.isError && <ErrorText>تعذر تحميل الصنف</ErrorText>}
+      {deleteError && <div className="mb-3"><ErrorText>{deleteError}</ErrorText></div>}
       {p && (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -54,7 +67,20 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
               ]}
             />
             {isOwner && (
-              <div className="ms-auto flex gap-2">
+              <div className="ms-auto flex flex-wrap items-center gap-2">
+                {!confirmDelete ? (
+                  <Button variant="danger" onClick={() => { setDeleteError(undefined); setConfirmDelete(true); }}>
+                    <Trash2 className="size-5" /> حذف الصنف
+                  </Button>
+                ) : (
+                  <>
+                    <span className="font-bold text-danger">حذف «{p.name}» نهائياً؟</span>
+                    <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+                      <Trash2 className="size-5" /> نعم، احذف
+                    </Button>
+                    <Button variant="ghost" onClick={() => setConfirmDelete(false)}>تراجع</Button>
+                  </>
+                )}
                 <Button variant="outline" onClick={() => toggle.mutate(!p.active)} disabled={toggle.isPending}>
                   <Power className="size-5" /> {p.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}
                 </Button>

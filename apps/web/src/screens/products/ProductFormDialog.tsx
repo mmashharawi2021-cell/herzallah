@@ -185,7 +185,13 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
     if (!Number.isSafeInteger(min) || min < 0) throw new Error('حد التنبيه للنواقص يجب أن يكون عدداً صحيحاً');
 
     const baseUnitItem = units.find((u) => u.factor === '1');
-    const basePurchaseCost = baseUnitItem?.cost ? parsePrice(baseUnitItem.cost) : null;
+    // The server keeps one purchase cost per base unit. A cost typed on a pack unit (e.g. the carton)
+    // used to be dropped; now it is converted to the per-piece cost (half-up) and saved.
+    const packWithCost = units.find((u) => u.factor !== '1' && u.costOverridden && u.cost.trim() && parsePrice(u.cost) !== null);
+    if (units.some((u) => u.cost.trim() && parsePrice(u.cost) === null)) throw new Error('سعر الشراء غير صالح (رقم بالشيكل، خانتان عشريتان كحد أقصى)');
+    const basePurchaseCost = packWithCost
+      ? Math.round(parsePrice(packWithCost.cost)! / Number(packWithCost.factor))
+      : baseUnitItem?.cost.trim() ? parsePrice(baseUnitItem.cost) : null;
 
     return {
       name: name.trim(),
@@ -397,6 +403,9 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
           </tbody>
         </table>
       </div>
+      <p className="mt-2 text-sm text-muted">
+        «سعر الشراء» هنا يُحفظ كآخر سعر شراء ويُقترح في فواتير الشراء القادمة. أما «متوسط التكلفة» في قائمة الأصناف فيُحسب تلقائياً من فواتير الشراء الفعلية ولا يتغير من هنا.
+      </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="text-base font-bold text-muted">إضافة وحدة سريعة:</span>
         {PRESETS.map((p) => (
