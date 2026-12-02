@@ -102,6 +102,8 @@ export const purchaseReturnItems = sqliteTable(
     total: money('total'),
     stockValue: money('stock_value'),
     batchId: integer('batch_id').references(() => batches.id),
+    /** The purchase line this return came from (NULL for free returns and rows posted before migration 0002). */
+    purchaseItemId: integer('purchase_item_id').references(() => purchaseItems.id),
   },
-  (t) => [check('pri_qty_chk', sql`${t.qty} > 0 AND ${t.baseQty} = ${t.qty} * ${t.factor}`)],
+  (t) => [index('pri_purchase_item_idx').on(t.purchaseItemId), check('pri_qty_chk', sql`${t.qty} > 0 AND ${t.baseQty} = ${t.qty} * ${t.factor}`)],
 );

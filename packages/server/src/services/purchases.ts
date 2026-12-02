@@ -168,8 +168,24 @@ export function getPurchaseDetail(db: DbLike, id: number) {
   const items = db.all<{ id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: boolean; total: number; stockCost: number; expiryDate: string | null; batchId: number | null; returnedBase: number }>(sql`
     SELECT it.id, it.product_id AS productId, p.name AS productName, it.unit_id AS unitId, u.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty,
       it.unit_cost AS unitCost, it.unit_cost = 0 AS isBonus, it.total, it.stock_cost AS stockCost, it.expiry_date AS expiryDate, it.batch_id AS batchId,
-      COALESCE((SELECT SUM(ri.base_qty) FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.return_id WHERE r.purchase_id = it.purchase_id AND ri.product_id = it.product_id AND ri.batch_id IS it.batch_id AND ri.unit_id = it.unit_id), 0) AS returnedBase
+      COALESCE((SELECT SUM(ri.base_qty) FROM purchase_return_items ri WHERE ri.purchase_item_id = it.id), 0) AS returnedBase
     FROM purchase_items it JOIN products p ON p.id = it.product_id JOIN product_units u ON u.id = it.unit_id WHERE it.purchase_id = ${id} ORDER BY it.id`);
+  // Returns posted before migration 0002 that could not be linked to one line (the same product/unit/batch on
+  // several lines) are spread over those lines in line order, each capped at what the line still holds.
+  const legacy = db.all<{ productId: number; unitId: number; batchId: number | null; baseQty: number }>(sql`
+    SELECT ri.product_id AS productId, ri.unit_id AS unitId, ri.batch_id AS batchId, ri.base_qty AS baseQty
+    FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.return_id
+    WHERE r.purchase_id = ${id} AND ri.purchase_item_id IS NULL ORDER BY ri.id`);
+  for (const row of legacy) {
+    let left = row.baseQty;
+    for (const it of items) {
+      if (left === 0) break;
+      if (it.productId !== row.productId || it.unitId !== row.unitId || it.batchId !== row.batchId) continue;
+      const take = Math.min(left, it.baseQty - it.returnedBase);
+      it.returnedBase += take;
+      left -= take;
+    }
+  }
   return { ...inv, items };
 }
 
@@ -233,7 +249,10 @@ export function postPurchaseReturn(
       }
       const baseQty = toBaseQty(line.qty, factor);
       const { allocations } = removeStockAtValue(tx, { productId, baseQty, value, refType: 'purchase_return', refId: returnId, userId: input.userId, preferBatchId: batchId });
-      tx.insert(purchaseReturnItems).values({ returnId, productId, unitId, factor, qty: line.qty, baseQty, unitCost, total: value, stockValue: value, batchId: allocations[0]?.batchId ?? batchId }).run();
+      tx.insert(purchaseReturnItems).values({
+        returnId, productId, unitId, factor, qty: line.qty, baseQty, unitCost, total: value, stockValue: value,
+        batchId: allocations[0]?.batchId ?? batchId, purchaseItemId: line.purchaseItemId ?? null,
+      }).run();
       total += value;
     }
     tx.update(purchaseReturns).set({ total, stockValue: total }).where(eq(purchaseReturns.id, returnId)).run();
