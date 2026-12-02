@@ -224,7 +224,6 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
           priceRetail: prices[0]!,
           priceWholesale: prices[1]!,
           priceSuperWholesale: prices[2]!,
-          priceCost: u.cost ? parsePrice(u.cost) ?? undefined : undefined,
           barcodes: pend ? [...u.barcodes, pend] : u.barcodes,
         };
       }),

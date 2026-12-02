@@ -22,7 +22,6 @@ const unitSchema = z.object({
   priceRetail: money,
   priceWholesale: money,
   priceSuperWholesale: money,
-  priceCost: money.nullable().optional(),
   barcodes: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
   isDefaultSale: z.boolean().optional(),
   isDefaultPurchase: z.boolean().optional(),

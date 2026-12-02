@@ -349,13 +349,14 @@ export function listProducts(
     SELECT p.id, p.code, p.name, p.name_normalized AS nameNormalized, p.category_id AS categoryId, c.name AS category, p.active,
       p.track_expiry AS trackExpiry, p.min_stock_base AS minStockBase, p.stock_qty AS stockQty, p.stock_value AS stockValue,
       (SELECT MIN(b.expiry_date) FROM batches b WHERE b.product_id = p.id AND b.qty_remaining > 0 AND b.expiry_date IS NOT NULL) AS nearestExpiry
-    FROM products p LEFT JOIN categories c ON c.id = p.category_id ORDER BY p.name`);
+    FROM products p LEFT JOIN categories c ON c.id = p.category_id
+    ${opts.ids ? (opts.ids.length ? sql`WHERE p.id IN (${sql.join(opts.ids.map((i) => sql`${i}`), sql`, `)})` : sql`WHERE 0`) : sql``}
+    ORDER BY p.name`);
   const units = unitsWithBarcodes(db, rows.map((r) => r.id));
   const limit = addDays(today(), expiryDays(db));
   const q = opts.q?.trim();
 
   return rows
-    .filter((r) => (opts.ids ? opts.ids.includes(r.id) : true))
     .filter((r) => (opts.categoryId ? r.categoryId === opts.categoryId : true))
     .filter((r) => (status === 'inactive' ? !r.active : status === 'all' ? true : !!r.active))
     .map((r): ProductRow => {

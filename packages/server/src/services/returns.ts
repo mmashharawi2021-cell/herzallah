@@ -109,6 +109,11 @@ export function postSalesReturn(
         unitPrice = tierPrice(unit, customer.priceTier);
         lineTotal = unitPrice * line.qty;
         const p = tx.get<{ q: number; v: number; lc: number; lq: number }>(sql`SELECT stock_qty AS q, stock_value AS v, last_cost_agorot AS lc, last_cost_base_qty AS lq FROM products WHERE id = ${productId}`);
+        // Never purchased and no purchase cost entered: restocking at zero value would dilute the average cost and
+        // overstate later profit, so it is refused (a damaged return does not restock and is allowed).
+        if (p.q <= 0 && p.lc === 0 && !line.toDamaged) {
+          throw new BusinessError('لا تُعرف تكلفة هذا الصنف بعد (لم يُشترَ). أدخل سعر الشراء في بطاقة الصنف أو سجّل المرتجع كتالف.', 'return.cost_unknown');
+        }
         cogs = p.q > 0 ? mulDivRound(baseQty, p.v, p.q) : mulDivRound(baseQty, p.lc, p.lq);
         allocations = [];
       }

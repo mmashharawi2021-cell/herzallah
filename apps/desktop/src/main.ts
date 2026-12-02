@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, net, shell, type WebContentsPrintO
 import { autoUpdater, type NsisUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { openDb, seedDemo, startServer } from '@herzallah/server';
 
 let mainWindow: BrowserWindow | null = null;
@@ -71,13 +72,50 @@ function configureUpdater() {
   timer.unref();
 }
 
+/**
+ * Hidden window that renders a print/PDF document. The templates (lib/print.ts) are static HTML + CSS + inline SVG,
+ * so JavaScript is off; it may not open windows or navigate anywhere.
+ */
 function renderWindow(html: string) {
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, javascript: false } });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
   return { win, loaded: win.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`) };
 }
 
 function printPageSize(pageSize: '80mm' | 'A4'): WebContentsPrintOptions['pageSize'] {
   return pageSize === 'A4' ? 'A4' : { width: 80_000, height: 297_000 };
+}
+
+/** Only http(s) links leave the app, and only to the system browser. */
+function openInBrowser(url: string) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') void shell.openExternal(parsed.toString());
+  } catch { /* not a URL: ignore */ }
+}
+
+/** The main window never opens child windows and never navigates away from the app page. */
+function guardNavigation(win: BrowserWindow, appUrl: string) {
+  const appOrigin = new URL(appUrl);
+  // The install folder is Arabic and the drive letter's case varies: compare decoded, case-insensitive paths.
+  const filePath = (u: URL) => decodeURIComponent(u.pathname).toLowerCase();
+  const isApp = (url: string) => {
+    try {
+      const u = new URL(url);
+      return appOrigin.protocol === 'file:' ? u.protocol === 'file:' && filePath(u) === filePath(appOrigin) : u.origin === appOrigin.origin;
+    } catch { return false; }
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openInBrowser(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isApp(url)) return;
+    event.preventDefault();
+    openInBrowser(url);
+  });
+  win.webContents.on('will-redirect', (event, url) => { if (!isApp(url)) event.preventDefault(); });
 }
 
 function registerIpc() {
@@ -170,8 +208,10 @@ async function createWindow() {
     title: 'حرز الله — عالم النظافة', autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs'), devTools: !app.isPackaged },
   });
+  const indexFile = path.join(__dirname, '../web/index.html');
+  guardNavigation(mainWindow, devUrl ?? pathToFileURL(indexFile).toString());
   if (devUrl) await mainWindow.loadURL(devUrl);
-  else await mainWindow.loadFile(path.join(__dirname, '../web/index.html'));
+  else await mainWindow.loadFile(indexFile);
   configureUpdater();
   mainWindow.on('closed', () => { mainWindow = null; });
 }

@@ -200,7 +200,7 @@ export function removeStockAtValue(
   let variance = 0;
   if (qty === 0 || value < 0) {
     variance = value; // positive: value left with no stock → loss; negative: removed more than held → gain
-    value = qty === 0 ? 0 : 0;
+    value = 0;
   }
   recordMovement(db, {
     productId: p.id, type: 'purchase_return', refType: input.refType, refId: input.refId,
