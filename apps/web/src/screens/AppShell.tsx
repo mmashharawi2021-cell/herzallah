@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { cn, todayText, weekday } from '@/lib/format';
 import type { SessionState, ShopInfo } from '@/lib/types';
 import { CloseDayDialog } from './SessionGate';
+import { HeaderNav } from './HeaderNav';
 import { AboutDialog } from '@/components/AboutDialog';
 import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
 import { SETTINGS_TAB_KEY, SyncStatusIndicator } from '@/components/SyncStatusIndicator';
@@ -35,57 +36,42 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
   const [closing, setClosing] = useState(false);
   const [about, setAbout] = useState(false);
   const [guide, setGuide] = useState(false);
+  const navItems = NAV.filter((n) => !('ownerOnly' in n) || user?.role === 'owner');
 
   return (
     <div className="min-h-screen">
       <header className="sticky top-0 z-30 flex items-center gap-2 bg-bar px-3 py-2 text-white shadow-md">
-        <div className="me-2 flex shrink-0 items-center gap-2">
+        <div className="me-1 flex min-w-0 max-w-[14rem] shrink-0 items-center gap-2">
           <span className="text-2xl">🧼</span>
-          <div className="leading-tight">
-            <div className="text-lg font-extrabold">{shop.data?.shop?.name ?? 'حرز الله'}</div>
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-lg font-extrabold" title={shop.data?.shop?.name ?? 'حرز الله'}>{shop.data?.shop?.name ?? 'حرز الله'}</div>
             <div className="hidden text-sm text-white/75 2xl:block">{shop.data?.shop?.subtitle ?? 'عالم النظافة'}</div>
           </div>
         </div>
-        <nav className="flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]">
-          {NAV.filter((n) => !('ownerOnly' in n) || user?.role === 'owner').map((n) => (
-            <button
-              key={n.key}
-              disabled={!n.ready}
-              onClick={() => onNavigate(n.key)}
-              aria-current={n.key === screen ? 'page' : undefined}
-              title={n.ready ? undefined : 'قريباً'}
-              className={cn(
-                'flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-[15px] font-bold 2xl:px-3 2xl:text-base',
-                n.key === screen ? 'bg-white text-bar' : 'text-white/90 hover:bg-white/10',
-                !n.ready && 'cursor-not-allowed opacity-50',
-              )}
-            >
-              <n.icon className="size-[18px]" />
-              {n.label}
-            </button>
-          ))}
-        </nav>
-        <div className="ms-auto flex shrink-0 items-center gap-1">
-          <span className="hidden text-base font-semibold text-white/90 2xl:inline">
-            {weekday()} <span className="num">{todayText()}</span>
+        {/* tabs take the remaining width; whatever does not fit goes to «المزيد» (never clipped, never scrolled) */}
+        <HeaderNav items={navItems} active={screen} onNavigate={onNavigate} />
+        <div className="flex shrink-0 items-center gap-0.5">
+          {/* date: from 1280 px; the weekday from 1536 px (always in the tooltip) */}
+          <span className="hidden whitespace-nowrap px-1 text-base font-semibold text-white/90 xl:inline" title={`${weekday()} ${todayText()}`}>
+            <span className="hidden 2xl:inline">{weekday()} </span><span className="num">{todayText()}</span>
           </span>
           <SyncStatusIndicator isOwner={user?.role === 'owner'} onOpenRestore={() => {
             try { sessionStorage.setItem(SETTINGS_TAB_KEY, 'backup'); } catch { /* storage unavailable */ }
             onNavigate('settings');
           }} />
-          <span className="rounded-lg bg-white/10 px-3 py-1.5 text-base font-bold">👤 {user?.name}</span>
-          <Button variant="nav" onClick={() => setGuide(true)} title="دليل الاستخدام السريع">
-            <BookOpen className="size-5" /> <span className="hidden xl:inline">دليل الاستخدام</span>
+          <span className="max-w-[9rem] truncate whitespace-nowrap rounded-lg bg-white/10 px-2.5 py-1.5 text-base font-bold" title={user?.name}>👤 {user?.name}</span>
+          <Button variant="nav" size="icon" className="w-10" onClick={() => setGuide(true)} title="دليل الاستخدام السريع" aria-label="دليل الاستخدام السريع">
+            <BookOpen className="size-5" />
           </Button>
           {session.data?.session && (
-            <Button variant="nav" onClick={() => setClosing(true)} title="إغلاق اليوم مع عدّ الصندوق">
-              <Lock className="size-5" /> <span className="hidden xl:inline">إغلاق اليوم</span>
+            <Button variant="nav" onClick={() => setClosing(true)} title="إغلاق اليوم مع عدّ الصندوق" aria-label="إغلاق اليوم" className="px-2.5 min-[1800px]:px-4">
+              <Lock className="size-5" /> <span className="hidden min-[1800px]:inline">إغلاق اليوم</span>
             </Button>
           )}
-          <Button variant="nav" size="icon" onClick={onToggleTheme} aria-label="تبديل الوضع الليلي">
+          <Button variant="nav" size="icon" className="w-10" onClick={onToggleTheme} aria-label="تبديل الوضع الليلي">
             {theme === 'dark' ? <Sun className="size-5" /> : <Moon className="size-5" />}
           </Button>
-          <Button variant="nav" size="icon" onClick={() => void logout()} aria-label="تسجيل الخروج" title="تسجيل الخروج">
+          <Button variant="nav" size="icon" className="w-10" onClick={() => void logout()} aria-label="تسجيل الخروج" title="تسجيل الخروج">
             <LogOut className="size-5 -scale-x-100" />
           </Button>
         </div>

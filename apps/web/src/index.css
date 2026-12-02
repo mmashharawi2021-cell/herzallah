@@ -52,7 +52,7 @@ html {
 }
 body {
   @apply bg-canvas font-sans text-ink antialiased;
-  min-width: 1024px; /* desktop app: laptop screens */
+  min-width: 1000px; /* desktop app: laptop screens (a 1024 px window minus its scrollbar still fits) */
 }
 /* Numbers/amounts: LTR internally ("1,234.50 ₪"), right-aligned like the rest of the RTL layout.
    Use on cells or spans that contain ONLY the amount — never on a mixed Arabic label. */

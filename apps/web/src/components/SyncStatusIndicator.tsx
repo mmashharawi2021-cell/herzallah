@@ -79,10 +79,11 @@ export function SyncStatusIndicator({ isOwner, onOpenRestore }: { isOwner: boole
         aria-expanded={open}
         aria-label={`حالة الحفظ: ${look.label}`}
         title={look.label}
-        className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-base font-bold text-white/90 hover:bg-white/10"
+        className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-base font-bold text-white/90 hover:bg-white/10"
       >
         <Icon className={cn('size-5', look.tone, data?.status === 'syncing' && 'animate-spin')} aria-hidden />
-        <span className="hidden xl:inline">{look.label}</span>
+        {/* the short label only on wide screens; the coloured icon + tooltip + popover always */}
+        <span className="hidden min-[1800px]:inline">{look.label}</span>
       </button>
       {open && (
         <div role="dialog" aria-label="حالة الحفظ والنسخ السحابي"
