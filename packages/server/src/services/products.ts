@@ -222,6 +222,7 @@ export function updateProduct(db: DbLike, productId: number, input: ProductInput
 
 export function setProductActive(db: DbLike, productId: number, active: boolean, userId: number) {
   db.transaction((tx) => {
+    if (!tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).get()) throw new BusinessError('الصنف غير موجود', 'product.not_found');
     tx.update(products).set({ active }).where(eq(products.id, productId)).run();
     tx.insert(auditLog).values({ userId, action: active ? 'product.activate' : 'product.deactivate', entity: 'product', entityId: productId }).run();
   });

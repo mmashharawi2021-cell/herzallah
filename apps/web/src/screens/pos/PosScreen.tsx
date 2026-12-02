@@ -73,7 +73,8 @@ export function PosScreen() {
     queryFn: () => api<ProductRow[]>(`/api/products?q=${encodeURIComponent(scan)}`),
     enabled: scan.trim().length > 0 && !/^\d{6,}$/.test(scan.trim()),
   });
-  const hits = (results.data ?? []).slice(0, 8);
+  // A stopped product («إيقاف الصنف») is not offered for sale; the server refuses it too (product.inactive).
+  const hits = (results.data ?? []).filter((p) => p.active).slice(0, 8);
 
   const focusScan = () => setTimeout(() => scanRef.current?.focus(), 0);
   const flash = (tone: 'ok' | 'error', text: string) => setMessage({ tone, text });
@@ -91,6 +92,10 @@ export function PosScreen() {
     if (/^\d{4,}$/.test(t)) {
       try {
         const r = await api<{ productId: number; unitId: number; product: ProductRow }>(`/api/products/by-barcode/${t}`);
+        if (!r.product.active) {
+          setScan('');
+          return flash('error', `الصنف «${r.product.name}» موقوف عن البيع`);
+        }
         setSelected(pos.addProduct(r.product, r.unitId));
         setScan('');
         return;
@@ -98,7 +103,7 @@ export function PosScreen() {
         /* not a barcode → try search below */
       }
     }
-    const list = hits.length ? hits : await api<ProductRow[]>(`/api/products?q=${encodeURIComponent(t)}`);
+    const list = hits.length ? hits : (await api<ProductRow[]>(`/api/products?q=${encodeURIComponent(t)}`)).filter((x) => x.active);
     const p = list[Math.min(hit, list.length - 1)];
     if (!p) return flash('error', `لا يوجد صنف مطابق لـ "${t}"`);
     setSelected(pos.addProduct(p));

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { isoDate } from './validation';
 import type { Db } from '../db/client';
 import { BusinessError } from '../services/context';
 import { buildImportTemplate, commitImport, exportProducts, previewImport } from '../services/excel';
@@ -39,7 +40,7 @@ const productSchema = z.object({
 const countLines = z.array(z.object({
   productId: z.number().int(),
   parts: z.array(z.object({ unitId: z.number().int(), qty: z.number().int().min(0) })),
-  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  expiryDate: isoDate.nullable().optional(),
 })).min(1).max(2000);
 const fileBody = z.object({ file: z.string().min(1) }); // base64 xlsx
 

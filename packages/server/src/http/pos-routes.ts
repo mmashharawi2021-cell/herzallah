@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isoDate } from './validation';
 import type { Db } from '../db/client';
 import { getPermissions } from '../services/authz';
 import { createPaymentMethod, listExchangeRates } from '../services/cash';
@@ -73,7 +74,7 @@ export function registerPosRoutes(r: FastifyInstance, db: Db) {
 
   // ---- posted invoices
   r.get('/api/sales', async (req) => {
-    const q = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), q: z.string().max(60).optional() }).parse(req.query);
+    const q = z.object({ date: isoDate.optional(), q: z.string().max(60).optional() }).parse(req.query);
     return listSales(db, q);
   });
   r.get('/api/sales/by-number/:number', async (req) => {
@@ -111,7 +112,7 @@ export function registerPosRoutes(r: FastifyInstance, db: Db) {
     return { ...r, detail: getReturnDetail(db, r.id) };
   });
   r.get('/api/returns', async (req) => {
-    const { date } = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+    const { date } = z.object({ date: isoDate }).parse(req.query);
     const [y, m, d] = date.split('-').map(Number) as [number, number, number];
     return listReturns(db, { from: new Date(y, m - 1, d).getTime(), to: new Date(y, m - 1, d + 1).getTime() });
   });

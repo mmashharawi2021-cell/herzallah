@@ -107,6 +107,11 @@ export function postSale(
 
     const lines = input.lines.map((l) => {
       const unit = loadUnit(tx, l.productId, l.unitId);
+      // «إيقاف الصنف» stops new sales; editing (reissuing) an old invoice that contains it stays possible.
+      if (!input.reissue) {
+        const prod = tx.select({ active: products.active, name: products.name }).from(products).where(eq(products.id, l.productId)).get();
+        if (prod && !prod.active) throw new BusinessError(`الصنف «${prod.name}» موقوف عن البيع. أعد تفعيله من شاشة الأصناف أولاً.`, 'product.inactive');
+      }
       const listPrice = tierPrice(unit, tier);
       const unitPrice = l.unitPrice ?? listPrice;
       assertAgorot(unitPrice, 'السعر');

@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isoDate } from './validation';
 import type { Db } from '../db/client';
 import { exportReportExcel, getReport, REPORT_IDS } from '../services/reports';
 
 const querySchema = z.object({
-  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  from: isoDate.optional(), to: isoDate.optional(),
   group: z.enum(['daily', 'monthly']).optional(), userId: z.coerce.number().int().positive().optional(),
   action: z.string().trim().min(1).max(80).optional(), productId: z.coerce.number().int().positive().optional(),
   partyType: z.enum(['customer', 'supplier']).optional(), partyId: z.coerce.number().int().positive().optional(),
