@@ -11,6 +11,10 @@ import { postSale } from '../src/services/sales';
 import { getReport } from '../src/services/reports';
 import { getSuggestedPurchaseDraft } from '../src/services/purchases';
 import { getQuickPicks, toggleQuickPickPin } from '../src/services/products';
+import { addDays, today } from '../src/services/context';
+
+/** The demo seed sells "today", so report windows must move with the clock (a fixed window broke on 2026-12-01). */
+const lastMonth = () => ({ from: addDays(today(), -30), to: today() });
 
 let dir: string;
 let db: Db;
@@ -100,19 +104,19 @@ describe('v1.2.0 Phase 1 Features', () => {
 
   describe('Dead Stock & Customer Profitability Reports', () => {
     it('generates dead stock report showing items with zero recent sales and strips value for cashier', () => {
-      const ownerRep = getReport(db, 'dead-stock', 'owner', { from: '2026-10-01', to: '2026-11-30' });
+      const ownerRep = getReport(db, 'dead-stock', 'owner', lastMonth());
       expect(ownerRep.id).toBe('dead-stock');
       expect(ownerRep.rows.length).toBeGreaterThan(0);
       expect(ownerRep.columns.some((c) => c.key === 'stockValue')).toBe(true);
       expect(ownerRep.summary?.stockValue).toBeDefined();
 
-      const cashierRep = getReport(db, 'dead-stock', 'cashier', { from: '2026-10-01', to: '2026-11-30' });
+      const cashierRep = getReport(db, 'dead-stock', 'cashier', lastMonth());
       expect(cashierRep.columns.some((c) => c.key === 'stockValue')).toBe(false);
       expect(cashierRep.rows[0]?.stockValue).toBeUndefined();
     });
 
     it('generates customer profitability report ranked by net realized profit for owner only', () => {
-      const rep = getReport(db, 'customer-profitability', 'owner', { from: '2026-10-01', to: '2026-11-30' });
+      const rep = getReport(db, 'customer-profitability', 'owner', lastMonth());
       expect(rep.id).toBe('customer-profitability');
       expect(rep.rows.length).toBeGreaterThan(0);
       expect(rep.columns.some((c) => c.key === 'profit')).toBe(true);

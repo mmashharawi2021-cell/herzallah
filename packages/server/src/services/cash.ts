@@ -1,13 +1,16 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { RATE_SCALE, toIls, type Agorot, type Currency } from '@herzallah/shared';
-import { cashSessions, cashTransactions, exchangeRates, paymentMethods, sessionCounts } from '../db/schema';
+import { cashSessions, cashTransactions, exchangeRates, paymentMethods, sessionCounts, users } from '../db/schema';
 import { BusinessError, today, type DbLike } from './context';
 
 export interface PaymentInput {
   methodId: number;
   /** Amount in the method's currency minor units (agorot / cents / fils). */
   amount: number;
-  /** Required for USD/JOD methods: ILS per 1 unit × 1,000,000. */
+  /**
+   * USD/JOD only: ILS per 1 unit × 1,000,000. Omit to use the stored rate (exchange_rates). A rate that differs
+   * from the stored one is an override: a cashier needs the owner PIN (`fx.rate_override`).
+   */
   rateMicro?: number;
   reference?: string;
 }
@@ -17,6 +20,13 @@ export interface ResolvedPayment extends PaymentInput {
   kind: 'cash' | 'electronic';
   rateMicro: number;
   ilsAmount: Agorot;
+  /** The rate differs from the stored rate (or none is stored). */
+  rateOverride?: boolean;
+}
+
+/** `['fx.rate_override']` when any payment line deviates from the stored exchange rate — add it to `authorize(... needed)`. */
+export function fxOverrideActions(payments: ResolvedPayment[]): 'fx.rate_override'[] {
+  return payments.some((p) => p.rateOverride) ? ['fx.rate_override'] : [];
 }
 
 export function getOpenSession(db: DbLike) {
@@ -62,24 +72,37 @@ export function resolvePayments(db: DbLike, payments: PaymentInput[]): ResolvedP
     if (!Number.isSafeInteger(p.amount) || p.amount <= 0) throw new BusinessError('مبلغ الدفعة يجب أن يكون أكبر من صفر', 'payment.amount');
     const currency = m.currency as Currency;
     let rateMicro = RATE_SCALE;
+    let rateOverride = false;
     if (currency !== 'ILS') {
-      if (!p.rateMicro) throw new BusinessError(`أدخل سعر صرف ${m.name}`, 'payment.rate_missing');
-      if (!Number.isSafeInteger(p.rateMicro) || p.rateMicro < 0) {
-        throw new BusinessError('سعر الصرف غير صالح', 'payment.rate_invalid');
+      const stored = db.select().from(exchangeRates).where(eq(exchangeRates.currency, currency)).get()?.rateMicro;
+      if (p.rateMicro === undefined || p.rateMicro === null) {
+        if (!stored) throw new BusinessError(`أدخل سعر صرف ${m.name}`, 'payment.rate_missing');
+        rateMicro = stored;
+      } else {
+        if (!Number.isSafeInteger(p.rateMicro) || p.rateMicro <= 0) {
+          throw new BusinessError('سعر الصرف غير صالح', 'payment.rate_invalid');
+        }
+        rateMicro = p.rateMicro;
+        rateOverride = rateMicro !== stored;
       }
-      rateMicro = p.rateMicro;
     }
     const ilsAmount = toIls(p.amount, currency, rateMicro);
     if (!Number.isSafeInteger(ilsAmount)) throw new BusinessError('المبلغ المعادل بالشيكل كبير جداً', 'payment.amount');
-    return { ...p, currency, kind: m.kind as 'cash' | 'electronic', rateMicro, ilsAmount };
+    return { ...p, currency, kind: m.kind as 'cash' | 'electronic', rateMicro, ilsAmount, rateOverride };
   });
 }
 
-/** Writes one cash_transactions row per payment line and remembers the last exchange rate used. */
+/**
+ * Writes one cash_transactions row per payment line. A new rate typed by the owner becomes the stored rate;
+ * a cashier's owner-approved override applies to that document only, and refunds/voids (which replay the
+ * original rate) never touch the stored rate.
+ */
 export function recordCash(
   db: DbLike,
   input: { sessionId: number; direction: 'in' | 'out'; docType: string; docId: number; userId: number; payments: ResolvedPayment[] },
 ): void {
+  const byOwner = input.payments.some((p) => p.rateOverride)
+    && db.select({ role: users.role }).from(users).where(eq(users.id, input.userId)).get()?.role === 'owner';
   for (const p of input.payments) {
     db.insert(cashTransactions)
       .values({
@@ -88,10 +111,10 @@ export function recordCash(
         docType: input.docType, docId: input.docId, reference: p.reference ?? null, userId: input.userId,
       })
       .run();
-    if (p.currency !== 'ILS') {
+    if (p.currency !== 'ILS' && p.rateOverride && byOwner) {
       db.insert(exchangeRates)
         .values({ currency: p.currency, rateMicro: p.rateMicro, updatedBy: input.userId })
-        .onConflictDoUpdate({ target: exchangeRates.currency, set: { rateMicro: p.rateMicro, updatedBy: input.userId } })
+        .onConflictDoUpdate({ target: exchangeRates.currency, set: { rateMicro: p.rateMicro, updatedBy: input.userId, updatedAt: Date.now() } })
         .run();
     }
   }

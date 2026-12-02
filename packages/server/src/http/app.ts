@@ -6,7 +6,7 @@ import { z, ZodError } from 'zod';
 import type { Db } from '../db/client';
 import { paymentMethods, sessionCounts, cashSessions, settings, users } from '../db/schema';
 import { verifyPin } from '../services/auth';
-import { OwnerApprovalRequired, getActiveUser, verifyOwnerPin } from '../services/authz';
+import { OwnerApprovalRequired, getActiveUser, pinThrottle, verifyOwnerPin } from '../services/authz';
 import { closeSession, getOpenSession, openSession, sessionBoxes } from '../services/cash';
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
@@ -31,31 +31,6 @@ declare module 'fastify' {
 }
 
 const TOKEN_TTL_MS = 14 * 60 * 60 * 1000; // a long shop day
-const MAX_PIN_FAILURES = 5;
-const LOCK_MS = 60_000;
-
-/** Brute-force guard for 4-digit PINs: 5 wrong attempts lock that key for a minute. */
-class PinThrottle {
-  private failures = new Map<string, { count: number; lockedUntil: number }>();
-  check(key: string) {
-    const f = this.failures.get(key);
-    if (f && f.lockedUntil > Date.now()) {
-      throw new BusinessError(`محاولات كثيرة خاطئة. حاول بعد ${Math.ceil((f.lockedUntil - Date.now()) / 1000)} ثانية`, 'auth.locked');
-    }
-  }
-  fail(key: string) {
-    const f = this.failures.get(key) ?? { count: 0, lockedUntil: 0 };
-    f.count += 1;
-    if (f.count >= MAX_PIN_FAILURES) {
-      f.count = 0;
-      f.lockedUntil = Date.now() + LOCK_MS;
-    }
-    this.failures.set(key, f);
-  }
-  ok(key: string) {
-    this.failures.delete(key);
-  }
-}
 
 const FIELD_LABELS: Record<string, string> = {
   lines: 'السطر', items: 'السطر', units: 'الوحدة', payments: 'الدفعة',
@@ -91,7 +66,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     },
   });
   const tokens = new Map<string, { userId: number; expires: number }>();
-  const throttle = new PinThrottle();
+  const throttle = pinThrottle(db); // login attempts; owner-PIN attempts are counted inside verifyOwnerPin
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof OwnerApprovalRequired) {
@@ -163,14 +138,8 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     /** Owner PIN window (no logout). Used by the UI to pre-check; the real approval is re-verified by each service. */
     r.post('/api/auth/verify-owner', async (req) => {
       const { pin } = z.object({ pin: z.string().min(1).max(12) }).parse(req.body);
-      const key = `owner:${req.user!.id}`;
-      throttle.check(key);
-      const ownerId = verifyOwnerPin(db, pin);
-      if (!ownerId) {
-        throttle.fail(key);
-        throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
-      }
-      throttle.ok(key);
+      const ownerId = verifyOwnerPin(db, pin, req.user!.id); // same brute-force guard as every ownerPin path
+      if (!ownerId) throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
       return { ok: true, ownerId };
     });
 

@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { sum, type Agorot, type Currency } from '@herzallah/shared';
 import { auditLog, clearingVouchers, customers, expenseCategories, expenses, suppliers, vouchers } from '../db/schema';
 import { auditApprovals, authorize } from './authz';
-import { getOpenSession, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
+import { fxOverrideActions, getOpenSession, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { nextNumber } from './sequences';
@@ -10,7 +10,7 @@ import { nextNumber } from './sequences';
 /** سند قبض from a customer (spec §10). Credits the customer ledger with the ILS equivalent. */
 export function postReceipt(
   db: DbLike,
-  input: { customerId: number; payments: PaymentInput[]; userId: number; date?: string; notes?: string },
+  input: { customerId: number; payments: PaymentInput[]; userId: number; date?: string; notes?: string; ownerPin?: string },
 ): { id: number; number: number; amountIls: Agorot } {
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
@@ -20,6 +20,7 @@ export function postReceipt(
     const payments = resolvePayments(tx, input.payments);
     const amountIls = sum(payments.map((p) => p.ilsAmount));
     if (amountIls <= 0) throw new BusinessError('مبلغ السند يجب أن يكون أكبر من صفر', 'voucher.amount');
+    const approval = authorize(tx, { userId: input.userId, needed: fxOverrideActions(payments), ownerPin: input.ownerPin });
     const date = input.date ?? today();
     const number = nextNumber(tx, 'receipt');
     const id = tx
@@ -32,6 +33,9 @@ export function postReceipt(
       description: `سند قبض ${number}`, sessionId: session.id, userId: input.userId,
     });
     recordCash(tx, { sessionId: session.id, direction: 'in', docType: 'receipt', docId: id, userId: input.userId, payments });
+    if (approval.approvedBy !== null) {
+      auditApprovals(tx, { userId: input.userId, approvedBy: approval.approvedBy, actions: approval.approvedActions, sessionId: session.id, entity: 'voucher', entityId: id, details: { number, amountIls } });
+    }
     return { id, number, amountIls };
   });
 }
@@ -71,11 +75,11 @@ export function postExpense(
 ): { id: number; number: number; amount: Agorot } {
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
-    const approval = authorize(tx, { userId: input.userId, needed: ['expense.post'], ownerPin: input.ownerPin });
     if (!tx.select({ id: expenseCategories.id }).from(expenseCategories).where(eq(expenseCategories.id, input.categoryId)).get()) {
       throw new BusinessError('تصنيف المصروف غير موجود', 'expense.category_invalid');
     }
     const payments = resolvePayments(tx, [input.payment]);
+    const approval = authorize(tx, { userId: input.userId, needed: ['expense.post', ...fxOverrideActions(payments)], ownerPin: input.ownerPin });
     const amount = payments[0]!.ilsAmount;
     if (amount <= 0) throw new BusinessError('معادل المصروف بالشيكل يجب أن يكون أكبر من صفر', 'expense.amount');
     const number = nextNumber(tx, 'expense');

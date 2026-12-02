@@ -4,7 +4,7 @@ import {
   customers, invoiceItemBatches, productUnits, products, salesInvoiceItems, salesInvoices, type PriceTier,
 } from '../db/schema';
 import { auditApprovals, authorize, getPermissions, type GuardedAction } from './authz';
-import { recordCash, requireOpenSession, resolvePayments, type PaymentInput, type ResolvedPayment } from './cash';
+import { fxOverrideActions, recordCash, requireOpenSession, resolvePayments, type PaymentInput, type ResolvedPayment } from './cash';
 import { BusinessError, today, type DbLike } from './context';
 import { partyBalance, postLedger } from './ledger';
 import { loadUnit } from './products';
@@ -124,7 +124,9 @@ export function postSale(
       needed.push('stock.negative');
     }
 
-    const { kept: payments, change } = applyChange(resolvePayments(tx, input.payments ?? []), total);
+    const resolved = resolvePayments(tx, input.payments ?? []);
+    needed.push(...fxOverrideActions(resolved));
+    const { kept: payments, change } = applyChange(resolved, total);
     const paid = sum(payments.map((p) => p.ilsAmount));
     const onAccount = total - paid;
     if (onAccount > 0) {

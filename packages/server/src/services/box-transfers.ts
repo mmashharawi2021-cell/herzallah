@@ -1,13 +1,13 @@
 import { auditLog, boxTransfers } from '../db/schema';
-import { getActiveUser } from './authz';
-import { boxBalance, recordCash, requireOpenSession, resolvePayments } from './cash';
+import { auditApprovals, authorize, getActiveUser } from './authz';
+import { boxBalance, fxOverrideActions, recordCash, requireOpenSession, resolvePayments } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { nextNumber } from './sequences';
 
 /** A null endpoint represents the owner's funds outside the shop's boxes. */
 export function postTransfer(db: DbLike, input: {
   fromMethodId: number | null; toMethodId: number | null;
-  amount: number; rateMicro?: number; notes?: string; userId: number;
+  amount: number; rateMicro?: number; notes?: string; userId: number; ownerPin?: string;
 }) {
   return db.transaction((tx) => {
     const { fromMethodId, toMethodId, userId, amount, rateMicro } = input;
@@ -22,6 +22,7 @@ export function postTransfer(db: DbLike, input: {
     const [from] = resolvePayments(tx, fromMethodId === null ? [] : [{ methodId: fromMethodId, amount, rateMicro }]);
     const [to] = resolvePayments(tx, toMethodId === null ? [] : [{ methodId: toMethodId, amount, rateMicro }]);
     const payment = (from ?? to)!;
+    const approval = authorize(tx, { userId, needed: fxOverrideActions([payment]), ownerPin: input.ownerPin });
     if (from && to && from.currency !== to.currency) {
       throw new BusinessError('يجب أن يكون الصندوقان بنفس العملة', 'transfer.currency');
     }
@@ -45,6 +46,9 @@ export function postTransfer(db: DbLike, input: {
       userId, sessionId: session.id, action: docType, entity: 'box_transfer', entityId: id,
       after: { ...row, currency: payment.currency, foreignAmount: amount, rateMicro: payment.rateMicro },
     }).run();
+    if (approval.approvedBy !== null) {
+      auditApprovals(tx, { userId, approvedBy: approval.approvedBy, actions: approval.approvedActions, sessionId: session.id, entity: 'box_transfer', entityId: id });
+    }
     return { id, number };
   });
 }

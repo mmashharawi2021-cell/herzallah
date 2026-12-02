@@ -8,6 +8,7 @@ import { PinPad } from './PinPad';
 export const ACTION_LABELS: Record<string, string> = {
   'discount.over_limit': 'خصم أكبر من الحد المسموح للكاشير',
   'price.override': 'تعديل السعر يدوياً',
+  'price.below_cost': 'البيع بأقل من سعر التكلفة',
   'tier.downgrade': 'التبديل إلى شريحة أسعار أرخص',
   'credit.over_limit': 'تجاوز الحد الائتماني للعميل',
   'credit.not_allowed': 'البيع الآجل',
@@ -15,6 +16,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'sale.return': 'مرتجع مبيعات',
   'invoice.void': 'إلغاء فاتورة',
   'expense.post': 'تسجيل مصروف',
+  'fx.rate_override': 'تغيير سعر الصرف عن السعر المعتمد',
 };
 
 /**

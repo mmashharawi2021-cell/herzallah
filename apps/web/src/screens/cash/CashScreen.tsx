@@ -75,11 +75,19 @@ function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes:
           await post(pin);
         }
       } else {
-        await api('/api/box-transfers', { body: {
+        const post = (ownerPin?: string) => api('/api/box-transfers', { body: {
           fromMethodId: operation === 'owner_deposit' ? null : box.methodId,
           toMethodId: isTransfer ? Number(destination) : operation === 'owner_deposit' ? box.methodId : null,
-          amount: payment.amount, rateMicro: payment.rateMicro, notes,
+          amount: payment.amount, rateMicro: payment.rateMicro, notes, ownerPin,
         } });
+        try {
+          await post();
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
+          const pin = await approval.request(err.actions ?? []);
+          if (!pin) return false;
+          await post(pin);
+        }
       }
       return true;
     },

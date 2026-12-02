@@ -85,7 +85,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   // ---- vouchers
   /** سند قبض — owner and cashier. */
   r.post('/api/vouchers/receipt', async (req) => {
-    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional() }).parse(req.body);
+    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional() }).parse(req.body);
     const v = postReceipt(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });

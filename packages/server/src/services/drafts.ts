@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { assertAgorot, lineTotal, toBaseQty, type Agorot } from '@herzallah/shared';
-import { customers, products, salesInvoiceItems, salesInvoices, type PriceTier } from '../db/schema';
+import { customers, products, salesInvoiceItems, salesInvoices, users, type PriceTier } from '../db/schema';
+import { getActiveUser } from './authz';
 import type { PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { listProducts, loadUnit, type ProductRow } from './products';
@@ -60,6 +61,28 @@ export function checkBelowCostLines(db: DbLike, lines: DraftLineInput[]): number
   return belowCost;
 }
 
+type DraftRow = typeof salesInvoices.$inferSelect;
+
+/**
+ * Who may touch a draft / held invoice: the owner reaches every draft; a cashier reaches their own drafts and
+ * invoices held by other cashiers (hold on one till, resume on another) — never a draft or held invoice of an owner.
+ */
+function canAccessDraft(db: DbLike, d: DraftRow, actorId: number): boolean {
+  const actor = getActiveUser(db, actorId);
+  if (actor.role === 'owner' || d.userId === actorId) return true;
+  if (d.status !== 'held') return false;
+  const author = db.select({ role: users.role }).from(users).where(eq(users.id, d.userId)).get();
+  return author?.role !== 'owner';
+}
+
+/** Loads a draft/held invoice the actor may access, in one of `statuses`. */
+function loadDraft(db: DbLike, id: number, actorId: number, statuses: string[], notFound = 'المسودة غير موجودة'): DraftRow {
+  const d = db.select().from(salesInvoices).where(eq(salesInvoices.id, id)).get();
+  if (!d || !statuses.includes(d.status)) throw new BusinessError(notFound, 'draft.not_found');
+  if (!canAccessDraft(db, d, actorId)) throw new BusinessError('هذه الفاتورة تخص مستخدماً آخر', 'auth.forbidden');
+  return d;
+}
+
 function writeItems(db: DbLike, invoiceId: number, lines: DraftLineInput[]) {
   db.delete(salesInvoiceItems).where(eq(salesInvoiceItems.invoiceId, invoiceId)).run();
   let subtotal = 0;
@@ -86,8 +109,7 @@ export function saveDraft(db: DbLike, input: DraftInput & { id?: number | null; 
     if (!tx.select().from(customers).where(eq(customers.id, input.customerId)).get()) throw new BusinessError('العميل غير موجود', 'customer.not_found');
     let id = input.id ?? null;
     if (id) {
-      const d = tx.select().from(salesInvoices).where(eq(salesInvoices.id, id)).get();
-      if (!d || d.status !== 'draft') throw new BusinessError('المسودة غير موجودة', 'draft.not_found');
+      loadDraft(tx, id, input.userId, ['draft']);
     } else {
       id = tx.insert(salesInvoices).values({ status: 'draft', customerId: input.customerId, priceTier: input.priceTier, userId: input.userId, updatedAt: Date.now() })
         .returning({ id: salesInvoices.id }).get().id;
@@ -95,8 +117,9 @@ export function saveDraft(db: DbLike, input: DraftInput & { id?: number | null; 
     const subtotal = writeItems(tx, id, input.lines);
     const invoiceDiscount = Math.min(Math.max(input.invoiceDiscount ?? 0, 0), subtotal);
     const total = subtotal - invoiceDiscount;
+    // The author stays the draft's user (an owner editing a cashier's draft does not take it over).
     tx.update(salesInvoices).set({
-      customerId: input.customerId, priceTier: input.priceTier, userId: input.userId, subtotal, invoiceDiscount, total, paid: 0, onAccount: total,
+      customerId: input.customerId, priceTier: input.priceTier, subtotal, invoiceDiscount, total, paid: 0, onAccount: total,
       notes: input.notes ?? null, updatedAt: Date.now(),
     }).where(eq(salesInvoices.id, id)).run();
     return { id, belowCostLineIndices: checkBelowCostLines(tx, input.lines) };
@@ -123,23 +146,22 @@ export function getCurrentDraft(db: DbLike, userId: number): DraftView | null {
   return inv ? toView(db, inv) : null;
 }
 
-export function getDraft(db: DbLike, id: number): DraftView {
-  const inv = db.select().from(salesInvoices).where(and(eq(salesInvoices.id, id), inArray(salesInvoices.status, ['draft', 'held']))).get();
-  if (!inv) throw new BusinessError('المسودة غير موجودة', 'draft.not_found');
-  return toView(db, inv);
+export function getDraft(db: DbLike, id: number, actorId: number): DraftView {
+  return toView(db, loadDraft(db, id, actorId, ['draft', 'held']));
 }
 
-export function listHeld(db: DbLike) {
+/** Held invoices the actor may resume (a cashier does not see an owner's held invoices). */
+export function listHeld(db: DbLike, actorId: number) {
+  const isOwner = getActiveUser(db, actorId).role === 'owner';
   return db.all<{ id: number; holdLabel: string | null; customer: string; total: number; lines: number; updatedAt: number; user: string }>(sql`
     SELECT i.id, i.hold_label AS holdLabel, c.name AS customer, i.total, (SELECT COUNT(*) FROM sales_invoice_items WHERE invoice_id = i.id) AS lines,
       i.updated_at AS updatedAt, u.name AS user
     FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN users u ON u.id = i.user_id
-    WHERE i.status = 'held' ORDER BY i.updated_at DESC`);
+    WHERE i.status = 'held' AND (${isOwner ? 1 : 0} = 1 OR u.role <> 'owner') ORDER BY i.updated_at DESC`);
 }
 
-export function holdDraft(db: DbLike, id: number, label?: string) {
-  const d = db.select().from(salesInvoices).where(eq(salesInvoices.id, id)).get();
-  if (!d || d.status !== 'draft') throw new BusinessError('المسودة غير موجودة', 'draft.not_found');
+export function holdDraft(db: DbLike, id: number, actorId: number, label?: string) {
+  loadDraft(db, id, actorId, ['draft']);
   const lines = db.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM sales_invoice_items WHERE invoice_id = ${id}`).n;
   if (lines === 0) throw new BusinessError('لا يمكن تعليق فاتورة فارغة', 'draft.empty');
   db.update(salesInvoices).set({ status: 'held', holdLabel: label?.trim() || null, updatedAt: Date.now() }).where(eq(salesInvoices.id, id)).run();
@@ -150,17 +172,15 @@ export function resumeHeld(db: DbLike, id: number, userId: number): DraftView {
   return db.transaction((tx) => {
     const current = getCurrentDraft(tx, userId);
     if (current && current.lines.length > 0) throw new BusinessError('علّق الفاتورة الحالية أولاً أو احفظها', 'draft.current_not_empty');
-    if (current) deleteDraft(tx, current.id);
-    const d = tx.select().from(salesInvoices).where(eq(salesInvoices.id, id)).get();
-    if (!d || d.status !== 'held') throw new BusinessError('الفاتورة المعلقة غير موجودة', 'draft.not_found');
+    loadDraft(tx, id, userId, ['held'], 'الفاتورة المعلقة غير موجودة');
+    if (current) deleteDraft(tx, current.id, userId);
     tx.update(salesInvoices).set({ status: 'draft', userId, updatedAt: Date.now() }).where(eq(salesInvoices.id, id)).run();
-    return getDraft(tx, id);
+    return getDraft(tx, id, userId);
   });
 }
 
-export function deleteDraft(db: DbLike, id: number) {
-  const d = db.select().from(salesInvoices).where(eq(salesInvoices.id, id)).get();
-  if (!d || !['draft', 'held'].includes(d.status)) throw new BusinessError('المسودة غير موجودة', 'draft.not_found');
+export function deleteDraft(db: DbLike, id: number, actorId: number) {
+  loadDraft(db, id, actorId, ['draft', 'held']);
   db.delete(salesInvoices).where(eq(salesInvoices.id, id)).run(); // items cascade
 }
 
@@ -169,7 +189,7 @@ export function draftFromInvoice(db: DbLike, invoiceId: number, userId: number):
   return db.transaction((tx) => {
     const current = getCurrentDraft(tx, userId);
     if (current && current.lines.length > 0) throw new BusinessError('علّق الفاتورة الحالية أولاً أو احفظها', 'draft.current_not_empty');
-    if (current) deleteDraft(tx, current.id);
+    if (current) deleteDraft(tx, current.id, userId);
     const inv = getSaleDetail(tx, invoiceId);
     if (inv.status !== 'posted') throw new BusinessError('لا يمكن تعديل فاتورة ملغاة', 'invoice.not_posted');
     if (inv.hasReturns) throw new BusinessError('لا يمكن تعديل فاتورة عليها مرتجع', 'invoice.has_returns');
@@ -178,7 +198,7 @@ export function draftFromInvoice(db: DbLike, invoiceId: number, userId: number):
       lines: inv.items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount })),
     });
     tx.update(salesInvoices).set({ replacesInvoiceId: invoiceId }).where(eq(salesInvoices.id, id)).run();
-    return getDraft(tx, id);
+    return getDraft(tx, id, userId);
   });
 }
 
@@ -188,8 +208,7 @@ export function postDraft(
   input: { draftId: number; userId: number; payments?: PaymentInput[]; ownerPin?: string; allowNegativeStock?: boolean },
 ) {
   return db.transaction((tx) => {
-    const d = tx.select().from(salesInvoices).where(eq(salesInvoices.id, input.draftId)).get();
-    if (!d || d.status !== 'draft') throw new BusinessError('المسودة غير موجودة', 'draft.not_found');
+    const d = loadDraft(tx, input.draftId, input.userId, ['draft']);
     const items = tx.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.invoiceId, d.id)).orderBy(salesInvoiceItems.lineNo).all();
     const sale = {
       customerId: d.customerId, priceTier: d.priceTier, invoiceDiscount: d.invoiceDiscount, notes: d.notes ?? undefined,

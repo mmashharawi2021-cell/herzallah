@@ -24,14 +24,14 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
   app.post('/api/expenses', (req) => {
     const body = z.object({
       categoryId: positive, payment: z.object({ methodId: positive, amount: positive, rateMicro: positive.optional() }),
-      notes, ownerPin: z.string().regex(/^\d{4}$/).optional(),
+      notes, ownerPin: z.string().min(1).max(12).optional(),
     }).parse(req.body);
     return postExpense(db, { ...body, userId: req.user!.id });
   });
   app.post('/api/box-transfers', (req) => {
     const body = z.object({
       fromMethodId: positive.nullable(), toMethodId: positive.nullable(),
-      amount: positive, rateMicro: positive.optional(), notes,
+      amount: positive, rateMicro: positive.optional(), notes, ownerPin: z.string().min(1).max(12).optional(),
     }).parse(req.body);
     if (body.fromMethodId === null || body.toMethodId === null) requireOwner(req);
     return postTransfer(db, { ...body, userId: req.user!.id });

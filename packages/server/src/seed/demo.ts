@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { mulDivRound, parseRate, parseShekel, type Agorot } from '@herzallah/shared';
-import { settings } from '../db/schema';
+import { exchangeRates, settings } from '../db/schema';
 import { getOpenSession, openSession } from '../services/cash';
 import { addDays, today, type DbLike } from '../services/context';
 import { postExpense, postReceipt } from '../services/finance';
@@ -75,6 +75,11 @@ export function seedDemo(db: DbLike, opts: { date?: string } = {}): DemoSummary 
         }),
       ]),
     ) as Record<(typeof DEMO_CUSTOMERS)[number]['key'], number>;
+
+    // Exchange rates are owner-maintained; cashiers always pay at these (an override needs the owner PIN).
+    for (const [currency, rate] of [['USD', '3.65'], ['JOD', '5.15']] as const) {
+      tx.insert(exchangeRates).values({ currency, rateMicro: parseRate(rate), updatedBy: owner }).onConflictDoNothing().run();
+    }
 
     // Open today's session: 500 ₪ cash float, and current balances of the bank and wallet accounts.
     if (!getOpenSession(tx)) {

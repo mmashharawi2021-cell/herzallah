@@ -54,15 +54,15 @@ export function registerPosRoutes(r: FastifyInstance, db: Db) {
     const body = draftBody.parse(req.body);
     return saveDraft(db, { ...body, userId: req.user!.id });
   });
-  r.get('/api/drafts/held', async () => listHeld(db));
-  r.get('/api/drafts/:id', async (req) => getDraft(db, id.parse(req.params).id));
+  r.get('/api/drafts/held', async (req) => listHeld(db, req.user!.id));
+  r.get('/api/drafts/:id', async (req) => getDraft(db, id.parse(req.params).id, req.user!.id));
   r.post('/api/drafts/:id/hold', async (req) => {
-    holdDraft(db, id.parse(req.params).id, z.object({ label: z.string().max(60).optional() }).parse(req.body ?? {}).label);
+    holdDraft(db, id.parse(req.params).id, req.user!.id, z.object({ label: z.string().max(60).optional() }).parse(req.body ?? {}).label);
     return { ok: true };
   });
   r.post('/api/drafts/:id/resume', async (req) => resumeHeld(db, id.parse(req.params).id, req.user!.id));
   r.delete('/api/drafts/:id', async (req) => {
-    deleteDraft(db, id.parse(req.params).id);
+    deleteDraft(db, id.parse(req.params).id, req.user!.id);
     return { ok: true };
   });
   r.post('/api/drafts/:id/post', async (req) => {

@@ -96,6 +96,7 @@ describe('clearing voucher (customer pays the supplier directly)', () => {
 describe('receipt and payment vouchers', () => {
   it('receives from a customer in shekels + dollars and prints the balance after', async () => {
     const c = cust(AMAL); // balance 307 ₪
+    sqlite.prepare("UPDATE exchange_rates SET rate_micro = 3600000 WHERE currency = 'USD'").run(); // the owner's stored rate
     const v = (await call(cashier, 'POST', '/api/vouchers/receipt', {
       customerId: c,
       payments: [{ methodId: method('نقدي شيكل'), amount: 10000 }, { methodId: method('نقدي دولار'), amount: 2000, rateMicro: 3_600_000 }],

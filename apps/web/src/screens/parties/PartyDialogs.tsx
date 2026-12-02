@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, HandCoins, Image, Printer, Save, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
+import { useOwnerApproval } from '@/components/OwnerPinDialog';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
 import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
@@ -157,16 +158,27 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<VoucherDetail | null>(null);
   const receipt = kind === 'customer';
+  const approval = useOwnerApproval();
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (pay.invalid) throw new Error('يوجد مبلغ أو سعر صرف غير صالح');
       if (pay.totalIls <= 0) throw new Error('أدخل مبلغ السند');
-      return api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
-        body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined },
+      const post = (ownerPin?: string) => api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
+        body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined, ...(ownerPin ? { ownerPin } : {}) },
       });
+      try {
+        return await post();
+      } catch (err) {
+        // e.g. a cashier typed an exchange rate different from the stored one
+        if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
+        const pin = await approval.request(err.actions ?? []);
+        if (!pin) return null;
+        return post(pin);
+      }
     },
     onSuccess: (v) => {
+      if (!v) return;
       setSaved(v);
       void qc.invalidateQueries();
     },
@@ -189,6 +201,7 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
         <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
         <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><HandCoins className="size-5" /> حفظ السند</Button>
       </div>
+      {approval.dialog}
     </Dialog>
   );
 }

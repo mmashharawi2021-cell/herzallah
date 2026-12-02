@@ -47,7 +47,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 158 tests / 18 files (as of 2026-12-02)
+npm test                         # vitest run — 168 tests / 19 files (as of 2026-12-02)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -82,10 +82,21 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 8. **Clearing vouchers never write `cash_transactions`.**
 9. **Permissions in the service layer**: `authorize()` → `OwnerApprovalRequired` (403 + `actions`) → UI `useOwnerApproval` resends `ownerPin`
    → service re-verifies + `auditApprovals` (`audit_log.approved_by_user_id`). Guarded actions: `GUARDED_ACTIONS` in `services/authz.ts`
-   (`price.below_cost` is always forced on by `getPermissions`). Owner-only writes: `requireOwner(req)`.
+   (`price.below_cost` and `fx.rate_override` are always forced on by `getPermissions`). Owner-only writes: `requireOwner(req)`.
+   **Every owner-PIN check goes through `verifyOwnerPin(db, pin, actorId)`**, which applies the shared `PinThrottle`
+   (5 wrong → 60 s lock per requesting user, per database via `pinThrottle(db)`). Never compare owner PINs anywhere else.
+   A PIN is only verified when an action is actually gated (an unneeded `ownerPin` is ignored, not checked).
 10. **Cashier cost confidentiality**: cashier responses must never contain cost, WAC, stock value, purchase totals, supplier balances
     or profit. Strip server-side (pattern: `role === 'owner' ? {...} : {}` in products.ts / dashboard.ts / reports.ts). The cashier only gets
-    a boolean below-cost badge (`belowCostLineIndices`).
+    a boolean below-cost badge (`belowCostLineIndices`). Reports enforce this **in `services/reports.ts`** (UI `owner:true` flags only
+    hide menu items): owner-only `profit-loss`, `inventory`, `customer-profitability`, `purchases`, supplier `party-statement`;
+    stripped for cashier: `value`/`stockValue`/`profit` columns, supplier rows in `debt-aging`, `purchase`/`purchase_return`/`payment`
+    rows in `cash-movements`. `test/security.test.ts` sweeps every `REPORT_IDS` entry (JSON + .xlsx) as cashier — extend it for new reports.
+10b. **Exchange rates**: `exchange_rates` is owner-maintained. `resolvePayments` uses the stored rate when `rateMicro` is omitted and
+    flags `rateOverride` when it differs; services add `fxOverrideActions(payments)` to `authorize` (sales, receipts, expenses, transfers).
+    `recordCash` stores a new rate only for an owner's override; approved cashier overrides and voids/refunds never change it.
+10c. **Draft ownership** (`drafts.ts` `loadDraft`): owner reaches all drafts; cashier reaches own drafts and other cashiers' *held*
+    invoices, never an owner's draft/held invoice. Saving someone else's draft keeps its author.
 11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
     purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
 12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.
@@ -98,7 +109,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 
 | Subsystem | Server | Web / Desktop |
 |---|---|---|
-| Auth / RBAC | `http/app.ts` (login, tokens, PinThrottle), `services/authz.ts`, `services/auth.ts` (scrypt PINs) | `auth/AuthContext.tsx`, `components/OwnerPinDialog.tsx`, `PinPad.tsx`, `screens/LoginScreen.tsx` |
+| Auth / RBAC | `http/app.ts` (login, tokens), `services/authz.ts` (authorize, verifyOwnerPin, PinThrottle), `services/auth.ts` (scrypt PINs) | `auth/AuthContext.tsx`, `components/OwnerPinDialog.tsx`, `PinPad.tsx`, `screens/LoginScreen.tsx` |
 | POS / sales | `services/sales.ts` (postSale, below-cost check), `drafts.ts`, `sales-admin.ts` (void/reissue), `returns.ts`, `http/pos-routes.ts` | `screens/pos/PosScreen.tsx`, `usePos.ts`, `PosDialogs.tsx`, `SalesDialogs.tsx`, `components/PaymentLines.tsx` |
 | Quick-Pick grid | `services/products.ts` `getQuickPicks`/`toggleQuickPickPin` (settings key `pos.quick_picks`) | `PosScreen.tsx` drawer |
 | Catalog / units | `services/products.ts`, `excel.ts`, `http/catalog-routes.ts` | `screens/products/*` (`ProductFormDialog`, `ProductsList`, `ShelfLabelsDialog`, `lib/barcode.ts`) |
@@ -106,34 +117,31 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 | Purchases + Smart Import | `services/purchases.ts` (postPurchase, fractionalLine, returns, suggested draft, form draft), routes in `http/parties-routes.ts` | `screens/purchases/PurchasesScreen.tsx`, `SmartPurchaseImportModal.tsx`; parser `packages/shared/src/smart-invoice.ts` |
 | Parties / vouchers | `services/parties.ts`, `finance.ts` (receipt, payment, expense, clearing), `ledger.ts` | `screens/parties/*` |
 | Cashbox / shift | `services/cash.ts` (sessions, boxes, resolvePayments, recordCash), `box-transfers.ts`, `http/cash-routes.ts` | `screens/cash/CashScreen.tsx`, `SessionGate.tsx`, `lib/whatsapp-card.ts` (shift digest; profit omitted for cashier) |
-| Reports / dashboard | `services/reports.ts` (15 reports, `exportReportExcel`), `dashboard.ts`, `http/report-routes.ts` | `screens/reports/ReportsScreen.tsx` (`owner:true` flags only hide menu items), `DashboardScreen.tsx` |
+| Reports / dashboard | `services/reports.ts` (15 reports, `exportReportExcel`), `dashboard.ts`, `http/report-routes.ts` | `screens/reports/ReportsScreen.tsx` (`owner:true` flags only hide menu items; RBAC is server-side), `DashboardScreen.tsx` |
 | Settings | `services/settings.ts`, `http/settings-routes.ts` (all owner-only) | `screens/settings/SettingsScreen.tsx` |
 | Backup / restore | `services/backup.ts` (VACUUM INTO + integrity_check, 30-file rotation, gzip+scrypt+AES-256-GCM `HZBK001`, Supabase private bucket, staged restore applied by `openDb`) | Settings screen |
 | Printing / PDF | — | `lib/print.ts` (80 mm / A4 templates), desktop IPC `print:html`, `pdf:save` |
 | Electron / updater | `startServer` in-process | `apps/desktop/src/main.ts` (single-instance, first-run empty/demo choice, `userData/shop.db`, electron-updater GitHub `mmashharawi2021-cell/herzallah`, `autoDownload=false`, unsigned → signature check disabled, `prepareForUpdate` pre-update snapshot), `preload.ts` (`window.electronAPI`), `components/UpdateBanner.tsx`, `AboutDialog.tsx` |
 | Packaging | — | `apps/desktop/package.json` `build`: NSIS, `artifactName: Herzallah-POS-Setup-${version}.${ext}` (ASCII for GitHub), migrations in `resources/drizzle`, `better-sqlite3` asarUnpack |
 
-## Known open issues (audit 2026-12-02 — fix before/with next features)
+## Known open issues (audit 2026-12-02)
 
-Critical / high:
-- **Cashier cost leak via reports**: `services/reports.ts` `returnsAdjustments` (damage/count value ⇒ exact WAC), `purchases`,
-  `partyStatement` with `partyType=supplier` (bypasses the 403 on `/api/suppliers/:id/statement`), `debtAging` supplier rows,
-  `cashMovements` (purchase/supplier payments). Only P&L / inventory / customer-profitability check the role. Same for `.xlsx`.
-- **Owner PIN brute force**: `authorize()` / `verifyOwnerPin` paths (sales post, void, returns, expenses, demo reset) are not throttled —
-  only `/api/auth/verify-owner` is.
-- **Cashier-controlled exchange rate**: `resolvePayments` (`services/cash.ts`) accepts any `rateMicro` from the client and overwrites
-  `exchange_rates`; a cashier can settle invoices with USD/JOD at an inflated rate.
-- **Test time bomb**: `test/v120-features.test.ts:115` uses a fixed `2026-10-01..2026-11-30` window while the seed sells "today" → fails from 2026-12-01.
+Fixed on branch `fix/phase1-security` (phase 1): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate,
+v120 test date window, draft ownership — all covered by `packages/server/test/security.test.ts`.
 
+Still open (phase 2):
+- `/api/cash-movements` (cash screen, current session) still lists purchase/supplier-payment rows to a cashier (box view needs them
+  to reconcile; decide whether to mask amounts).
 Medium:
-- Below-cost guard ignores the invoice-level discount and rounds per-base cost before multiplying by factor (`sales.ts:94-101`, `drafts.ts:222`).
+- Below-cost guard ignores the invoice-level discount and rounds per-base cost before multiplying by factor (`sales.ts` postSale, `drafts.ts` `checkBelowCostLines`).
+  Its boolean badge is also an oracle a cashier can binary-search to find the cost.
 - `getPurchaseDetail` `returnedBase` matches by product+unit+batch instead of purchase item → double counts across lines with the same
   product (e.g. both halves of a fractional split, non-expiry items), blocking legitimate purchase returns.
 - Smart invoice parser: `Boolean("false") === true`; `"1,250.50"`/Arabic-digit prices → `NaN` → 0 → auto-bonus; the AI prompt itself
   contains `//` comments that break `JSON.parse`; `selectUnit` silently falls back to a unit of a different factor.
 - Smart import modal: float money (`Math.round(x * 100)`), UTC default date (`toISOString`), retry only re-matches by barcode/code ⇒ duplicate products.
 - Shutdown/update path awaits Supabase `fetch` with no timeout (`http/server.ts` onClose) → app can hang on exit/update when offline.
-- `/api/drafts/:id` get/hold/delete and `saveDraft` don't check draft ownership.
+- Free sales return of a never-purchased product uses a zero provisional cost (`returns.ts` free-return branch).
 
 ## Working conventions
 

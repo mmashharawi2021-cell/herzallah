@@ -98,6 +98,7 @@ describe('POS drafts', () => {
     const i = ids();
     const f = unit(FAIRY, 12);
     const d = await draft(cashier, { customerId: i.wholesale, priceTier: 'wholesale', lines: [{ ...f, qty: 2, unitPrice: f.wholesale }] }); // 240 ₪
+    sqlite.prepare("UPDATE exchange_rates SET rate_micro = 3600000 WHERE currency = 'USD'").run(); // the owner's stored rate
     const r = await call(cashier, 'POST', `/api/drafts/${d}/post`, {
       payments: [
         { methodId: i.cash, amount: 5000 },

@@ -41,6 +41,9 @@ beforeEach(async () => {
   jod = method('نقدي دينار');
   wallet = method('بال باي');
   categoryId = (await get('/api/expense-categories')).json()[0].id;
+  // Stored (owner) rates used by these box tests; a cashier always pays at the stored rate.
+  database.sqlite.prepare("UPDATE exchange_rates SET rate_micro = 3500000 WHERE currency = 'USD'").run();
+  database.sqlite.prepare("UPDATE exchange_rates SET rate_micro = 5000000 WHERE currency = 'JOD'").run();
 });
 
 afterEach(async () => {
@@ -169,6 +172,7 @@ it('validates expenses and audits a cashier approval only when a configured owne
   const expense = { categoryId, payment: { methodId: ils, amount: 100 } };
   const before = await boxes();
   expect((await post('/api/expenses', { ...expense, categoryId: 99999 })).json().error.code).toBe('expense.category_invalid');
+  database.sqlite.prepare("DELETE FROM exchange_rates WHERE currency = 'USD'").run(); // no stored rate and none typed
   expect((await post('/api/expenses', { ...expense, payment: { methodId: usd, amount: 100 } })).json().error.code).toBe('payment.rate_missing');
   expect((await post('/api/expenses', { ...expense, payment: { methodId: ils, amount: 1.5 } })).statusCode).toBe(400);
   database.sqlite.prepare("UPDATE settings SET value = ? WHERE key = 'permissions'")

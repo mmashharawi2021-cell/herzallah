@@ -15,8 +15,12 @@ export const GUARDED_ACTIONS = {
   'sale.return': 'مرتجع مبيعات',
   'invoice.void': 'إلغاء فاتورة',
   'expense.post': 'تسجيل مصروف',
+  'fx.rate_override': 'تغيير سعر الصرف عن السعر المعتمد',
 } as const;
 export type GuardedAction = keyof typeof GUARDED_ACTIONS;
+
+/** Always behind the owner PIN for a cashier, whatever the saved permissions say (older installs lack them). */
+const ALWAYS_GUARDED: GuardedAction[] = ['price.below_cost', 'fx.rate_override'];
 
 export interface Permissions {
   cashierMaxDiscountPercent: number;
@@ -35,10 +39,48 @@ const FALLBACK: Permissions = {
 export function getPermissions(db: DbLike): Permissions {
   const row = db.select().from(settings).where(eq(settings.key, 'permissions')).get();
   const perms = { ...FALLBACK, ...((row?.value as Partial<Permissions>) ?? {}) };
-  if (Array.isArray(perms.ownerPinRequired) && !perms.ownerPinRequired.includes('price.below_cost')) {
-    perms.ownerPinRequired.push('price.below_cost');
+  const saved = Array.isArray(perms.ownerPinRequired) ? perms.ownerPinRequired : FALLBACK.ownerPinRequired;
+  return { ...perms, ownerPinRequired: [...new Set([...saved, ...ALWAYS_GUARDED])] };
+}
+
+// ---------------------------------------------------------------- PIN brute-force guard
+
+export const MAX_PIN_FAILURES = 5;
+export const PIN_LOCK_MS = 60_000;
+
+/** 5 wrong PINs lock that key for a minute. In memory: a restart clears it (the app restarts rarely, PINs are 4–8 digits). */
+export class PinThrottle {
+  private failures = new Map<string, { count: number; lockedUntil: number }>();
+  check(key: string) {
+    const f = this.failures.get(key);
+    if (f && f.lockedUntil > Date.now()) {
+      throw new BusinessError(`محاولات كثيرة خاطئة. حاول بعد ${Math.ceil((f.lockedUntil - Date.now()) / 1000)} ثانية`, 'auth.locked');
+    }
   }
-  return perms;
+  fail(key: string) {
+    const f = this.failures.get(key) ?? { count: 0, lockedUntil: 0 };
+    f.count += 1;
+    if (f.count >= MAX_PIN_FAILURES) {
+      f.count = 0;
+      f.lockedUntil = Date.now() + PIN_LOCK_MS;
+    }
+    this.failures.set(key, f);
+  }
+  ok(key: string) {
+    this.failures.delete(key);
+  }
+}
+
+/**
+ * One throttle per database. A transaction (and every savepoint) shares the root drizzle `session`,
+ * so a failure counted inside a rolled-back transaction still counts.
+ */
+const throttles = new WeakMap<object, PinThrottle>();
+export function pinThrottle(db: DbLike): PinThrottle {
+  const key = ((db as unknown as { session?: object }).session ?? db) as object;
+  let t = throttles.get(key);
+  if (!t) throttles.set(key, (t = new PinThrottle()));
+  return t;
 }
 
 export function getActiveUser(db: DbLike, userId: number) {
@@ -47,11 +89,21 @@ export function getActiveUser(db: DbLike, userId: number) {
   return u;
 }
 
-/** Returns the id of the active owner whose PIN matches, or null. */
-export function verifyOwnerPin(db: DbLike, pin: string | undefined): number | null {
+/**
+ * Returns the id of the active owner whose PIN matches, or null. Every path that accepts an owner PIN goes
+ * through here, so the brute-force guard applies everywhere: wrong PINs are counted per requesting user
+ * (`actorId`), and a locked user gets `auth.locked` even with the right PIN until the lock expires.
+ */
+export function verifyOwnerPin(db: DbLike, pin: string | undefined, actorId: number): number | null {
   if (!pin) return null;
+  const throttle = pinThrottle(db);
+  const key = `owner:${actorId}`;
+  throttle.check(key);
   const owners = db.select().from(users).where(and(eq(users.role, 'owner'), eq(users.active, true))).all();
-  return owners.find((o) => verifyPin(pin, o.pinHash))?.id ?? null;
+  const ownerId = owners.find((o) => verifyPin(pin, o.pinHash))?.id ?? null;
+  if (ownerId) throttle.ok(key);
+  else throttle.fail(key);
+  return ownerId;
 }
 
 /** Thrown when an action needs the owner PIN; `actions` tells the UI what to show in the PIN window. */
@@ -84,7 +136,7 @@ export function authorize(
   const perms = getPermissions(db);
   const gated = unique.filter((a) => perms.ownerPinRequired.includes(a));
   if (gated.length === 0) return { approvedBy: null, approvedActions: [] };
-  const ownerId = verifyOwnerPin(db, input.ownerPin);
+  const ownerId = verifyOwnerPin(db, input.ownerPin, input.userId);
   if (!ownerId) {
     if (input.ownerPin) throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
     throw new OwnerApprovalRequired(gated);

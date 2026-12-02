@@ -123,7 +123,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
   app.post('/api/demo/reset', (req) => {
     requireOwner(req);
     const body = z.object({ ownerPin: pin, confirmation: z.literal('مسح البيانات التجريبية') }).parse(req.body);
-    const approvedBy = verifyOwnerPin(db, body.ownerPin);
+    const approvedBy = verifyOwnerPin(db, body.ownerPin, req.user!.id);
     if (!approvedBy) throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
     clearDemoData(db);
     db.insert(auditLog).values({ userId: req.user!.id, approvedByUserId: approvedBy, action: 'demo.reset', entity: 'database', note: 'تم مسح البيانات التجريبية والبدء الفعلي' }).run();
