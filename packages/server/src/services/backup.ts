@@ -13,6 +13,19 @@ const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEEP_LOCAL = 30;
+/** Every Supabase request gives up after 10 s: offline (common in Gaza) must never hang a close, an exit backup or an update. */
+export const CLOUD_TIMEOUT_MS = 10_000;
+async function cloudFetch(url: string, init: RequestInit = {}) {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS) });
+  } catch (error) {
+    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    throw new BusinessError(
+      timedOut ? 'انتهت مهلة الاتصال بخدمة النسخ السحابي (10 ثوانٍ). تحقق من الإنترنت وحاول لاحقاً.' : 'تعذر الاتصال بخدمة النسخ السحابي. تحقق من الإنترنت.',
+      timedOut ? 'backup.cloud_timeout' : 'backup.cloud_offline',
+    );
+  }
+}
 
 export interface BackupConfig {
   localFolder: string | null;
@@ -152,7 +165,7 @@ export class BackupManager {
   }
 
   private async assertPrivateBucket(config: BackupConfig['supabase']) {
-    const response = await fetch(`${config.url!.replace(/\/$/, '')}/storage/v1/bucket/${encodeURIComponent(config.bucket)}`, { headers: this.headers(config.key!) });
+    const response = await cloudFetch(`${config.url!.replace(/\/$/, '')}/storage/v1/bucket/${encodeURIComponent(config.bucket)}`, { headers: this.headers(config.key!) });
     if (!response.ok) throw new Error(`تعذر قراءة حاوية Supabase (${response.status})`);
     const bucket = await response.json() as { public?: boolean };
     if (bucket.public) throw new Error('يجب أن تكون حاوية Supabase خاصة (Private)');
@@ -182,7 +195,7 @@ export class BackupManager {
     try {
       await this.assertPrivateBucket(config.supabase);
       const encrypted = encryptBackup(fs.readFileSync(local.path), this.passphrase);
-      const response = await fetch(`${config.supabase.url.replace(/\/$/, '')}/storage/v1/object/${encodeURIComponent(config.supabase.bucket)}/${encodeURIComponent(objectPath)}`, {
+      const response = await cloudFetch(`${config.supabase.url.replace(/\/$/, '')}/storage/v1/object/${encodeURIComponent(config.supabase.bucket)}/${encodeURIComponent(objectPath)}`, {
         method: 'POST', headers: { ...this.headers(config.supabase.key), 'content-type': 'application/octet-stream', 'x-upsert': 'true' }, body: encrypted,
       });
       if (!response.ok) throw new Error(`فشل رفع النسخة السحابية (${response.status})`);
@@ -200,7 +213,7 @@ export class BackupManager {
     if (!record?.path || record.kind !== 'cloud' || record.status !== 'ok' || !config.supabase.url || !config.supabase.key) {
       throw new BusinessError('النسخة السحابية غير متاحة', 'backup.not_found');
     }
-    const response = await fetch(`${config.supabase.url.replace(/\/$/, '')}/storage/v1/object/authenticated/${encodeURIComponent(config.supabase.bucket)}/${encodeURIComponent(record.path)}`, { headers: this.headers(config.supabase.key) });
+    const response = await cloudFetch(`${config.supabase.url.replace(/\/$/, '')}/storage/v1/object/authenticated/${encodeURIComponent(config.supabase.bucket)}/${encodeURIComponent(record.path)}`, { headers: this.headers(config.supabase.key) });
     if (!response.ok) throw new BusinessError('تعذر تنزيل النسخة السحابية', 'backup.download_failed');
     return this.stageRestore(decryptBackup(Buffer.from(await response.arrayBuffer()), passphrase), userId, `cloud:${record.path}`);
   }
