@@ -1,0 +1,143 @@
+# CLAUDE.md — Herzallah POS (حرز الله — عالم النظافة)
+
+Persistent context for Claude Code sessions. **Rules live in `AGENTS.md` (imported below) — they override anything here.**
+Map + roadmap: `HANDOVER.md`. Approved spec: `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (**§19 overrides everything above it**).
+Approved mockups (follow literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`.
+
+@AGENTS.md
+
+## Product & context
+
+Offline-first Arabic (RTL) desktop accounting + POS for a cleaning-products shop in **Gaza**: one Windows laptop on generator
+power, intermittent internet, ILS + occasional USD/JOD cash, wallets (بنك فلسطين، بال باي، جوال باي). Roles: **owner** (المالك) and
+**cashier** (الكاشير). No VAT, no double-entry chart of accounts — balances come from `party_ledger` and cash boxes only.
+Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI label: **سعر خاص**; reports still say جملة الجملة).
+Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
+
+**Current version: 1.2.2** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
+fallback literal in `apps/web/src/lib/version.ts`). `HANDOVER.md` header still says v1.2.1 and AGENTS.md still says "108 tests" — both stale.
+Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
+
+## Monorepo map
+
+```
+packages/shared/src     pure TS, no deps, used by server AND web
+  money.ts digits.ts    agorot math: parseShekel/formatShekel/percentOf(half-up)/allocate(largest remainder)/mulDivRound(BigInt)
+  wac.ts                applyPurchase / applySale / applyReturnIn / applyRemoval (weighted average, last unit takes all value)
+  units.ts fx.ts        toBaseQty/formatQty; Currency, RATE_SCALE=1e6, toIls (JOD = 3 decimals)
+  search.ts tafqeet.ts  normalizeArabic + tokenized matchesAll; amountToArabicWords
+  smart-invoice.ts      offline AI-invoice JSON parser, AI prompt, matchSupplier, matchSmartInvoiceItem
+packages/server/src
+  db/client.ts          openDb(): applies staged restore, WAL + synchronous=FULL + foreign_keys + busy_timeout, runs migrations
+  db/schema/*.ts        Drizzle schema (catalog, inventory, sales, purchases, parties, finance, cash, system)
+  services/*.ts         ALL business/money rules (see subsystem table)
+  http/app.ts           buildApp(): CORS (loopback/file:// only), in-memory bearer tokens (14 h), PIN throttle, error mapping
+  http/*-routes.ts      catalog, pos, parties(+purchases), cash, report, settings
+  http/server.ts        startServer(): 127.0.0.1:4317, BackupManager, onClose = exit backup + optional cloud sync + WAL truncate
+  http/dev.ts           dev entry (data/demo.db, auto-seed)
+  seed/                 defaults.ts (users, PINs 1234/1111, settings), demo.ts (seedDemo, idempotent), reset.ts (WIPE_ORDER), cli.ts
+packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers (+ meta/_journal.json)
+packages/server/test     integration tests (temp DB + seedDemo + buildApp(db).inject)
+packages/shared/test     unit tests
+apps/web/src            React 19 + Vite 8 + Tailwind v4 + Radix Dialog + TanStack Query + lucide
+apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*.cjs); scripts/copy-web.mjs copies web/dist → web/
+```
+
+## Commands (repo root, Windows; use `npm.cmd`/`npx.cmd` from PowerShell)
+
+```bash
+npm install
+npm test                         # vitest run — 158 tests / 18 files (as of 2026-12-02)
+npm run typecheck                # tsc shared, server, web (--noEmit), desktop
+npm run build -w @herzallah/web
+npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
+npm run dev:web                  # Vite http://localhost:5173, proxies /api → 4317
+npm run build                    # = desktop build: web build + copy:web + esbuild main/preload
+npm run package:win -w @herzallah/desktop    # electron-builder NSIS, --publish never (run build + rebuild:native first)
+npm run release:github -w @herzallah/desktop # --publish always (needs $env:GH_TOKEN)
+npm run dist                     # build + rebuild:native (better-sqlite3 for Electron ABI) + NSIS
+cd packages/server && npx drizzle-kit generate --name <change>   # after any schema edit
+```
+
+**Test gotcha (Windows):** if the shell cwd has a lowercase drive (`c:\…`, e.g. VS Code / Git Bash), vitest loads twice and *every*
+suite fails with "Vitest failed to find the runner" / "Cannot read properties of undefined (reading 'config')". Run from an
+uppercase-drive cwd: `Set-Location 'C:\Users\mozar\Desktop\herzallah'; npx.cmd vitest run`.
+Never put the Electron native rebuild in `postinstall` (tests need the Node ABI). Port 4317 can stay held by an orphaned
+`tsx` child: `Get-NetTCPConnection -LocalPort 4317 | % { Stop-Process -Id $_.OwningProcess -Force }`.
+
+## Non-negotiable invariants (summary — full text in AGENTS.md)
+
+1. **Money = integer agorot** everywhere (DB, services, and web math). Shekel text → `parseShekel`; never `x * 100` on floats.
+   FX: `foreign_amount` (box currency minor units) + `ils_amount` + `exchange_rate_micro`; USD/JOD boxes reconcile in their own currency.
+2. **Quantities = integer base units** (`base_qty = qty × factor`). Fractional purchase qty (≤3 decimals) is split into ≤2 base-unit
+   lines (`fractionalLine` in purchases.ts) so `total = qty × unitCost` holds with no residue.
+3. **WAC**: `cogs` frozen on the sale line; never rewritten. Negative stock (owner-approved) is costed provisionally at
+   `lastCostAgorot/lastCostBaseQty`; the next purchase books the difference as a `cost_variance` movement.
+   **Bonus/free lines** (`isBonus`, cost must be 0): enter stock + batches at zero value, do **not** update `lastCost*`, WAC falls naturally.
+   Purchase discount is `allocate`d into line `stockCost`. Purchase returns leave at purchase value (`removeStockAtValue`), residue → `cost_variance`.
+4. **Batches FEFO** (earliest expiry, NULL last); sale lines record `invoice_item_batches`; returns/voids restore the same batches.
+5. **Balances are sums**: customer = Σ(debit−credit), supplier = Σ(credit−debit) of `party_ledger`; stock = `stock_movements`. Tests reconcile.
+6. **One transaction per financial operation** (`db.transaction`, nested = savepoint). better-sqlite3 is synchronous, so a service call never interleaves.
+7. **Documents**: numbers from `doc_sequences` per type; invoices never deleted — void + reissue keeps number, `version+1`, `replaces_invoice_id`.
+8. **Clearing vouchers never write `cash_transactions`.**
+9. **Permissions in the service layer**: `authorize()` → `OwnerApprovalRequired` (403 + `actions`) → UI `useOwnerApproval` resends `ownerPin`
+   → service re-verifies + `auditApprovals` (`audit_log.approved_by_user_id`). Guarded actions: `GUARDED_ACTIONS` in `services/authz.ts`
+   (`price.below_cost` is always forced on by `getPermissions`). Owner-only writes: `requireOwner(req)`.
+10. **Cashier cost confidentiality**: cashier responses must never contain cost, WAC, stock value, purchase totals, supplier balances
+    or profit. Strip server-side (pattern: `role === 'owner' ? {...} : {}` in products.ts / dashboard.ts / reports.ts). The cashier only gets
+    a boolean below-cost badge (`belowCostLineIndices`).
+11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
+    purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
+12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.
+    New tables referenced by sessions/parties → add to `WIPE_ORDER` (`seed/reset.ts`) before parents and to `test/schema.test.ts`.
+13. **Offline-first**: no runtime network dependency except optional Supabase backup sync and the GitHub updater (both must fail soft).
+14. **UI**: all text Arabic, RTL, dates dd/mm/yyyy, Western digits, base font ≥16px; navy primary, green only pay/save, red only debt/delete,
+    amber selection/alerts; amounts in `num` class; forms never submit on Enter (barcode scanners); dialogs autofocus `[data-autofocus]`.
+
+## Subsystem → key files
+
+| Subsystem | Server | Web / Desktop |
+|---|---|---|
+| Auth / RBAC | `http/app.ts` (login, tokens, PinThrottle), `services/authz.ts`, `services/auth.ts` (scrypt PINs) | `auth/AuthContext.tsx`, `components/OwnerPinDialog.tsx`, `PinPad.tsx`, `screens/LoginScreen.tsx` |
+| POS / sales | `services/sales.ts` (postSale, below-cost check), `drafts.ts`, `sales-admin.ts` (void/reissue), `returns.ts`, `http/pos-routes.ts` | `screens/pos/PosScreen.tsx`, `usePos.ts`, `PosDialogs.tsx`, `SalesDialogs.tsx`, `components/PaymentLines.tsx` |
+| Quick-Pick grid | `services/products.ts` `getQuickPicks`/`toggleQuickPickPin` (settings key `pos.quick_picks`) | `PosScreen.tsx` drawer |
+| Catalog / units | `services/products.ts`, `excel.ts`, `http/catalog-routes.ts` | `screens/products/*` (`ProductFormDialog`, `ProductsList`, `ShelfLabelsDialog`, `lib/barcode.ts`) |
+| Inventory | `services/stock.ts` (receive/issue/return/removeAtValue), `inventory.ts` (damage, count, opening) | `products/InventoryPanels.tsx` |
+| Purchases + Smart Import | `services/purchases.ts` (postPurchase, fractionalLine, returns, suggested draft, form draft), routes in `http/parties-routes.ts` | `screens/purchases/PurchasesScreen.tsx`, `SmartPurchaseImportModal.tsx`; parser `packages/shared/src/smart-invoice.ts` |
+| Parties / vouchers | `services/parties.ts`, `finance.ts` (receipt, payment, expense, clearing), `ledger.ts` | `screens/parties/*` |
+| Cashbox / shift | `services/cash.ts` (sessions, boxes, resolvePayments, recordCash), `box-transfers.ts`, `http/cash-routes.ts` | `screens/cash/CashScreen.tsx`, `SessionGate.tsx`, `lib/whatsapp-card.ts` (shift digest; profit omitted for cashier) |
+| Reports / dashboard | `services/reports.ts` (15 reports, `exportReportExcel`), `dashboard.ts`, `http/report-routes.ts` | `screens/reports/ReportsScreen.tsx` (`owner:true` flags only hide menu items), `DashboardScreen.tsx` |
+| Settings | `services/settings.ts`, `http/settings-routes.ts` (all owner-only) | `screens/settings/SettingsScreen.tsx` |
+| Backup / restore | `services/backup.ts` (VACUUM INTO + integrity_check, 30-file rotation, gzip+scrypt+AES-256-GCM `HZBK001`, Supabase private bucket, staged restore applied by `openDb`) | Settings screen |
+| Printing / PDF | — | `lib/print.ts` (80 mm / A4 templates), desktop IPC `print:html`, `pdf:save` |
+| Electron / updater | `startServer` in-process | `apps/desktop/src/main.ts` (single-instance, first-run empty/demo choice, `userData/shop.db`, electron-updater GitHub `mmashharawi2021-cell/herzallah`, `autoDownload=false`, unsigned → signature check disabled, `prepareForUpdate` pre-update snapshot), `preload.ts` (`window.electronAPI`), `components/UpdateBanner.tsx`, `AboutDialog.tsx` |
+| Packaging | — | `apps/desktop/package.json` `build`: NSIS, `artifactName: Herzallah-POS-Setup-${version}.${ext}` (ASCII for GitHub), migrations in `resources/drizzle`, `better-sqlite3` asarUnpack |
+
+## Known open issues (audit 2026-12-02 — fix before/with next features)
+
+Critical / high:
+- **Cashier cost leak via reports**: `services/reports.ts` `returnsAdjustments` (damage/count value ⇒ exact WAC), `purchases`,
+  `partyStatement` with `partyType=supplier` (bypasses the 403 on `/api/suppliers/:id/statement`), `debtAging` supplier rows,
+  `cashMovements` (purchase/supplier payments). Only P&L / inventory / customer-profitability check the role. Same for `.xlsx`.
+- **Owner PIN brute force**: `authorize()` / `verifyOwnerPin` paths (sales post, void, returns, expenses, demo reset) are not throttled —
+  only `/api/auth/verify-owner` is.
+- **Cashier-controlled exchange rate**: `resolvePayments` (`services/cash.ts`) accepts any `rateMicro` from the client and overwrites
+  `exchange_rates`; a cashier can settle invoices with USD/JOD at an inflated rate.
+- **Test time bomb**: `test/v120-features.test.ts:115` uses a fixed `2026-10-01..2026-11-30` window while the seed sells "today" → fails from 2026-12-01.
+
+Medium:
+- Below-cost guard ignores the invoice-level discount and rounds per-base cost before multiplying by factor (`sales.ts:94-101`, `drafts.ts:222`).
+- `getPurchaseDetail` `returnedBase` matches by product+unit+batch instead of purchase item → double counts across lines with the same
+  product (e.g. both halves of a fractional split, non-expiry items), blocking legitimate purchase returns.
+- Smart invoice parser: `Boolean("false") === true`; `"1,250.50"`/Arabic-digit prices → `NaN` → 0 → auto-bonus; the AI prompt itself
+  contains `//` comments that break `JSON.parse`; `selectUnit` silently falls back to a unit of a different factor.
+- Smart import modal: float money (`Math.round(x * 100)`), UTC default date (`toISOString`), retry only re-matches by barcode/code ⇒ duplicate products.
+- Shutdown/update path awaits Supabase `fetch` with no timeout (`http/server.ts` onClose) → app can hang on exit/update when offline.
+- `/api/drafts/:id` get/hold/delete and `saveDraft` don't check draft ownership.
+
+## Working conventions
+
+- Phase-by-phase; one conventional commit per phase/part; never commit `*.db`, `node_modules`, `.env`, release artifacts.
+- Every feature ships with integration tests that reconcile money, stock and boxes; keep `npm test` + `npm run typecheck` green.
+- Services throw `BusinessError(arabicMessage, code)`; routes zod-validate (Arabic field labels in `FIELD_LABELS`, `http/app.ts`).
+- Ask invoice/accounting clarifications interactively (AskUserQuestion) rather than guessing.
