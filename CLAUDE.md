@@ -14,9 +14,10 @@ power, intermittent internet, ILS + occasional USD/JOD cash, wallets (بنك ف�
 Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI label: **سعر خاص**; reports still say جملة الجملة).
 Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
 
-**Current version: 1.3.0** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
+**Current version: 1.3.1** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
 fallback literal in `apps/web/src/lib/version.ts`). v1.3.0 = migrations 0002 + 0003, the audit fixes, document cancellation,
-automatic Supabase backup and the safeStorage passphrase (see Known open issues). Installer: `Herzallah-POS-Setup-1.3.0.exe`.
+automatic Supabase backup and the safeStorage passphrase (see Known open issues). v1.3.1 = small/scaled screens (window sized from
+the work area + «حجم الواجهة» zoom, sticky POS totals/buttons). Installer: `Herzallah-POS-Setup-1.3.1.exe`.
 Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
 
 ## Monorepo map
@@ -48,7 +49,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 212 tests / 23 files (as of 2026-12-02)
+npm test                         # vitest run — 216 tests / 24 files (as of 2026-12-02)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -127,6 +128,11 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.
     New tables referenced by sessions/parties → add to `WIPE_ORDER` (`seed/reset.ts`) before parents and to `test/schema.test.ts`.
 13. **Offline-first**: no runtime network dependency except optional Supabase backup sync and the GitHub updater (both must fail soft).
+13b. **Small screens** (v1.3.1): the shop laptop is 1366 × 768, possibly at 125 % Windows scaling (~1093 × 575 DIPs). `main.ts` sizes the
+    window from `screen` work area, opens it maximized, min 960 × 560; `uiZoomFor` (`packages/shared/src/ui-zoom.ts`) sets the page zoom
+    (auto ≥ 80 %, or the owner's fixed 90/100/110 % in `userData/ui-settings.json`, IPC `ui:get-zoom`/`ui:set-zoom`). Tailwind `short:`
+    variant = `max-height: 760px`. The POS totals + buttons are a sticky footer; pay / close-day dialogs keep their confirm row sticky.
+    Re-check new screens at 1093 × 544 with zoom 0.8 and 1.0: no horizontal overflow, primary actions visible without scrolling.
 14. **UI**: all text Arabic, RTL, dates dd/mm/yyyy, Western digits, base font ≥16px; navy primary, green only pay/save, red only debt/delete,
     amber selection/alerts; amounts in `num` class; forms never submit on Enter (barcode scanners); dialogs autofocus `[data-autofocus]`.
 

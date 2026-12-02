@@ -1,4 +1,4 @@
-# AGENTS.md — Herzallah POS (حرز الله — عالم النظافة) · v1.3.0
+# AGENTS.md — Herzallah POS (حرز الله — عالم النظافة) · v1.3.1
 
 Offline Arabic (RTL) desktop accounting + POS for a cleaning-products shop in **Gaza** (retail / wholesale / super-wholesale).
 Read this file first, then `HANDOVER.md` (full map + roadmap). The approved spec is
@@ -8,7 +8,7 @@ Read this file first, then `HANDOVER.md` (full map + roadmap). The approved spec
 
 ```bash
 npm install                 # npm workspaces; Node 26
-npm test                    # vitest — 212 tests (23 files) must stay green; run from an uppercase C: cwd on Windows
+npm test                    # vitest — 216 tests (24 files) must stay green; run from an uppercase C: cwd on Windows
 npm run typecheck           # tsc for shared, server, web, desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server   # API on http://127.0.0.1:4317, DB = data/demo.db (auto-seeded)

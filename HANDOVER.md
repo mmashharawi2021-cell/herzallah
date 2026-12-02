@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.3.0 (2026-12-02)
+# HANDOVER — Herzallah POS v1.3.1 (2026-12-02)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **212 tests pass across 23 test files and typecheck is clean (2026-12-02, v1.3.0 on `main`).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **216 tests pass across 24 test files and typecheck is clean (2026-12-02, v1.3.1 on `main`).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -264,6 +264,14 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - **Verification**: 212 tests in 23 files (incl. `security`, `phase2`, `lifecycle`, `auto-backup`, `passphrase-store`); a real v1.2.2
   database upgrades to 0003 intact. To test by hand on the installer: 80 mm / A4 / shelf-label printing and PDF save (no-JS print window),
   the header save icon, a real Supabase bucket, and save passphrase → restart → icon «تم الحفظ» without typing it.
+
+### 6.11 Release v1.3.1 — small and scaled laptop screens (2026-12-02)
+- Shop laptop: HP G62, 1366 × 768, Core i3 M350, 4 GB, Intel HD. At 125 % Windows scaling the old fixed window (1366 × 800, min
+  1100 × 700) did not fit and the POS pay buttons were below the screen.
+- Window sized from the work area, opened maximized, min 960 × 560. «حجم الواجهة» (Settings → المحل والطباعة, desktop only): auto zoom
+  (≥ 80 %) or 90 / 100 / 110 %, stored per computer in `userData/ui-settings.json`; Ctrl +/−/0 no longer zoom by accident.
+- POS totals + action buttons are a sticky footer (compact on short windows, one row of buttons); quick-pick grid collapsed by default
+  on short windows; pay and close-day dialogs keep the confirm row visible; dialog overlay blur removed (old iGPUs).
 
 ## 7. Gotchas learned the hard way
 
