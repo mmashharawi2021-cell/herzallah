@@ -196,7 +196,9 @@ export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: 
           <span>{toast}</span>
         </div>
       )}
-      <div className="mb-4"><ErrorText>{error}</ErrorText></div>
+      {/* the action row stays visible at the bottom of the dialog when the box list scrolls (small screens) */}
+      <div className="sticky -bottom-6 z-10 -mx-6 -mb-6 border-t border-border bg-surface px-6 pb-6 pt-3 short:-bottom-4 short:-mx-4 short:-mb-4 short:px-4 short:pb-4">
+      <div className="mb-2"><ErrorText>{error}</ErrorText></div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" size="md" onClick={() => void handleCopyCard()} title="نسخ ملخص الوردية كصورة للواتساب">
@@ -209,6 +211,7 @@ export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: 
         <Button size="lg" className="min-w-44" disabled={!ready || close.isPending} onClick={() => close.mutate()}>
           <Lock className="size-6" /> إغلاق اليوم
         </Button>
+      </div>
       </div>
     </Dialog>
   );

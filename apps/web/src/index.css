@@ -26,6 +26,8 @@
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* short windows: a 1366 × 768 laptop (and 125 % Windows scaling) — keep the POS actions on screen */
+@custom-variant short (@media (max-height: 760px));
 
 .dark {
   --color-primary: #8cc4ea;

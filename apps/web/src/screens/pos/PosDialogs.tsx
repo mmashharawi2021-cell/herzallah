@@ -235,12 +235,15 @@ export function PaymentDialog({
           <button key={String(k)} onClick={() => setTemplate(k)} className={cn('rounded-lg border-2 px-3 py-1.5 font-bold', template === k ? 'border-primary bg-primary text-on-primary' : 'border-border')}>{label}</button>
         ))}
       </div>}
-      <div className="mt-4"><ErrorText>{localError ?? error}</ErrorText></div>
-      <div className="mt-4 flex justify-end gap-3">
+      {/* the confirm row stays visible at the bottom of the dialog, even when the payment lines scroll (small screens) */}
+      <div className="sticky -bottom-6 z-10 -mx-6 -mb-6 mt-4 border-t border-border bg-surface px-6 pb-6 pt-3 short:-bottom-4 short:-mx-4 short:-mb-4 short:px-4 short:pb-4">
+      <ErrorText>{localError ?? error}</ErrorText>
+      <div className="mt-2 flex justify-end gap-3">
         <Button variant="outline" size="lg" disabled={busy} onClick={onClose}>رجوع <Kbd>Esc</Kbd></Button>
         <Button variant="pay" size="xl" disabled={busy || invalid} onClick={confirm}>
           <CheckCircle2 className="size-6" /> {print ? 'حفظ وطباعة' : 'حفظ الفاتورة'} <Kbd className="bg-white/20 text-white">Enter</Kbd>
         </Button>
+      </div>
       </div>
     </Dialog>
   );

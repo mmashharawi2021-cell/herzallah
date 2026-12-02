@@ -47,7 +47,25 @@ export function PosScreen() {
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const quickPicks = useQuery({ queryKey: ['quick-picks'], queryFn: () => api<QuickPickItem[]>('/api/pos/quick-picks') });
-  const [showQuickPicks, setShowQuickPicks] = useState(true);
+  // collapsed by default on short screens so the cart stays in view; the cashier's choice is remembered on this computer
+  const [showQuickPicks, setShowQuickPicksState] = useState(() => {
+    try { const saved = localStorage.getItem('herzallah.pos.quickPicks'); if (saved !== null) return saved === '1'; } catch { /* storage unavailable */ }
+    return typeof window === 'undefined' || window.innerHeight >= 860;
+  });
+  const setShowQuickPicks = (v: boolean) => {
+    setShowQuickPicksState(v);
+    try { localStorage.setItem('herzallah.pos.quickPicks', v ? '1' : '0'); } catch { /* storage unavailable */ }
+  };
+  // the totals + buttons footer stays on screen; rows scrolled into view keep clear of it
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [footerH, setFooterH] = useState(0);
+  useEffect(() => {
+    const el = footerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setFooterH(el.getBoundingClientRect().height));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const pinMutation = useMutation({
     mutationFn: ({ productId, pinned }: { productId: number; pinned: boolean }) =>
       api<QuickPickItem[]>('/api/pos/quick-picks/pin', { method: 'POST', body: { productId, pinned } }),
@@ -76,7 +94,8 @@ export function PosScreen() {
   // A stopped product («إيقاف الصنف») is not offered for sale; the server refuses it too (product.inactive).
   const hits = (results.data ?? []).filter((p) => p.active).slice(0, 8);
 
-  const focusScan = () => setTimeout(() => scanRef.current?.focus(), 0);
+  // keeps the page where it is (the scanner types into the field even when it is scrolled away)
+  const focusScan = () => setTimeout(() => scanRef.current?.focus({ preventScroll: true }), 0);
   const flash = (tone: 'ok' | 'error', text: string) => setMessage({ tone, text });
   useEffect(() => {
     if (!message) return;
@@ -84,6 +103,13 @@ export function PosScreen() {
     return () => clearTimeout(t);
   }, [message]);
   useEffect(() => setSelected((s) => Math.min(s, Math.max(state.lines.length - 1, 0))), [state.lines.length]);
+  // bring the line the cashier is working on into view (not on the first render: the page opens at the top)
+  const scrolledOnce = useRef(false);
+  useEffect(() => {
+    if (!pos.loaded) return; // the restored draft arrives after the first render
+    if (!scrolledOnce.current) { scrolledOnce.current = true; return; }
+    document.querySelector(`[data-pos-line="${selected}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [selected, state.lines.length, pos.loaded]);
 
   // ---- scanning / search
   const addFromScan = async () => {
@@ -426,7 +452,7 @@ export function PosScreen() {
               const u = lineUnit(l);
               const short = l.product.stockQty < l.qty * u.factor;
               return (
-                <tr key={l.key} onClick={() => setSelected(i)} className={cn('border-b border-border font-semibold', i === selected ? 'bg-warn-bg' : i % 2 ? 'bg-canvas/60' : '')}>
+                <tr key={l.key} data-pos-line={i} onClick={() => setSelected(i)} style={{ scrollMarginBottom: footerH + 8, scrollMarginTop: 72 }} className={cn('border-b border-border font-semibold', i === selected ? 'bg-warn-bg' : i % 2 ? 'bg-canvas/60' : '')}>
                   <td className="px-3 py-1.5">{i + 1}</td>
                   <td className="px-3 py-1.5 font-bold">
                     <div>{l.product.name}</div>
@@ -465,28 +491,30 @@ export function PosScreen() {
         </table>
       </section>
 
+      {/* totals + buttons: same approved layout, kept on screen (sticky) so paying never needs scrolling */}
+      <div ref={footerRef} className="sticky bottom-0 z-20 -mx-1 space-y-3 bg-canvas px-1 pb-3 pt-2 shadow-[0_-12px_16px_-16px_rgb(0_0_0/0.45)] short:space-y-2 short:pb-2 short:pt-1.5">
       {/* totals (approved template: 1fr / 1.1fr) */}
-      <section className="grid grid-cols-[1fr_1.1fr] gap-3">
-        <div className="rounded-xl border border-border bg-surface p-3 text-lg font-semibold">
-          <div className="flex justify-between border-b border-dashed border-border py-1.5"><span>عدد الأصناف / القطع</span><span className="num">{state.lines.length} / {pos.pieces}</span></div>
-          <div className="flex justify-between border-b border-dashed border-border py-1.5"><span>المدفوع</span><span className="num">{money(paidPreview)}</span></div>
-          <div className="flex justify-between border-b border-dashed border-border py-1.5"><span>المتبقي على الحساب</span><span className={cn('num', remainingPreview > 0 && 'text-danger')}>{money(remainingPreview)}</span></div>
-          <div className="flex justify-between py-1.5"><span>رصيد العميل الجديد</span><span className={cn('num', prevBalance + remainingPreview > 0 && 'text-danger')}>{shekel(prevBalance + remainingPreview)}</span></div>
+      <section className="grid grid-cols-[1fr_1.1fr] gap-3 short:gap-2">
+        <div className="rounded-xl border border-border bg-surface p-3 text-lg font-semibold short:px-3 short:py-1.5 short:text-base">
+          <div className="flex justify-between border-b border-dashed border-border py-1.5 short:py-0.5"><span>عدد الأصناف / القطع</span><span className="num">{state.lines.length} / {pos.pieces}</span></div>
+          <div className="flex justify-between border-b border-dashed border-border py-1.5 short:py-0.5"><span>المدفوع</span><span className="num">{money(paidPreview)}</span></div>
+          <div className="flex justify-between border-b border-dashed border-border py-1.5 short:py-0.5"><span>المتبقي على الحساب</span><span className={cn('num', remainingPreview > 0 && 'text-danger')}>{money(remainingPreview)}</span></div>
+          <div className="flex justify-between py-1.5 short:py-0.5"><span>رصيد العميل الجديد</span><span className={cn('num', prevBalance + remainingPreview > 0 && 'text-danger')}>{shekel(prevBalance + remainingPreview)}</span></div>
         </div>
-        <div className="rounded-xl border border-border bg-surface p-3 text-lg font-semibold">
-          <div className="flex justify-between border-b border-dashed border-border py-1.5"><span>الإجمالي</span><span className="num">{money(pos.subtotal)}</span></div>
+        <div className="rounded-xl border border-border bg-surface p-3 text-lg font-semibold short:px-3 short:py-1.5 short:text-base">
+          <div className="flex justify-between border-b border-dashed border-border py-1.5 short:py-0.5"><span>الإجمالي</span><span className="num">{money(pos.subtotal)}</span></div>
           <div className="flex items-center justify-between py-1"><span>خصم الفاتورة</span><AmountCell label="خصم الفاتورة" value={state.invoiceDiscount} onCommit={(v) => pos.setInvoiceDiscount(v)} className="text-left" /></div>
-          <div className="mt-2 flex items-center justify-between rounded-xl bg-bar px-4 py-2.5 text-white">
+          <div className="mt-2 flex items-center justify-between rounded-xl bg-bar px-4 py-2.5 text-white short:mt-1 short:py-1">
             <span className="text-xl font-bold">الصافي</span>
-            <b className="num text-[34px] font-extrabold">{shekel(pos.total)}</b>
+            <b className="num text-[34px] font-extrabold short:text-[28px]">{shekel(pos.total)}</b>
           </div>
         </div>
       </section>
 
-      {/* buttons (approved template: 4 columns, pay spans 2) */}
-      <section className="grid grid-cols-4 gap-2.5">
+      {/* buttons (approved template: 4 columns, pay spans 2; one row of 8 on short screens) */}
+      <section className="grid grid-cols-4 gap-2.5 short:grid-cols-8 short:gap-2">
         {[
-          { label: 'حفظ وطباعة', key: 'F12', icon: CreditCard, onClick: () => openPay(true), cls: 'col-span-2 border-pay bg-pay text-white text-[22px]', kbd: 'bg-white/20 text-white' },
+          { label: 'حفظ وطباعة', key: 'F12', icon: CreditCard, onClick: () => openPay(true), cls: 'col-span-2 border-pay bg-pay text-white text-[22px] short:text-[18px]', kbd: 'bg-white/20 text-white' },
           { label: 'حفظ', key: 'F10', icon: Save, onClick: () => openPay(false), cls: 'border-primary text-primary' },
           { label: 'فاتورة جديدة', key: 'F1', icon: FilePlus2, onClick: () => void newInvoice(), cls: 'border-primary text-primary' },
           { label: 'تعليق', key: 'F8', icon: Pause, onClick: () => void hold() },
@@ -494,12 +522,13 @@ export function PosScreen() {
           { label: 'مرتجع', key: 'F6', icon: RotateCcw, onClick: () => setModal('return') },
           { label: 'حذف السطر', key: 'Del', icon: Trash2, onClick: () => state.lines[selected] && pos.removeLine(selected), cls: 'border-danger/40 text-danger' },
         ].map((b) => (
-          <button key={b.key} onClick={() => { b.onClick(); }} className={cn('flex flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-border bg-surface px-2 py-3 text-[17px] font-extrabold text-ink hover:brightness-95', b.cls)}>
+          <button key={b.key} onClick={() => { b.onClick(); }} className={cn('flex flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-border bg-surface px-2 py-3 text-[17px] font-extrabold text-ink hover:brightness-95 short:py-1.5 short:text-[15px]', b.cls)}>
             <span className="flex items-center gap-2"><b.icon className="size-5" /> {b.label}</span>
             <small className={cn('rounded-md bg-canvas px-2 text-[13px] font-bold text-muted', b.kbd)}>{b.key}</small>
           </button>
         ))}
       </section>
+      </div>
 
       {modal === 'customer' && (
         <CustomerDialog onClose={() => { setModal(null); focusScan(); }} onPick={(cu) => {

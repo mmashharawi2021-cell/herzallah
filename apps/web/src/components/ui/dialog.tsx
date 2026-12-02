@@ -35,7 +35,8 @@ export function Dialog({
   return (
     <D.Root open={open} onOpenChange={dismissable ? onOpenChange : undefined}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[2px]" />
+        {/* no backdrop blur: re-blurring the whole page on every dialog (e.g. each sale) is costly on older integrated GPUs */}
+        <D.Overlay className="fixed inset-0 z-40 bg-slate-950/55" />
         <D.Content
           ref={content}
           dir="rtl"
@@ -44,11 +45,11 @@ export function Dialog({
           onPointerDownOutside={block}
           onInteractOutside={block}
           className={cn(
-            'fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-border bg-surface p-6 text-ink shadow-2xl',
+            'fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-border bg-surface p-6 text-ink shadow-2xl short:p-4',
             className,
           )}
         >
-          <div className="mb-5 flex items-start gap-3">
+          <div className="mb-5 flex items-start gap-3 short:mb-3">
             <div>
               <D.Title className="text-2xl font-extrabold text-primary">{title}</D.Title>
               {description ? <D.Description className="mt-1 text-base text-muted">{description}</D.Description> : <D.Description className="sr-only">{String(title)}</D.Description>}
