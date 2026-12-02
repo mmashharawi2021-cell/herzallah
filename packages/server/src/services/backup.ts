@@ -7,6 +7,7 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { backups, settings } from '../db/schema';
 import type { Db } from '../db/client';
 import { BusinessError } from './context';
+import type { PassphraseStore } from './passphrase-store';
 
 const MAGIC = Buffer.from('HZBK001\0');
 const SALT_BYTES = 16;
@@ -114,6 +115,33 @@ export class BackupManager {
   }
 
   isUnlocked() { return this.passphrase !== null; }
+
+  private passphraseStore: PassphraseStore | null = null;
+
+  /** Desktop start: the passphrase saved with safeStorage (if any) unlocks this session in memory. */
+  attachPassphraseStore(store: PassphraseStore) {
+    this.passphraseStore = store;
+    const saved = store.load();
+    if (saved) this.passphrase = saved;
+  }
+
+  /** Owner: remember the passphrase on this computer (OS-encrypted file, never SQLite, never returned). */
+  rememberPassphrase(passphrase: string) {
+    if (!this.passphraseStore?.available()) {
+      throw new BusinessError('الحفظ الآمن لكلمة المرور غير متاح في هذا التشغيل (يتطلب برنامج سطح المكتب على ويندوز).', 'backup.secure_storage_unavailable');
+    }
+    this.unlock(passphrase); // validates the length and unlocks the current session
+    this.passphraseStore.save(passphrase);
+  }
+
+  /** Removes the saved copy. The current session stays unlocked until the app is closed. */
+  forgetPassphrase() {
+    this.passphraseStore?.clear();
+  }
+
+  savedPassphraseState() {
+    return { secureStorageAvailable: !!this.passphraseStore?.available(), hasSavedPassphrase: !!this.passphraseStore?.has() };
+  }
 
   /** Cloud sync is configured (enabled + URL + key + bucket); whether the passphrase of this session is known. */
   cloudState() {

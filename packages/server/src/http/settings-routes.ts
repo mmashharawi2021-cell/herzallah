@@ -30,7 +30,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
   });
   app.post('/api/backup/sync-now', (req) => {
     if (!autoBackup) return { status: 'unconfigured', lastLocalAt: null, lastCloudAt: null };
-    void autoBackup.syncNow(); // never blocks the request; the icon polls the status
+    autoBackup.syncNow().catch(() => undefined); // never blocks the request; the icon polls the status
     return autoBackup.status(req.user!.role);
   });
   app.get('/api/backup/cloud', async (req) => {
@@ -46,7 +46,30 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     return result;
   });
 
-  app.get('/api/settings', (req) => { requireOwner(req); return getSettingsDashboard(db); });
+  app.get('/api/settings', (req) => {
+    requireOwner(req);
+    const dashboard = getSettingsDashboard(db);
+    // only booleans about the saved passphrase — the passphrase itself never leaves the server
+    const saved = backupManager?.savedPassphraseState() ?? { secureStorageAvailable: false, hasSavedPassphrase: false };
+    return { ...dashboard, backup: { ...dashboard.backup, ...saved } };
+  });
+  /** Owner: remember the encryption passphrase on this computer (Electron safeStorage) for the automatic backup. */
+  app.put('/api/settings/backup/saved-passphrase', (req) => {
+    requireOwner(req);
+    const { passphrase } = z.object({ passphrase: z.string().min(8).max(500) }).parse(req.body);
+    const manager = requireBackup(backupManager);
+    manager.rememberPassphrase(passphrase);
+    db.insert(auditLog).values({ userId: req.user!.id, action: 'backup.passphrase_saved', entity: 'setting', note: 'حُفظت كلمة مرور التشفير على هذا الجهاز بحماية ويندوز' }).run();
+    if (autoBackup) autoBackup.syncNow().catch(() => undefined);
+    return manager.savedPassphraseState();
+  });
+  app.delete('/api/settings/backup/saved-passphrase', (req) => {
+    requireOwner(req);
+    const manager = requireBackup(backupManager);
+    manager.forgetPassphrase();
+    db.insert(auditLog).values({ userId: req.user!.id, action: 'backup.passphrase_cleared', entity: 'setting', note: 'مُسحت كلمة مرور التشفير المحفوظة من هذا الجهاز' }).run();
+    return manager.savedPassphraseState();
+  });
 
   app.put('/api/settings/profile', (req) => {
     requireOwner(req);
@@ -110,7 +133,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     }).parse(req.body);
     const current = manager.getConfig();
     manager.setConfig({ localFolder: body.localFolder, keep: 30, supabase: { ...body.supabase, key: body.supabase.key || current.supabase.key || null } }, body.passphrase);
-    if (body.passphrase && autoBackup) void autoBackup.syncNow(); // unlocked: send what is pending
+    if (body.passphrase && autoBackup) autoBackup.syncNow().catch(() => undefined); // unlocked: send what is pending
     db.insert(auditLog).values({ userId: req.user!.id, action: 'settings.backup', entity: 'setting', after: { localFolder: body.localFolder, supabase: { url: body.supabase.url, bucket: body.supabase.bucket, enabled: body.supabase.enabled, keyConfigured: !!(body.supabase.key || current.supabase.key) } } }).run();
     return { ok: true, unlocked: manager.isUnlocked() };
   });
@@ -120,7 +143,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     requireOwner(req);
     const manager = requireBackup(backupManager);
     const body = z.object({ passphrase: z.string().max(500).optional() }).parse(req.body ?? {});
-    if (body.passphrase) { manager.unlock(body.passphrase); if (autoBackup) void autoBackup.syncNow(); }
+    if (body.passphrase) { manager.unlock(body.passphrase); if (autoBackup) autoBackup.syncNow().catch(() => undefined); }
     return manager.createLocal();
   });
   app.post('/api/backups/sync', async (req) => {

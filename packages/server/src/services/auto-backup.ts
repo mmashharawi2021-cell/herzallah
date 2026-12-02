@@ -59,7 +59,7 @@ export class AutoBackupScheduler {
     this.changeSeq += 1;
     this.lastLocalAt = Date.now();
     if (this.debounce) clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => { this.debounce = null; void this.flush(); }, this.debounceMs);
+    this.debounce = setTimeout(() => { this.debounce = null; this.flush().catch(() => undefined); }, this.debounceMs);
     this.debounce.unref?.();
   }
 
@@ -117,7 +117,7 @@ export class AutoBackupScheduler {
 
   private armRetry() {
     if (this.retry || this.stopped) return;
-    this.retry = setTimeout(() => { this.retry = null; void this.flush(); }, this.retryMs);
+    this.retry = setTimeout(() => { this.retry = null; this.flush().catch(() => undefined); }, this.retryMs);
     this.retry.unref?.();
   }
 

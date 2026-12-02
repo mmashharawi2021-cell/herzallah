@@ -47,7 +47,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 205 tests / 22 files (as of 2026-12-02)
+npm test                         # vitest run — 212 tests / 23 files (as of 2026-12-02)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -113,7 +113,11 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     routes, previews and keystroke autosaves (`PUT /api/drafts`, hold/resume/delete, `/api/purchases/draft`; posting a draft counts).
     4 s debounce → single-flight VACUUM INTO + encrypt + **upsert of one object `latest-auto.enc`** (dated manual / day-close backups keep
     their names). Failures stay silent as `local_only`; retry every 60 s while dirty; `POST /api/backup/sync-now` (any user; the web calls
-    it on `online`). The passphrase is memory-only, so after a restart the status is `local_only` + `locked` until the owner enters it.
+    it on `online`). The passphrase lives in server memory; the owner can save it on the desktop with Electron `safeStorage` (Windows DPAPI) in
+    `userData/backup-passphrase.bin` (`services/passphrase-store.ts`, injected by `apps/desktop/src/main.ts` → `startServer({ passphraseStore })`),
+    so the backup runs right after every restart. Never plain text, never in SQLite, never in an API response (only
+    `secureStorageAvailable` / `hasSavedPassphrase`). Without safeStorage (browser dev, tests) it falls back to once-per-session.
+    Restores never use the saved copy: the owner always types the passphrase.
     `GET /api/backup/sync-status`: status/times for everyone, `lastError`/`locked` for the owner only, never keys or paths.
     **Never restore automatically.** `POST /api/backup/cloud/restore` is owner-only, needs `confirm: true` + passphrase, takes the
     safety snapshot before downloading, and sets `restorePending` (no more uploads until restart). Tests fake timers and `fetch`.
@@ -148,6 +152,8 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 
 All audit items are closed on branch `fix/phase1-security`:
 - Phase 1 (`test/security.test.ts`): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate, v120 test dates, draft ownership.
+- Saved passphrase (`test/passphrase-store.test.ts`): safeStorage store, unavailable/unreadable fallback, owner-only save/clear,
+  no leak anywhere, restores still require typing it.
 - Auto cloud backup (`test/auto-backup.test.ts`): state transitions, debounce + single-flight, offline retry, locked session,
   no automatic restore at start-up, manual cloud restore (owner only, safety first).
 - Lifecycle audit (`test/lifecycle.test.ts`): CRUD + cancel + restore for every module; added voucher/clearing/expense

@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, net, shell, type WebContentsPrintOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, shell, type WebContentsPrintOptions } from 'electron';
 import { autoUpdater, type NsisUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { openDb, seedDemo, startServer } from '@herzallah/server';
+import { createSafeStoragePassphraseStore, openDb, seedDemo, startServer } from '@herzallah/server';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Awaited<ReturnType<typeof startServer>> | null = null;
@@ -201,7 +201,11 @@ async function createWindow() {
   const dbFile = app.isPackaged ? path.join(app.getPath('userData'), 'shop.db') : path.resolve('../../data/demo.db');
   const migrationsFolder = app.isPackaged ? path.join(process.resourcesPath, 'drizzle') : path.resolve('../../packages/server/drizzle');
   await chooseInitialData(dbFile, migrationsFolder);
-  localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged });
+  // The cloud-backup passphrase, saved by the owner, encrypted by Windows (DPAPI) in userData: decrypted here and
+  // handed to the in-process server in memory only, so the automatic backup runs right after every restart.
+  // Without OS encryption the store reports unavailable and the passphrase is typed once per session as before.
+  const passphraseStore = createSafeStoragePassphraseStore(path.join(app.getPath('userData'), 'backup-passphrase.bin'), safeStorage);
+  localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged, passphraseStore });
   registerIpc();
   mainWindow = new BrowserWindow({
     width: 1366, height: 800, minWidth: 1100, minHeight: 700,

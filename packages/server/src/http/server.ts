@@ -3,6 +3,7 @@ import { ensureDefaults } from '../seed/defaults';
 import { buildApp } from './app';
 import { AutoBackupScheduler } from '../services/auto-backup';
 import { BackupManager } from '../services/backup';
+import type { PassphraseStore } from '../services/passphrase-store';
 
 export const DEFAULT_PORT = 4317;
 
@@ -20,9 +21,10 @@ export interface RunningServer {
 }
 
 /** Starts the local API on 127.0.0.1 only (never exposed to the network). */
-export async function startServer(opts: { dbFile: string; port?: number; migrationsFolder?: string; logger?: boolean }) {
+export async function startServer(opts: { dbFile: string; port?: number; migrationsFolder?: string; logger?: boolean; passphraseStore?: PassphraseStore }) {
   const { db, sqlite } = openShopDatabase(opts);
   const backups = new BackupManager(db, sqlite, opts.dbFile);
+  if (opts.passphraseStore) backups.attachPassphraseStore(opts.passphraseStore); // auto backup works right after a restart
   backups.startBackgroundSync();
   const autoBackup = new AutoBackupScheduler(backups);
   const app = buildApp(db, { logger: opts.logger, backupManager: backups, autoBackup });
