@@ -1,7 +1,7 @@
 # HANDOVER — Herzallah POS v1.2.1 (complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **183 tests pass across 20 test files and typecheck is clean (2026-12-02, branch `fix/phase1-security`; desktop build / NSIS packaging not re-run since v1.2.1).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues.
+where it lives, how it behaves, and exactly what is left. **197 tests pass across 21 test files and typecheck is clean (2026-12-02, branch `fix/phase1-security`; desktop build / NSIS packaging not re-run since v1.2.1).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -19,7 +19,7 @@ packages/server/src
   services/*.ts            business logic (all money rules live here)
   http/*.ts                Fastify routes (app.ts builds the app; server.ts listens on 127.0.0.1:4317)
   seed/                    defaults.ts, demo-data.ts, demo.ts (seedDemo), reset.ts (clearDemoData), cli.ts
-packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link (custom SQL may be appended)
+packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status (custom SQL may be appended)
 packages/server/test       integration tests (temp DB + seedDemo + app.inject)
 apps/web/src               React UI (lib/, components/, screens/)
 apps/desktop               Electron main/preload, native printing/PDF, branded Windows packaging
@@ -64,8 +64,8 @@ data/demo.db               local dev DB (git-ignored)
 | `settings.ts` | Owner settings dashboard; shop/printing/tier settings; users and PINs; permissions/alerts; payment methods; currencies and exchange rates |
 | `backup.ts` | Consistent `VACUUM INTO` snapshots and 30-file rotation; gzip + scrypt + AES-256-GCM; private Supabase Storage sync; staged safe restore with safety snapshot |
 
-Ledger `doc_type` values: `opening, sale, sale_payment, sale_return, return_refund, sale_void, sale_void_refund, receipt, payment, purchase, purchase_payment, purchase_return, purchase_return_refund, clearing`.
-`cash_transactions.doc_type`: `sale, sale_void, sale_return, receipt, payment, expense, purchase, purchase_return, transfer, owner_deposit, owner_withdrawal`.
+Ledger `doc_type` values: `opening, sale, sale_payment, sale_return, return_refund, sale_void, sale_void_refund, receipt, payment, purchase, purchase_payment, purchase_return, purchase_return_refund, clearing, receipt_void, payment_void, clearing_void`.
+`cash_transactions.doc_type`: `sale, sale_void, sale_return, receipt, payment, expense, purchase, purchase_return, transfer, owner_deposit, owner_withdrawal, receipt_void, payment_void, expense_void`.
 Settings keys (JSON in `settings`): `shop, priceTierNames, permissions, alerts {expiryDays, ownerPinDailyThreshold}, printers, backup, theme`, `demo.seeded` flag.
 
 ## 4. HTTP API (all JSON; `Authorization: Bearer <token>` except the first four)
@@ -87,6 +87,8 @@ GET  /api/customers/:id/statement?from&to · GET /api/customers/:id/statement.xl
 GET  /api/suppliers?q · GET|PUT /api/suppliers/:id · POST /api/suppliers · GET /api/suppliers/:id/statement[.xlsx]
 POST /api/vouchers/receipt · POST /api/vouchers/payment · GET /api/vouchers/:id
 POST /api/vouchers/clearing · GET /api/vouchers/clearing/:id
+POST /api/vouchers/:id/void · POST /api/vouchers/clearing/:id/void · POST /api/expenses/:id/void   (owner; reversing entries, status voided)
+DELETE /api/customers/:id · DELETE /api/suppliers/:id · DELETE /api/products/:id   (owner; only when never used)
 GET  /api/purchases?supplierId&from&to · GET /api/purchases/:id · POST /api/purchases · POST /api/purchase-returns
 GET  /api/drafts/current · PUT /api/drafts · GET /api/drafts/held · GET|DELETE /api/drafts/:id
 POST /api/drafts/:id/hold · POST /api/drafts/:id/resume · POST /api/drafts/:id/post

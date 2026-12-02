@@ -36,7 +36,7 @@ packages/server/src
   http/server.ts        startServer(): 127.0.0.1:4317, BackupManager, onClose = exit backup + optional cloud sync + WAL truncate
   http/dev.ts           dev entry (data/demo.db, auto-seed)
   seed/                 defaults.ts (users, PINs 1234/1111, settings), demo.ts (seedDemo, idempotent), reset.ts (WIPE_ORDER), cli.ts
-packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link (+ meta/_journal.json)
+packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status (+ meta/_journal.json)
 packages/server/test     integration tests (temp DB + seedDemo + buildApp(db).inject)
 packages/shared/test     unit tests
 apps/web/src            React 19 + Vite 8 + Tailwind v4 + Radix Dialog + TanStack Query + lucide
@@ -47,7 +47,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 183 tests / 20 files (as of 2026-12-02)
+npm test                         # vitest run — 197 tests / 21 files (as of 2026-12-02)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -101,6 +101,13 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     amounts only (no doc id/number, reference, notes) so the drawer still reconciles.
 10e. **Draft ownership** (`drafts.ts` `loadDraft`): owner reaches all drafts; cashier reaches own drafts and other cashiers' *held*
     invoices, never an owner's draft/held invoice. Saving someone else's draft keeps its author.
+10f. **Cancelling documents** (`services/voids.ts`, owner only): receipts, supplier payments, clearing vouchers and expenses are never
+    deleted — reversing ledger/cash rows (`receipt_void`, `payment_void`, `clearing_void`, `expense_void`) go into today's open day,
+    status becomes `voided`, `audit_log` records it. Voided expenses are excluded from P&L and the dashboard (`status = 'posted'`).
+    Sales invoices use `voidSale`; transfers are corrected by a reverse transfer; purchases by a purchase return.
+10g. **Master-data deletes** (owner): products, customers and suppliers are deleted only when never used (drafts/held invoices count);
+    otherwise deactivate. A deactivated product cannot be sold (`product.inactive`, reissue of an old invoice excepted).
+10h. **Dates in routes** use `http/validation.ts` `isoDate` (real calendar dates only).
 11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
     purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
 12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.
@@ -132,6 +139,9 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 
 All audit items are closed on branch `fix/phase1-security`:
 - Phase 1 (`test/security.test.ts`): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate, v120 test dates, draft ownership.
+- Lifecycle audit (`test/lifecycle.test.ts`): CRUD + cancel + restore for every module; added voucher/clearing/expense
+  cancellation (migration 0003), customer delete, inactive-product sale guard, real-date validation, visible restore/upload and
+  held-delete errors; a real v1.2.2 (0000–0001) database upgrades to 0003 with every record and balance intact.
 - Phase 2 (`test/phase2.test.ts`, `packages/shared/test/smart-invoice.test.ts`): masked supplier cash rows; exact below-cost guard with
   no cashier oracle; `purchase_return_items.purchase_item_id` (migration 0002, legacy NULL rows backfilled when unambiguous, otherwise
   spread over matching lines in `getPurchaseDetail`); strict smart-invoice values + comment-free prompt + unit-mismatch warning;
