@@ -5,7 +5,8 @@ out/
 release/
 apps/desktop/web/
 
-# local databases
+# local databases and backup snapshots (real shop data)
+backup/
 *.db
 *.db-wal
 *.db-shm
