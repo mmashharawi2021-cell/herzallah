@@ -264,6 +264,16 @@ export function HeldDialog({ onResume, onClose }: { onResume: (id: number) => vo
   const rows = held.data ?? [];
   const nav = useListNav(rows.length, (i) => onResume(rows[i]!.id));
   const ref = useRef<HTMLDivElement>(null);
+  const [deleteError, setDeleteError] = useState<string>();
+  const remove = async (id: number) => {
+    setDeleteError(undefined);
+    try {
+      await api(`/api/drafts/${id}`, { method: 'DELETE' });
+    } catch (e) {
+      setDeleteError(e instanceof ApiError ? e.message : 'تعذر حذف الفاتورة المعلقة');
+    }
+    void qc.invalidateQueries({ queryKey: ['held'] }); // e.g. already resumed on another till
+  };
   return (
     <Dialog open initialFocus={ref} onOpenChange={(o) => !o && onClose()} title={`الفواتير المعلقة (${rows.length})`} description="↑↓ للاختيار ثم Enter للاسترجاع" className="w-[min(760px,calc(100vw-32px))]">
       <div ref={ref} tabIndex={0} onKeyDown={nav.onKeyDown} className="max-h-[55vh] overflow-y-auto rounded-xl border border-border outline-none">
@@ -274,12 +284,13 @@ export function HeldDialog({ onResume, onClose }: { onResume: (id: number) => vo
               <div className="text-sm text-muted">{h.lines} أسطر · {h.user} · <span className="num">{timeText(h.updatedAt)}</span></div>
             </button>
             <span className="num text-lg font-extrabold">{shekel(h.total)}</span>
-            <Button variant="ghost" size="icon" className="text-danger" aria-label="حذف" onClick={async () => { await api(`/api/drafts/${h.id}`, { method: 'DELETE' }); void qc.invalidateQueries({ queryKey: ['held'] }); }}>
+            <Button variant="ghost" size="icon" className="text-danger" aria-label="حذف" onClick={() => void remove(h.id)}>
               <Trash2 className="size-5" />
             </Button>
           </div>
         ))}
         {rows.length === 0 && <p className="p-6 text-center text-muted">لا توجد فواتير معلقة</p>}
+        {deleteError && <div className="p-3"><ErrorText>{deleteError}</ErrorText></div>}
       </div>
     </Dialog>
   );
