@@ -5,7 +5,7 @@ import { getActiveUser } from './authz';
 import type { PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { listProducts, loadUnit, type ProductRow } from './products';
-import { postSale } from './sales';
+import { belowCostLines, postSale } from './sales';
 import { getSaleDetail, reissueSale } from './sales-admin';
 
 export interface DraftLineInput {
@@ -36,29 +36,14 @@ export interface DraftView extends DraftInput {
   belowCostLineIndices?: number[];
 }
 
-export function checkBelowCostLines(db: DbLike, lines: DraftLineInput[]): number[] {
-  const belowCost: number[] = [];
-  lines.forEach((l, i) => {
-    const unit = loadUnit(db, l.productId, l.unitId);
-    const gross = lineTotal(l.unitPrice, l.qty);
-    const discount = Math.min(Math.max(l.discount ?? 0, 0), gross);
-    const netLineTotal = gross - discount;
-    const effectiveUnitPrice = l.qty > 0 ? Math.floor(netLineTotal / l.qty) : 0;
-    const p = db.select({
-      stockQty: products.stockQty, stockValue: products.stockValue,
-      lastCostAgorot: products.lastCostAgorot, lastCostBaseQty: products.lastCostBaseQty,
-    }).from(products).where(eq(products.id, l.productId)).get();
-    if (p) {
-      const costBase = (p.stockQty > 0 && p.stockValue > 0)
-        ? Math.round(p.stockValue / p.stockQty)
-        : (p.lastCostAgorot && p.lastCostBaseQty ? Math.round(p.lastCostAgorot / p.lastCostBaseQty) : 0);
-      const costUnit = costBase * unit.factor;
-      if (costUnit > 0 && effectiveUnitPrice < costUnit) {
-        belowCost.push(i);
-      }
-    }
-  });
-  return belowCost;
+/**
+ * Below-cost line indices of a saved draft, for the owner's live badge only. A cashier always gets [] — a live
+ * flag would let them binary-search the cost by trying prices; their sale is checked when posted (`postSale`).
+ */
+export function draftBelowCostLines(db: DbLike, invoiceId: number, invoiceDiscount: Agorot, actorId: number): number[] {
+  if (getActiveUser(db, actorId).role !== 'owner') return [];
+  const items = db.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.invoiceId, invoiceId)).orderBy(salesInvoiceItems.lineNo).all();
+  return belowCostLines(db, items, invoiceDiscount);
 }
 
 type DraftRow = typeof salesInvoices.$inferSelect;
@@ -122,11 +107,11 @@ export function saveDraft(db: DbLike, input: DraftInput & { id?: number | null; 
       customerId: input.customerId, priceTier: input.priceTier, subtotal, invoiceDiscount, total, paid: 0, onAccount: total,
       notes: input.notes ?? null, updatedAt: Date.now(),
     }).where(eq(salesInvoices.id, id)).run();
-    return { id, belowCostLineIndices: checkBelowCostLines(tx, input.lines) };
+    return { id, belowCostLineIndices: draftBelowCostLines(tx, id, invoiceDiscount, input.userId) };
   });
 }
 
-function toView(db: DbLike, inv: typeof salesInvoices.$inferSelect): DraftView {
+function toView(db: DbLike, inv: typeof salesInvoices.$inferSelect, actorId: number): DraftView {
   const items = db.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.invoiceId, inv.id)).orderBy(salesInvoiceItems.lineNo).all();
   const replaces = inv.replacesInvoiceId ? db.select({ number: salesInvoices.number }).from(salesInvoices).where(eq(salesInvoices.id, inv.replacesInvoiceId)).get() : undefined;
   return {
@@ -135,7 +120,7 @@ function toView(db: DbLike, inv: typeof salesInvoices.$inferSelect): DraftView {
     updatedAt: inv.updatedAt,
     lines: items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount })),
     products: items.length ? listProducts(db, { role: 'cashier', ids: [...new Set(items.map((i) => i.productId))] }) : [],
-    belowCostLineIndices: checkBelowCostLines(db, items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount }))),
+    belowCostLineIndices: draftBelowCostLines(db, inv.id, inv.invoiceDiscount, actorId),
   };
 }
 
@@ -143,11 +128,11 @@ function toView(db: DbLike, inv: typeof salesInvoices.$inferSelect): DraftView {
 export function getCurrentDraft(db: DbLike, userId: number): DraftView | null {
   const inv = db.select().from(salesInvoices).where(and(eq(salesInvoices.status, 'draft'), eq(salesInvoices.userId, userId)))
     .orderBy(desc(salesInvoices.updatedAt), desc(salesInvoices.id)).get();
-  return inv ? toView(db, inv) : null;
+  return inv ? toView(db, inv, userId) : null;
 }
 
 export function getDraft(db: DbLike, id: number, actorId: number): DraftView {
-  return toView(db, loadDraft(db, id, actorId, ['draft', 'held']));
+  return toView(db, loadDraft(db, id, actorId, ['draft', 'held']), actorId);
 }
 
 /** Held invoices the actor may resume (a cashier does not see an owner's held invoices). */

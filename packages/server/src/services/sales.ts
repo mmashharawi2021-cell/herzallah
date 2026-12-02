@@ -1,5 +1,5 @@
 import { eq, inArray } from 'drizzle-orm';
-import { assertAgorot, lineTotal, percentOf, sum, toBaseQty, type Agorot } from '@herzallah/shared';
+import { allocate, assertAgorot, lineTotal, percentOf, sum, toBaseQty, type Agorot } from '@herzallah/shared';
 import {
   customers, invoiceItemBatches, productUnits, products, salesInvoiceItems, salesInvoices, type PriceTier,
 } from '../db/schema';
@@ -25,6 +25,36 @@ export const TIER_RANK: Record<PriceTier, number> = { retail: 0, wholesale: 1, s
 
 export function tierPrice(unit: typeof productUnits.$inferSelect, tier: PriceTier): Agorot {
   return tier === 'retail' ? unit.priceRetail : tier === 'wholesale' ? unit.priceWholesale : unit.priceSuperWholesale;
+}
+
+/**
+ * Indices of lines sold below cost, compared exactly in integers (no rounded unit cost):
+ * the line's net (line total minus its share of the invoice discount, spread with `allocate`) for its base
+ * quantity is below the stock's value for the same quantity, i.e. net × stockQty < stockValue × baseQty.
+ * Without stock on hand the last purchase cost is used (net × lastCostBaseQty < lastCostAgorot × baseQty).
+ * Lines whose cost is unknown (zero) are never flagged.
+ */
+export function belowCostLines(
+  db: DbLike,
+  lines: { productId: number; baseQty: number; total: Agorot }[],
+  invoiceDiscount: Agorot,
+): number[] {
+  const subtotal = sum(lines.map((l) => l.total));
+  const shares = invoiceDiscount > 0 && subtotal > 0 ? allocate(invoiceDiscount, lines.map((l) => l.total)) : lines.map(() => 0);
+  const out: number[] = [];
+  lines.forEach((l, i) => {
+    if (l.baseQty <= 0) return;
+    const p = db.select({
+      stockQty: products.stockQty, stockValue: products.stockValue,
+      lastCostAgorot: products.lastCostAgorot, lastCostBaseQty: products.lastCostBaseQty,
+    }).from(products).where(eq(products.id, l.productId)).get();
+    if (!p) return;
+    const [value, qty] = p.stockQty > 0 && p.stockValue > 0 ? [p.stockValue, p.stockQty] : [p.lastCostAgorot, p.lastCostBaseQty];
+    if (!(value > 0) || !(qty > 0)) return;
+    const net = BigInt(l.total - shares[i]!);
+    if (net * BigInt(qty) < BigInt(value) * BigInt(l.baseQty)) out.push(i);
+  });
+  return out;
 }
 
 /**
@@ -85,22 +115,6 @@ export function postSale(
       if (discount < 0 || discount > gross) throw new BusinessError('خصم السطر غير صالح', 'sale.line_discount');
       if (discount > percentOf(gross, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
       if (unitPrice < listPrice) needed.push('price.override');
-
-      const p = tx.select({
-        stockQty: products.stockQty, stockValue: products.stockValue,
-        lastCostAgorot: products.lastCostAgorot, lastCostBaseQty: products.lastCostBaseQty,
-      }).from(products).where(eq(products.id, l.productId)).get();
-      if (p) {
-        const costBase = (p.stockQty > 0 && p.stockValue > 0)
-          ? Math.round(p.stockValue / p.stockQty)
-          : (p.lastCostAgorot && p.lastCostBaseQty ? Math.round(p.lastCostAgorot / p.lastCostBaseQty) : 0);
-        const costUnit = costBase * unit.factor;
-        const netLineTotal = gross - discount;
-        const effectiveUnitPrice = l.qty > 0 ? Math.floor(netLineTotal / l.qty) : 0;
-        if (costUnit > 0 && effectiveUnitPrice < costUnit) {
-          needed.push('price.below_cost');
-        }
-      }
       return {
         ...l, unitPrice, discount, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor),
         total: gross - discount, priceOverridden: unitPrice !== listPrice,
@@ -111,6 +125,7 @@ export function postSale(
     if (invoiceDiscount < 0 || invoiceDiscount > subtotal) throw new BusinessError('خصم الفاتورة غير صالح', 'sale.discount');
     if (invoiceDiscount > percentOf(subtotal, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
     const total = subtotal - invoiceDiscount;
+    if (belowCostLines(tx, lines, invoiceDiscount).length > 0) needed.push('price.below_cost');
 
     // Stock check per product (several lines may sell the same product).
     const demand = new Map<number, number>();

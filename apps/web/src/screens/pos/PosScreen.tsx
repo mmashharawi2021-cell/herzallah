@@ -135,9 +135,8 @@ export function PosScreen() {
   };
   const openPay = async (print: boolean) => {
     if (state.lines.length === 0) return flash('error', 'الفاتورة فارغة');
-    if (!pos.isOwner && pos.belowCostLines.length > 0) {
-      if (!(await pos.ensure('price.below_cost'))) return;
-    }
+    // A cashier's below-cost lines are not known here (the server never sends them); posting returns 403
+    // `price.below_cost` and `pay()` asks the owner PIN then.
     setPayError(undefined);
     setModal(print ? 'payPrint' : 'pay');
   };
@@ -428,16 +427,12 @@ export function PosScreen() {
                     <div>{l.product.name}</div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                       {l.overridden && <span className="text-xs text-warn bg-warn-bg px-1.5 py-0.5 rounded font-bold">(سعر معدّل)</span>}
-                      {pos.belowCostLines.includes(i) && (
-                        pos.isOwner ? (
-                          <span className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded font-bold">
-                            ⚠️ السعر أقل من التكلفة
-                          </span>
-                        ) : (
-                          <span className="text-xs text-rose-700 dark:text-rose-300 bg-rose-500/15 px-1.5 py-0.5 rounded font-bold">
-                            ⚠️ أقل من التكلفة (يتطلب إذن المالك)
-                          </span>
-                        )
+                      {/* Owner only: a live badge would let a cashier find the cost by trying prices. The cashier's
+                          sale is checked when it is posted (403 price.below_cost → owner PIN). */}
+                      {pos.isOwner && pos.belowCostLines.includes(i) && (
+                        <span className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded font-bold">
+                          ⚠️ السعر أقل من التكلفة
+                        </span>
                       )}
                     </div>
                   </td>
