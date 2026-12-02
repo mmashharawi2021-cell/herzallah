@@ -13,6 +13,9 @@ import { requireOwner } from './catalog-routes';
 
 const positive = z.number().int().positive();
 const notes = z.string().trim().max(500).optional();
+/** Box movements that reveal supplier dealings (purchase cost, supplier payments). A cashier sees them as neutral "admin" rows. */
+export const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment'];
+export const MASKED_CASH_TYPE = 'admin';
 const movementFilter = z.object({ methodId: z.coerce.number().int().positive().optional(), type: z.string().max(40).optional() });
 
 export function registerCashRoutes(app: FastifyInstance, db: Db) {
@@ -40,7 +43,12 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
     const filter = movementFilter.parse(req.query);
     const session = requireOpenSession(db);
     const m = cashTransactions;
-    return db.select({
+    const owner = req.user!.role === 'owner';
+    // A cashier filters by the masked type, never by the supplier types themselves.
+    if (!owner && filter.type && SUPPLIER_CASH_TYPES.includes(filter.type)) return [];
+    const typeFilter = filter.type === undefined ? undefined
+      : !owner && filter.type === MASKED_CASH_TYPE ? inArray(m.docType, SUPPLIER_CASH_TYPES) : eq(m.docType, filter.type);
+    const rows = db.select({
       id: m.id, methodId: m.paymentMethodId, boxName: paymentMethods.name, type: m.docType, docId: m.docId,
       direction: m.direction, currency: m.currency, amount: m.foreignAmount, ilsAmount: m.ilsAmount,
       rateMicro: m.exchangeRateMicro, createdAt: m.createdAt, userName: users.name, reference: m.reference,
@@ -64,7 +72,13 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
       .leftJoin(purchaseReturns, and(eq(m.docType, 'purchase_return'), eq(purchaseReturns.id, m.docId)))
       .where(and(eq(m.sessionId, session.id),
         filter.methodId === undefined ? undefined : eq(m.paymentMethodId, filter.methodId),
-        filter.type === undefined ? undefined : eq(m.docType, filter.type)))
+        typeFilter))
       .orderBy(desc(m.id)).all();
+    if (owner) return rows;
+    // The amount stays (the drawer count must match reality); who/what/why stays with the owner.
+    return rows.map((row) => SUPPLIER_CASH_TYPES.includes(row.type) ? {
+      ...row, type: MASKED_CASH_TYPE, docId: null, documentNumber: null, reference: null,
+      expenseNumber: null, transferNumber: null, category: null, expenseNotes: null, transferNotes: null,
+    } : row);
   });
 }

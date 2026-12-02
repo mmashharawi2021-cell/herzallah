@@ -18,7 +18,12 @@ const TYPES: Record<string, string> = {
   payment: 'سند صرف', purchase: 'شراء', purchase_return: 'مرتجع شراء', expense: 'مصروف',
   transfer: 'تحويل بين الصناديق', owner_deposit: 'إيداع المالك', owner_withdrawal: 'سحب المالك',
   opening_float: 'عهدة افتتاحية',
+  admin: 'حركة إدارية',
 };
+/** Supplier-related movements arrive masked as `admin` in a cashier session (amount only, no supplier details). */
+const SUPPLIER_TYPES = ['purchase', 'purchase_return', 'payment'];
+const typeLabel = (m: { type: string; direction: string }) =>
+  m.type === 'admin' ? (m.direction === 'in' ? 'قبض إداري في الصندوق' : 'صرف إداري من الصندوق') : TYPES[m.type] ?? 'حركة صندوق';
 type Operation = 'expense' | 'transfer' | 'owner_deposit' | 'owner_withdrawal';
 type Category = { id: number; name: string };
 type Movement = {
@@ -248,7 +253,7 @@ export function CashScreen() {
           <option value="">جميع الصناديق</option><BoxOptions boxes={today.boxes} />
         </Select></Field>
         <Field label="نوع الحركة"><Select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-          <option value="">كل الحركات</option>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          <option value="">كل الحركات</option>{Object.entries(TYPES).filter(([key]) => user?.role === 'owner' ? key !== 'admin' : !SUPPLIER_TYPES.includes(key)).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </Select></Field>
       </div>
       {movements.isPending ? <p className="p-4 text-muted">جارٍ تحميل الحركات…</p>
@@ -261,7 +266,7 @@ export function CashScreen() {
             </tr></thead>
             <tbody>{rows.map((m) => <tr key={m.id} className="border-b border-border last:border-0 even:bg-canvas">
               <td className="px-4 py-2"><span className="num">{timeText(m.createdAt)}</span></td>
-              <td className="px-4 py-2">{m.boxName}</td><td className="px-4 py-2">{TYPES[m.type] ?? 'حركة صندوق'}</td>
+              <td className="px-4 py-2">{m.boxName}</td><td className="px-4 py-2">{typeLabel(m)}</td>
               <td className="px-4 py-2">{m.docId === null ? '—' : <button type="button" className="num font-bold text-primary underline" onClick={() => setSelected(m)}>{documentNumber(m)}</button>}</td>
               <td className="px-4 py-2">{m.direction === 'in' ? 'وارد' : 'منصرف'}</td>
               <td className="px-4 py-2"><span className="num">{money(m.amount, m.currency)}</span></td>
@@ -275,7 +280,7 @@ export function CashScreen() {
       setClosing(false);
       void qc.invalidateQueries();
     }} />}
-    {selected && <Dialog open title={<>{TYPES[selected.type] ?? 'حركة صندوق'} <span className="num">{documentNumber(selected)}</span></>}
+    {selected && <Dialog open title={<>{typeLabel(selected)}<span className="num">{documentNumber(selected)}</span></>}
       onOpenChange={(open) => !open && setSelected(undefined)}>
       <div className="space-y-2">
         {selected.category && <p>{selected.category}</p>}
