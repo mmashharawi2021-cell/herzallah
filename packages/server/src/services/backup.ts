@@ -79,9 +79,17 @@ export function decryptBackup(data: Buffer, passphrase: string) {
   }
 }
 
+/** The single cloud object the automatic backup overwrites (upsert) after every change — keeps Supabase from filling up. */
+export const AUTO_OBJECT = 'latest-auto.enc';
+const OBJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.enc$/;
+
+export interface CloudObject { name: string; size: number | null; createdAt: string | null; updatedAt: string | null; auto: boolean }
+
 export class BackupManager {
   private passphrase: string | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** A restore is staged: nothing may be uploaded from the database that is about to be replaced. */
+  restorePending = false;
 
   constructor(readonly db: Db, readonly sqlite: Database.Database, readonly dbFile: string) {}
 
@@ -106,6 +114,73 @@ export class BackupManager {
   }
 
   isUnlocked() { return this.passphrase !== null; }
+
+  /** Cloud sync is configured (enabled + URL + key + bucket); whether the passphrase of this session is known. */
+  cloudState() {
+    const c = this.getConfig().supabase;
+    return { configured: !!(c.enabled && c.url && c.key && c.bucket), unlocked: this.isUnlocked() };
+  }
+
+  private cloudBase() {
+    const c = this.getConfig().supabase;
+    if (!c.enabled || !c.url || !c.key || !c.bucket) throw new BusinessError('أكمل إعدادات Supabase وفعّل النسخ السحابي', 'backup.cloud_config');
+    return { url: c.url.replace(/\/$/, ''), key: c.key, bucket: c.bucket, config: c };
+  }
+
+  /**
+   * Automatic backup after changes: a crash-consistent VACUUM INTO snapshot (overwritten each time), encrypted and
+   * upserted to the single object `latest-auto.enc`. Dated manual / daily-close backups are untouched.
+   */
+  async syncAuto(): Promise<{ at: number; size: number }> {
+    if (this.restorePending) throw new BusinessError('توجد استعادة مجدولة؛ أعد تشغيل البرنامج أولاً', 'backup.restore_pending');
+    const { url, key, bucket, config } = this.cloudBase();
+    if (!this.passphrase) throw new BusinessError('أدخل كلمة مرور تشفير النسخ السحابي لهذه الجلسة', 'backup.locked');
+    const folder = path.join(this.folder(), 'auto');
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, 'latest-auto.db');
+    fs.rmSync(file, { force: true });
+    this.sqlite.prepare('VACUUM INTO ?').run(file);
+    sqliteIsValid(file);
+    const encrypted = encryptBackup(fs.readFileSync(file), this.passphrase);
+    await this.assertPrivateBucket(config);
+    const response = await cloudFetch(`${url}/storage/v1/object/${encodeURIComponent(bucket)}/${AUTO_OBJECT}`, {
+      method: 'POST', headers: { ...this.headers(key), 'content-type': 'application/octet-stream', 'x-upsert': 'true' }, body: encrypted,
+    });
+    if (!response.ok) throw new BusinessError(`فشل رفع النسخة التلقائية (${response.status})`, 'backup.cloud_failed');
+    const at = Date.now();
+    // one history row for the live object, refreshed on every upload
+    const row = this.db.select().from(backups).where(eq(backups.path, AUTO_OBJECT)).get();
+    if (row) this.db.update(backups).set({ status: 'ok', sizeBytes: encrypted.length, error: null, createdAt: at }).where(eq(backups.id, row.id)).run();
+    else this.db.insert(backups).values({ kind: 'cloud', status: 'ok', path: AUTO_OBJECT, sizeBytes: encrypted.length, encrypted: true, createdAt: at }).run();
+    return { at, size: encrypted.length };
+  }
+
+  /** Newest first: the encrypted backups stored in the Supabase bucket (the live auto object and the dated ones). */
+  async listCloud(): Promise<CloudObject[]> {
+    const { url, key, bucket } = this.cloudBase();
+    const response = await cloudFetch(`${url}/storage/v1/object/list/${encodeURIComponent(bucket)}`, {
+      method: 'POST', headers: { ...this.headers(key), 'content-type': 'application/json' },
+      body: JSON.stringify({ prefix: '', limit: 100, offset: 0, sortBy: { column: 'updated_at', order: 'desc' } }),
+    });
+    if (!response.ok) throw new BusinessError(`تعذر قراءة قائمة النسخ السحابية (${response.status})`, 'backup.cloud_failed');
+    const rows = await response.json() as { name: string; created_at?: string | null; updated_at?: string | null; metadata?: { size?: number } | null }[];
+    return rows.filter((r) => OBJECT_NAME.test(r.name) && r.metadata)
+      .map((r) => ({ name: r.name, size: r.metadata?.size ?? null, createdAt: r.created_at ?? null, updatedAt: r.updated_at ?? null, auto: r.name === AUTO_OBJECT }))
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  }
+
+  /**
+   * Manual restore of one cloud object (owner, after an explicit confirmation). Order: safety snapshot of the current
+   * database first, then download, decrypt, integrity_check, and stage it for the next start (same path as every restore).
+   */
+  async restoreCloudObject(name: string, passphrase: string, userId: number) {
+    if (!OBJECT_NAME.test(name)) throw new BusinessError('اسم النسخة السحابية غير صالح', 'backup.not_found');
+    const { url, key, bucket } = this.cloudBase();
+    this.createLocal('safety-before-restore', false);
+    const response = await cloudFetch(`${url}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodeURIComponent(name)}`, { headers: this.headers(key) });
+    if (!response.ok) throw new BusinessError('تعذر تنزيل النسخة السحابية', 'backup.download_failed');
+    return this.stageRestore(decryptBackup(Buffer.from(await response.arrayBuffer()), passphrase), userId, `cloud:${name}`, { safetyTaken: true });
+  }
 
   private folder() {
     const configured = this.getConfig().localFolder?.trim();
@@ -228,8 +303,8 @@ export class BackupManager {
     return this.stageRestore(encrypted ? decryptBackup(data, passphrase ?? '') : data, userId, 'uploaded');
   }
 
-  private stageRestore(data: Buffer, userId: number, source: string) {
-    this.createLocal('safety-before-restore');
+  private stageRestore(data: Buffer, userId: number, source: string, opts: { safetyTaken?: boolean } = {}) {
+    if (!opts.safetyTaken) this.createLocal('safety-before-restore', false);
     const pending = `${this.dbFile}.restore-pending`;
     const temp = `${pending}.tmp`;
     fs.writeFileSync(temp, data, { flag: 'w' });
@@ -243,13 +318,14 @@ export class BackupManager {
       if (restoredUser) restored.prepare("INSERT INTO audit_log(user_id,action,entity,after,note) VALUES(?,'backup.restore','database',?,?)")
         .run(restoredUser, JSON.stringify({ source }), 'تمت جدولة الاستعادة الآمنة عند إعادة التشغيل');
     } finally { restored.close(); }
+    this.restorePending = true;
     return { restartRequired: true, safetySnapshotCreated: true };
   }
 
   startBackgroundSync(intervalMs = 5 * 60_000) {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      if (this.getConfig().supabase.enabled && this.passphrase) void this.syncLatest().catch(() => undefined);
+      if (this.getConfig().supabase.enabled && this.passphrase && !this.restorePending) void this.syncLatest().catch(() => undefined);
     }, intervalMs);
     this.timer.unref();
   }

@@ -1,6 +1,7 @@
 import { openDb } from '../db/client';
 import { ensureDefaults } from '../seed/defaults';
 import { buildApp } from './app';
+import { AutoBackupScheduler } from '../services/auto-backup';
 import { BackupManager } from '../services/backup';
 
 export const DEFAULT_PORT = 4317;
@@ -23,8 +24,10 @@ export async function startServer(opts: { dbFile: string; port?: number; migrati
   const { db, sqlite } = openShopDatabase(opts);
   const backups = new BackupManager(db, sqlite, opts.dbFile);
   backups.startBackgroundSync();
-  const app = buildApp(db, { logger: opts.logger, backupManager: backups });
+  const autoBackup = new AutoBackupScheduler(backups);
+  const app = buildApp(db, { logger: opts.logger, backupManager: backups, autoBackup });
   app.addHook('onClose', async () => {
+    await autoBackup.stop(); // let an upload in progress finish before the database closes
     backups.stopBackgroundSync();
     try {
       backups.createLocal('herzallah', false);

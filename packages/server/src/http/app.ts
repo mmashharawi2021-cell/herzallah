@@ -16,6 +16,7 @@ import { registerPartiesRoutes } from './parties-routes';
 import { registerPosRoutes } from './pos-routes';
 import { registerReportRoutes } from './report-routes';
 import { registerSettingsRoutes } from './settings-routes';
+import type { AutoBackupScheduler } from '../services/auto-backup';
 import type { BackupManager } from '../services/backup';
 
 export interface AuthUser {
@@ -57,7 +58,19 @@ function describeZodIssue(err: ZodError): string {
   return `بيانات غير صالحة: ${parts.join(' ← ')}`;
 }
 
-export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: BackupManager } = {}): FastifyInstance {
+/**
+ * Requests that change the shop's data and therefore schedule the automatic cloud backup. Excluded: login/PIN
+ * checks, the backup endpoints themselves, previews, and the keystroke-level POS/purchase form autosaves (posting a
+ * draft is a sale and does count).
+ */
+function changesData(method: string, route: string | undefined, status: number) {
+  if (status < 200 || status >= 300 || !route || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return false;
+  if (['/api/auth/', '/api/backup/', '/api/backups'].some((prefix) => route.startsWith(prefix))) return false;
+  if (route.startsWith('/api/drafts')) return route === '/api/drafts/:id/post';
+  return !['/api/purchases/draft', '/api/stock/count/preview', '/api/products/import/preview', '/api/barcodes/generate'].includes(route);
+}
+
+export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: BackupManager; autoBackup?: AutoBackupScheduler } = {}): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
   void app.register(cors, {
     origin(origin, callback) {
@@ -66,6 +79,13 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     },
   });
   const tokens = new Map<string, { userId: number; expires: number }>();
+  if (opts.autoBackup) {
+    const scheduler = opts.autoBackup;
+    // after the reply is sent: never adds latency to the request
+    app.addHook('onResponse', async (req, reply) => {
+      if (changesData(req.method, req.routeOptions.url, reply.statusCode)) scheduler.markDirty();
+    });
+  }
   const throttle = pinThrottle(db); // login attempts; owner-PIN attempts are counted inside verifyOwnerPin
 
   app.setErrorHandler((err, _req, reply) => {
@@ -196,7 +216,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     registerPartiesRoutes(r, db);
     registerCashRoutes(r, db);
     registerReportRoutes(r, db);
-    registerSettingsRoutes(r, db, opts.backupManager);
+    registerSettingsRoutes(r, db, opts.backupManager, opts.autoBackup);
   });
 
   return app;

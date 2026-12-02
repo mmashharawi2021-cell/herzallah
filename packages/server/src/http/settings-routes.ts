@@ -5,6 +5,7 @@ import type { Db } from '../db/client';
 import { auditLog, backups } from '../db/schema';
 import { clearDemoData } from '../seed/reset';
 import { verifyOwnerPin } from '../services/authz';
+import type { AutoBackupScheduler } from '../services/auto-backup';
 import type { BackupManager } from '../services/backup';
 import { BusinessError } from '../services/context';
 import {
@@ -21,7 +22,30 @@ function requireBackup(manager: BackupManager | undefined) {
   return manager;
 }
 
-export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManager?: BackupManager) {
+export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManager?: BackupManager, autoBackup?: AutoBackupScheduler) {
+  // ---- automatic cloud backup: status for everyone (the header icon), details and restore for the owner
+  app.get('/api/backup/sync-status', (req) => {
+    if (!autoBackup) return { status: 'unconfigured', lastLocalAt: null, lastCloudAt: null };
+    return autoBackup.status(req.user!.role);
+  });
+  app.post('/api/backup/sync-now', (req) => {
+    if (!autoBackup) return { status: 'unconfigured', lastLocalAt: null, lastCloudAt: null };
+    void autoBackup.syncNow(); // never blocks the request; the icon polls the status
+    return autoBackup.status(req.user!.role);
+  });
+  app.get('/api/backup/cloud', async (req) => {
+    requireOwner(req);
+    return requireBackup(backupManager).listCloud();
+  });
+  /** Manual restore from Supabase — never automatic. Explicit confirmation + passphrase; safety snapshot first. */
+  app.post('/api/backup/cloud/restore', async (req) => {
+    requireOwner(req);
+    const body = z.object({ name: z.string().min(1).max(220), passphrase: z.string().min(1).max(500), confirm: z.literal(true) }).parse(req.body);
+    const result = await requireBackup(backupManager).restoreCloudObject(body.name, body.passphrase, req.user!.id);
+    db.insert(auditLog).values({ userId: req.user!.id, action: 'backup.cloud_restore', entity: 'database', after: { name: body.name } }).run();
+    return result;
+  });
+
   app.get('/api/settings', (req) => { requireOwner(req); return getSettingsDashboard(db); });
 
   app.put('/api/settings/profile', (req) => {
@@ -86,6 +110,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     }).parse(req.body);
     const current = manager.getConfig();
     manager.setConfig({ localFolder: body.localFolder, keep: 30, supabase: { ...body.supabase, key: body.supabase.key || current.supabase.key || null } }, body.passphrase);
+    if (body.passphrase && autoBackup) void autoBackup.syncNow(); // unlocked: send what is pending
     db.insert(auditLog).values({ userId: req.user!.id, action: 'settings.backup', entity: 'setting', after: { localFolder: body.localFolder, supabase: { url: body.supabase.url, bucket: body.supabase.bucket, enabled: body.supabase.enabled, keyConfigured: !!(body.supabase.key || current.supabase.key) } } }).run();
     return { ok: true, unlocked: manager.isUnlocked() };
   });
@@ -95,7 +120,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     requireOwner(req);
     const manager = requireBackup(backupManager);
     const body = z.object({ passphrase: z.string().max(500).optional() }).parse(req.body ?? {});
-    if (body.passphrase) manager.unlock(body.passphrase);
+    if (body.passphrase) { manager.unlock(body.passphrase); if (autoBackup) void autoBackup.syncNow(); }
     return manager.createLocal();
   });
   app.post('/api/backups/sync', async (req) => {
