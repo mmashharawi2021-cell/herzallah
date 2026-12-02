@@ -14,8 +14,9 @@ power, intermittent internet, ILS + occasional USD/JOD cash, wallets (بنك ف�
 Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI label: **سعر خاص**; reports still say جملة الجملة).
 Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
 
-**Current version: 1.2.2** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
-fallback literal in `apps/web/src/lib/version.ts`). `HANDOVER.md`'s title still says v1.2.1 (its history); test counts in AGENTS.md / HANDOVER.md are current.
+**Current version: 1.3.0** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
+fallback literal in `apps/web/src/lib/version.ts`). v1.3.0 = migrations 0002 + 0003, the audit fixes, document cancellation,
+automatic Supabase backup and the safeStorage passphrase (see Known open issues). Installer: `Herzallah-POS-Setup-1.3.0.exe`.
 Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
 
 ## Monorepo map
@@ -150,7 +151,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 
 ## Known open issues (audit 2026-12-02)
 
-All audit items are closed on branch `fix/phase1-security`:
+All audit items are closed and merged into `main` as v1.3.0:
 - Phase 1 (`test/security.test.ts`): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate, v120 test dates, draft ownership.
 - Saved passphrase (`test/passphrase-store.test.ts`): safeStorage store, unavailable/unreadable fallback, owner-only save/clear,
   no leak anywhere, restores still require typing it.

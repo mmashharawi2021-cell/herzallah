@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.2.1 (complete, 2026-11-30)
+# HANDOVER — Herzallah POS v1.3.0 (2026-12-02)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **212 tests pass across 23 test files and typecheck is clean (2026-12-02, branch `fix/phase1-security`; desktop build / NSIS packaging not re-run since v1.2.1).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues.
+where it lives, how it behaves, and exactly what is left. **212 tests pass across 23 test files and typecheck is clean (2026-12-02, v1.3.0 on `main`).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -248,6 +248,22 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
 - **Version Bump & Packaging**:
   - Workspace version updated to `1.2.1`.
   - Windows NSIS installer packaged: `Herzallah-POS-Setup-1.2.1.exe`, `Herzallah-POS-Setup-1.2.1.exe.blockmap`, and `latest.yml` in `apps/desktop/release/`.
+
+### 6.10 Release v1.3.0 — audit fixes, cancellation, automatic cloud backup (2026-12-02)
+- **Security / confidentiality**: report RBAC in the service layer (cashier never gets cost, profit, purchase or supplier figures, JSON or
+  xlsx); owner-PIN brute-force lock on every `ownerPin` path; cashier pays at the stored exchange rate (`fx.rate_override` needs the owner);
+  draft ownership; supplier cash rows masked as «صرف إداري» on the cashier's cash screen; exact BigInt below-cost guard with no live badge
+  for the cashier.
+- **Correctness**: purchase returns counted per purchase line (**migration 0002** `purchase_return_items.purchase_item_id`, legacy rows
+  backfilled or spread); strict smart-invoice parsing (Arabic digits, separators, real booleans, unit-mismatch warning), agorot-exact import;
+  real calendar dates in every route; a stopped product cannot be sold; free return of an unknown-cost product refused unless damaged.
+- **New**: owner cancellation of receipts, supplier payments, clearing vouchers and expenses (**migration 0003** `expenses.status`);
+  delete unused customers; automatic encrypted Supabase backup after every change (`latest-auto.enc`, 4 s debounce, single-flight,
+  60 s retry, header save indicator) with manual-only cloud restore; the passphrase can be saved with Electron `safeStorage`.
+- **Desktop**: navigation guards on the main window, print/PDF window without JavaScript; 10 s timeout on every Supabase request.
+- **Verification**: 212 tests in 23 files (incl. `security`, `phase2`, `lifecycle`, `auto-backup`, `passphrase-store`); a real v1.2.2
+  database upgrades to 0003 intact. To test by hand on the installer: 80 mm / A4 / shelf-label printing and PDF save (no-JS print window),
+  the header save icon, a real Supabase bucket, and save passphrase → restart → icon «تم الحفظ» without typing it.
 
 ## 7. Gotchas learned the hard way
 
