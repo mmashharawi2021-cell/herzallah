@@ -11,6 +11,9 @@ declare global {
   interface Window {
     electronAPI?: {
       getAppVersion?(): Promise<string>;
+      /** Desktop only: «حجم الواجهة» on this computer (auto = fit the screen, never below 80 %). */
+      getUiZoom?(): Promise<{ preference: 'auto' | 0.9 | 1 | 1.1; factor: number }>;
+      setUiZoom?(preference: 'auto' | 0.9 | 1 | 1.1): Promise<{ preference: 'auto' | 0.9 | 1 | 1.1; factor: number }>;
       getPrinters(): Promise<{ name: string; displayName: string; isDefault: boolean }[]>;
       printHtml(input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }): Promise<void>;
       savePdf(input: { html: string; defaultFilename: string }): Promise<{ saved: boolean; filePath?: string }>;

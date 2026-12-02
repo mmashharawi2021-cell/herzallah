@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, shell, type WebContentsPrintOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, screen, shell, type WebContentsPrintOptions } from 'electron';
 import { autoUpdater, type NsisUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSafeStoragePassphraseStore, openDb, seedDemo, startServer } from '@herzallah/server';
+import { isUiZoomPreference, uiZoomFor, type UiZoomPreference } from '@herzallah/shared';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Awaited<ReturnType<typeof startServer>> | null = null;
@@ -118,7 +119,46 @@ function guardNavigation(win: BrowserWindow, appUrl: string) {
   win.webContents.on('will-redirect', (event, url) => { if (!isApp(url)) event.preventDefault(); });
 }
 
+// ---------------------------------------------------------------- interface size («حجم الواجهة»)
+// Per computer (userData), not per shop database: the same data may be opened on a big and a small screen.
+const uiSettingsFile = () => path.join(app.getPath('userData'), 'ui-settings.json');
+
+function readZoomPreference(): UiZoomPreference {
+  try {
+    const value = (JSON.parse(fs.readFileSync(uiSettingsFile(), 'utf8')) as { zoom?: unknown }).zoom;
+    return isUiZoomPreference(value) ? value : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function saveZoomPreference(zoom: UiZoomPreference) {
+  const file = uiSettingsFile();
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ zoom }));
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+/** The page's area is the display's work area minus this window's frame (title bar), in DIPs. */
+function zoomFactorFor(win: BrowserWindow) {
+  const { workAreaSize } = screen.getDisplayMatching(win.getBounds());
+  const [outerW, outerH] = win.getSize();
+  const [innerW, innerH] = win.getContentSize();
+  return uiZoomFor({ width: workAreaSize.width - (outerW! - innerW!), height: workAreaSize.height - (outerH! - innerH!) }, readZoomPreference());
+}
+
+function applyZoom(win: BrowserWindow | null) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.setZoomFactor(zoomFactorFor(win));
+}
+
 function registerIpc() {
+  ipcMain.handle('ui:get-zoom', () => ({ preference: readZoomPreference(), factor: mainWindow ? zoomFactorFor(mainWindow) : 1 }));
+  ipcMain.handle('ui:set-zoom', (_event, preference: unknown) => {
+    if (!isUiZoomPreference(preference)) throw new Error('حجم الواجهة غير صالح');
+    saveZoomPreference(preference);
+    applyZoom(mainWindow);
+    return { preference, factor: mainWindow ? zoomFactorFor(mainWindow) : 1 };
+  });
   ipcMain.handle('external:open', async (_event, url: string) => {
     const parsed = new URL(url);
     if (!['https:', 'http:'].includes(parsed.protocol)) throw new Error('رابط غير مسموح');
@@ -207,11 +247,28 @@ async function createWindow() {
   const passphraseStore = createSafeStoragePassphraseStore(path.join(app.getPath('userData'), 'backup-passphrase.bin'), safeStorage);
   localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged, passphraseStore });
   registerIpc();
+  // Sized from the real screen: a 1366 × 768 laptop at 125 % leaves only ~1093 × 575 DIPs, smaller than the old
+  // fixed 1100 × 700 minimum, which pushed the window (and the POS pay buttons) off the screen.
+  const { workAreaSize: area } = screen.getPrimaryDisplay();
   mainWindow = new BrowserWindow({
-    width: 1366, height: 800, minWidth: 1100, minHeight: 700,
+    show: false,
+    width: Math.min(1366, area.width), height: Math.min(800, area.height),
+    minWidth: Math.min(960, area.width), minHeight: Math.min(560, area.height),
     title: 'حرز الله — عالم النظافة', autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs'), devTools: !app.isPackaged },
   });
+  const win = mainWindow;
+  win.once('ready-to-show', () => { win.maximize(); win.show(); }); // full screen, without a flash of the small size
+  win.webContents.on('did-finish-load', () => applyZoom(win));
+  // keep the chosen size: Ctrl + / − / 0 and Ctrl + wheel would otherwise zoom the page by accident
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.control && ['0', '=', '+', '-', '_'].includes(input.key)) event.preventDefault();
+  });
+  win.webContents.on('zoom-changed', () => setImmediate(() => applyZoom(win)));
+  const onDisplayChange = () => applyZoom(win);
+  screen.on('display-metrics-changed', onDisplayChange);
+  win.on('moved', onDisplayChange);
+  win.on('closed', () => screen.removeListener('display-metrics-changed', onDisplayChange));
   const indexFile = path.join(__dirname, '../web/index.html');
   guardNavigation(mainWindow, devUrl ?? pathToFileURL(indexFile).toString());
   if (devUrl) await mainWindow.loadURL(devUrl);
