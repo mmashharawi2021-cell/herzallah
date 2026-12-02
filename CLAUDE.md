@@ -15,7 +15,7 @@ Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI 
 Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
 
 **Current version: 1.2.2** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
-fallback literal in `apps/web/src/lib/version.ts`). `HANDOVER.md` header still says v1.2.1 and AGENTS.md still says "108 tests" — both stale.
+fallback literal in `apps/web/src/lib/version.ts`). `HANDOVER.md`'s title still says v1.2.1 (its history); test counts in AGENTS.md / HANDOVER.md are current.
 Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
 
 ## Monorepo map
@@ -36,7 +36,7 @@ packages/server/src
   http/server.ts        startServer(): 127.0.0.1:4317, BackupManager, onClose = exit backup + optional cloud sync + WAL truncate
   http/dev.ts           dev entry (data/demo.db, auto-seed)
   seed/                 defaults.ts (users, PINs 1234/1111, settings), demo.ts (seedDemo, idempotent), reset.ts (WIPE_ORDER), cli.ts
-packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers (+ meta/_journal.json)
+packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link (+ meta/_journal.json)
 packages/server/test     integration tests (temp DB + seedDemo + buildApp(db).inject)
 packages/shared/test     unit tests
 apps/web/src            React 19 + Vite 8 + Tailwind v4 + Radix Dialog + TanStack Query + lucide
@@ -47,7 +47,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 168 tests / 19 files (as of 2026-12-02)
+npm test                         # vitest run — 183 tests / 20 files (as of 2026-12-02)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -95,7 +95,11 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 10b. **Exchange rates**: `exchange_rates` is owner-maintained. `resolvePayments` uses the stored rate when `rateMicro` is omitted and
     flags `rateOverride` when it differs; services add `fxOverrideActions(payments)` to `authorize` (sales, receipts, expenses, transfers).
     `recordCash` stores a new rate only for an owner's override; approved cashier overrides and voids/refunds never change it.
-10c. **Draft ownership** (`drafts.ts` `loadDraft`): owner reaches all drafts; cashier reaches own drafts and other cashiers' *held*
+10c. **Below-cost guard** (`sales.ts` `belowCostLines`): exact BigInt `net × stockQty < stockValue × baseQty` after `allocate`-ing the
+    invoice discount (last cost when no stock). The live badge (`belowCostLineIndices`) is owner-only; a cashier is checked at post time.
+10d. **Cash screen** (`/api/cash-movements`): for a cashier, `purchase` / `purchase_return` / `payment` rows arrive as `type: 'admin'` with
+    amounts only (no doc id/number, reference, notes) so the drawer still reconciles.
+10e. **Draft ownership** (`drafts.ts` `loadDraft`): owner reaches all drafts; cashier reaches own drafts and other cashiers' *held*
     invoices, never an owner's draft/held invoice. Saving someone else's draft keeps its author.
 11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
     purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
@@ -126,22 +130,19 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 
 ## Known open issues (audit 2026-12-02)
 
-Fixed on branch `fix/phase1-security` (phase 1): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate,
-v120 test date window, draft ownership — all covered by `packages/server/test/security.test.ts`.
+All audit items are closed on branch `fix/phase1-security`:
+- Phase 1 (`test/security.test.ts`): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate, v120 test dates, draft ownership.
+- Phase 2 (`test/phase2.test.ts`, `packages/shared/test/smart-invoice.test.ts`): masked supplier cash rows; exact below-cost guard with
+  no cashier oracle; `purchase_return_items.purchase_item_id` (migration 0002, legacy NULL rows backfilled when unambiguous, otherwise
+  spread over matching lines in `getPurchaseDetail`); strict smart-invoice values + comment-free prompt + unit-mismatch warning;
+  agorot-exact smart import with local dates and retry re-matching; 10 s Supabase timeouts (`cloudFetch`); Electron navigation guards
+  and a no-JS print window; `listProducts` ids in SQL; dead `priceCost` removed; free return of an unknown-cost product refused
+  unless damaged (`return.cost_unknown`).
 
-Still open (phase 2):
-- `/api/cash-movements` (cash screen, current session) still lists purchase/supplier-payment rows to a cashier (box view needs them
-  to reconcile; decide whether to mask amounts).
-Medium:
-- Below-cost guard ignores the invoice-level discount and rounds per-base cost before multiplying by factor (`sales.ts` postSale, `drafts.ts` `checkBelowCostLines`).
-  Its boolean badge is also an oracle a cashier can binary-search to find the cost.
-- `getPurchaseDetail` `returnedBase` matches by product+unit+batch instead of purchase item → double counts across lines with the same
-  product (e.g. both halves of a fractional split, non-expiry items), blocking legitimate purchase returns.
-- Smart invoice parser: `Boolean("false") === true`; `"1,250.50"`/Arabic-digit prices → `NaN` → 0 → auto-bonus; the AI prompt itself
-  contains `//` comments that break `JSON.parse`; `selectUnit` silently falls back to a unit of a different factor.
-- Smart import modal: float money (`Math.round(x * 100)`), UTC default date (`toISOString`), retry only re-matches by barcode/code ⇒ duplicate products.
-- Shutdown/update path awaits Supabase `fetch` with no timeout (`http/server.ts` onClose) → app can hang on exit/update when offline.
-- Free sales return of a never-purchased product uses a zero provisional cost (`returns.ts` free-return branch).
+Residual / by design:
+- A cashier can still learn that a price is below cost from the 403 at posting (one owner-PIN prompt per attempt, audited).
+- Smart-invoice token matching can still pick a similar product; the review screen badges it "مطابق بالاسم — تأكد".
+- Electron update signature verification is disabled (unsigned builds); integrity relies on the sha512 in latest.yml over HTTPS.
 
 ## Working conventions
 

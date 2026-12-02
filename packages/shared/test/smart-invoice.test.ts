@@ -238,3 +238,67 @@ describe('fractional quantities', () => {
     expect(res.items.map((i) => i.qty)).toEqual([1.5, 0.5]);
   });
 });
+
+describe('strict values (no silent 0 / bonus)', () => {
+  const parse = (item: Record<string, unknown>) => parseSmartInvoiceJson(JSON.stringify({ items: [{ name: 'صابون', qty: 2, ...item }] })).items[0]!;
+
+  it('reads booleans strictly: "false" stays false', () => {
+    expect(parse({ unitPrice: 10, isBonus: 'false' }).isBonus).toBe(false);
+    expect(parse({ unitPrice: 10, isBonus: 'FALSE' }).isBonus).toBe(false);
+    expect(parse({ unitPrice: 10, isBonus: 0 }).isBonus).toBe(false);
+    expect(parse({ unitPrice: 0, isBonus: 'true' })).toMatchObject({ isBonus: true, unitPrice: 0 });
+    expect(parse({ unitPrice: 10, bonus: 'نعم' })).toMatchObject({ isBonus: true, unitPrice: 0 });
+    expect(() => parse({ unitPrice: 10, isBonus: 'ربما' })).toThrow('السطر 1 (صابون) — بونص');
+  });
+
+  it('reads Arabic digits, thousands separators and currency signs', () => {
+    expect(parse({ unitPrice: '1,250.50' }).unitPrice).toBe(1250.5);
+    expect(parse({ unitPrice: '١٬٢٥٠٫٥' }).unitPrice).toBe(1250.5);
+    expect(parse({ unitPrice: '45 ₪' }).unitPrice).toBe(45);
+    expect(parse({ unitPrice: 10, qty: '٣' }).qty).toBe(3);
+    expect(parse({ unitPrice: 10, packSize: '٢٤' }).packSize).toBe(24);
+  });
+
+  it('rejects unreadable or missing numbers with a clear message instead of a free line', () => {
+    expect(() => parse({ unitPrice: 'خمسة وأربعون' })).toThrow('السطر 1 (صابون) — سعر الشراء');
+    expect(() => parse({})).toThrow('سعر الشراء غير موجود');
+    expect(() => parse({ unitPrice: 10, qty: 'abc' })).toThrow('الكمية');
+    expect(() => parse({ unitPrice: 10, qty: 0 })).toThrow('أكبر من صفر');
+    expect(() => parse({ unitPrice: -5 })).toThrow('لا يكون سالباً');
+    expect(() => parse({ unitPrice: 10, packSize: 1.5 })).toThrow('عدد الحبات');
+    expect(() => parseSmartInvoiceJson(JSON.stringify({ items: [{ name: 'صابون', unitPrice: 10 }] }))).toThrow('الكمية غير موجودة');
+  });
+
+  it('treats "null" text as missing and validates calendar dates', () => {
+    const res = parseSmartInvoiceJson(JSON.stringify({ supplierPhone: 'null', date: '5/1/2026', items: [{ name: 'صابون', qty: 1, unitPrice: 3, code: 'null', expiryDate: '31/02/2027' }] }));
+    expect(res.supplierPhone).toBeUndefined();
+    expect(res.invoiceDate).toBe('2026-01-05');
+    expect(res.items[0]!.code).toBeUndefined();
+    expect(res.items[0]!.expiryDate).toBeUndefined();
+  });
+
+  it('tolerates // and /* */ comments and trailing commas outside strings, keeping URLs inside strings', () => {
+    const raw = '```json\n{\n  "supplierName": "http://x.ps/a", // المورد\n  "items": [ /* أول */ { "name": "صابون", "qty": 5, // الكمية\n "unitPrice": 45.0, }, ],\n}\n```';
+    const res = parseSmartInvoiceJson(raw);
+    expect(res.supplierName).toBe('http://x.ps/a');
+    expect(res.items[0]).toMatchObject({ qty: 5, unitPrice: 45 });
+  });
+
+  it('ships a prompt whose JSON example has no comments and parses as is', () => {
+    const prompt = getSmartInvoiceAIPrompt();
+    const example = /```json\s*([\s\S]*?)```/.exec(prompt)![1]!;
+    expect(example).not.toMatch(/\/\//);
+    expect(() => JSON.parse(example)).not.toThrow();
+    expect(parseSmartInvoiceJson(prompt.replace('YYYY-MM-DD', '2026-12-01')).items).toHaveLength(1);
+  });
+});
+
+describe('unit mismatch warning', () => {
+  const catalog = [{ id: 1, name: 'شامبو بانتين 400 مل', code: 'P1', units: [{ id: 10, name: 'حبة', factor: 1 }, { id: 11, name: 'كرتونة', factor: 24 }] }];
+  it('flags a matched unit whose pieces differ from the invoice packSize', () => {
+    const off = matchSmartInvoiceItem({ name: 'شامبو بانتين 400 مل', unitName: 'كرتونة', packSize: 12, qty: 1, unitPrice: 200 }, catalog);
+    expect(off).toMatchObject({ unit: { id: 11 }, unitMismatch: true });
+    const ok = matchSmartInvoiceItem({ name: 'شامبو بانتين 400 مل', unitName: 'كرتونة', packSize: 24, qty: 1, unitPrice: 400 }, catalog);
+    expect(ok).toMatchObject({ unit: { id: 11 }, unitMismatch: false });
+  });
+});

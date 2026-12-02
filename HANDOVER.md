@@ -1,7 +1,7 @@
 # HANDOVER — Herzallah POS v1.2.1 (complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **148 tests pass across 18 test files, typecheck, desktop build, native rebuild, and NSIS packaging are clean.**
+where it lives, how it behaves, and exactly what is left. **183 tests pass across 20 test files and typecheck is clean (2026-12-02, branch `fix/phase1-security`; desktop build / NSIS packaging not re-run since v1.2.1).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -19,7 +19,7 @@ packages/server/src
   services/*.ts            business logic (all money rules live here)
   http/*.ts                Fastify routes (app.ts builds the app; server.ts listens on 127.0.0.1:4317)
   seed/                    defaults.ts, demo-data.ts, demo.ts (seedDemo), reset.ts (clearDemoData), cli.ts
-packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers (custom SQL may be appended)
+packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link (custom SQL may be appended)
 packages/server/test       integration tests (temp DB + seedDemo + app.inject)
 apps/web/src               React UI (lib/, components/, screens/)
 apps/desktop               Electron main/preload, native printing/PDF, branded Windows packaging
