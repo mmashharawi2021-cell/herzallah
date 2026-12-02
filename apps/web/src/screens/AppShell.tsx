@@ -9,6 +9,7 @@ import type { SessionState, ShopInfo } from '@/lib/types';
 import { CloseDayDialog } from './SessionGate';
 import { AboutDialog } from '@/components/AboutDialog';
 import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
+import { SETTINGS_TAB_KEY, SyncStatusIndicator } from '@/components/SyncStatusIndicator';
 import { useAppVersion } from '@/lib/version';
 
 const NAV = [
@@ -68,6 +69,10 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
           <span className="hidden text-base font-semibold text-white/90 2xl:inline">
             {weekday()} <span className="num">{todayText()}</span>
           </span>
+          <SyncStatusIndicator isOwner={user?.role === 'owner'} onOpenRestore={() => {
+            try { sessionStorage.setItem(SETTINGS_TAB_KEY, 'backup'); } catch { /* storage unavailable */ }
+            onNavigate('settings');
+          }} />
           <span className="rounded-lg bg-white/10 px-3 py-1.5 text-base font-bold">👤 {user?.name}</span>
           <Button variant="nav" onClick={() => setGuide(true)} title="دليل الاستخدام السريع">
             <BookOpen className="size-5" /> <span className="hidden xl:inline">دليل الاستخدام</span>

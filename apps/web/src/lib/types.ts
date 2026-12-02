@@ -317,3 +317,21 @@ export interface Supplier {
   balance: number;
   notes: string | null;
 }
+
+/** GET /api/backup/sync-status — the header save indicator. `lastError` / `locked` are sent to the owner only. */
+export interface SyncStatusView {
+  status: 'synced' | 'syncing' | 'local_only' | 'unconfigured';
+  lastLocalAt: number | null;
+  lastCloudAt: number | null;
+  lastError?: string | null;
+  locked?: boolean;
+}
+
+/** GET /api/backup/cloud — an encrypted backup stored in the Supabase bucket. */
+export interface CloudBackup {
+  name: string;
+  size: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  auto: boolean;
+}
