@@ -47,7 +47,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 197 tests / 21 files (as of 2026-12-02)
+npm test                         # vitest run — 205 tests / 22 files (as of 2026-12-02)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -108,6 +108,15 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 10g. **Master-data deletes** (owner): products, customers and suppliers are deleted only when never used (drafts/held invoices count);
     otherwise deactivate. A deactivated product cannot be sold (`product.inactive`, reissue of an old invoice excepted).
 10h. **Dates in routes** use `http/validation.ts` `isoDate` (real calendar dates only).
+10i. **Automatic cloud backup** (`AutoBackupScheduler`, created in `startServer`, injected into `buildApp`): an `onResponse` hook
+    (`changesData` in `http/app.ts`) marks the DB dirty after every successful POST/PUT/PATCH/DELETE except auth/PIN checks, the backup
+    routes, previews and keystroke autosaves (`PUT /api/drafts`, hold/resume/delete, `/api/purchases/draft`; posting a draft counts).
+    4 s debounce → single-flight VACUUM INTO + encrypt + **upsert of one object `latest-auto.enc`** (dated manual / day-close backups keep
+    their names). Failures stay silent as `local_only`; retry every 60 s while dirty; `POST /api/backup/sync-now` (any user; the web calls
+    it on `online`). The passphrase is memory-only, so after a restart the status is `local_only` + `locked` until the owner enters it.
+    `GET /api/backup/sync-status`: status/times for everyone, `lastError`/`locked` for the owner only, never keys or paths.
+    **Never restore automatically.** `POST /api/backup/cloud/restore` is owner-only, needs `confirm: true` + passphrase, takes the
+    safety snapshot before downloading, and sets `restorePending` (no more uploads until restart). Tests fake timers and `fetch`.
 11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
     purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
 12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.
@@ -130,7 +139,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 | Cashbox / shift | `services/cash.ts` (sessions, boxes, resolvePayments, recordCash), `box-transfers.ts`, `http/cash-routes.ts` | `screens/cash/CashScreen.tsx`, `SessionGate.tsx`, `lib/whatsapp-card.ts` (shift digest; profit omitted for cashier) |
 | Reports / dashboard | `services/reports.ts` (15 reports, `exportReportExcel`), `dashboard.ts`, `http/report-routes.ts` | `screens/reports/ReportsScreen.tsx` (`owner:true` flags only hide menu items; RBAC is server-side), `DashboardScreen.tsx` |
 | Settings | `services/settings.ts`, `http/settings-routes.ts` (all owner-only) | `screens/settings/SettingsScreen.tsx` |
-| Backup / restore | `services/backup.ts` (VACUUM INTO + integrity_check, 30-file rotation, gzip+scrypt+AES-256-GCM `HZBK001`, Supabase private bucket, staged restore applied by `openDb`) | Settings screen |
+| Backup / restore | `services/backup.ts` (VACUUM INTO + integrity_check, 30-file rotation, gzip+scrypt+AES-256-GCM `HZBK001`, Supabase private bucket, `cloudFetch` 10 s timeout, live `latest-auto.enc`, `listCloud`, `restoreCloudObject`, staged restore applied by `openDb`), `services/auto-backup.ts` (`AutoBackupScheduler`) | `components/SyncStatusIndicator.tsx` (header), `screens/settings/CloudRestore.tsx`, Settings → backup tab |
 | Printing / PDF | — | `lib/print.ts` (80 mm / A4 templates), desktop IPC `print:html`, `pdf:save` |
 | Electron / updater | `startServer` in-process | `apps/desktop/src/main.ts` (single-instance, first-run empty/demo choice, `userData/shop.db`, electron-updater GitHub `mmashharawi2021-cell/herzallah`, `autoDownload=false`, unsigned → signature check disabled, `prepareForUpdate` pre-update snapshot), `preload.ts` (`window.electronAPI`), `components/UpdateBanner.tsx`, `AboutDialog.tsx` |
 | Packaging | — | `apps/desktop/package.json` `build`: NSIS, `artifactName: Herzallah-POS-Setup-${version}.${ext}` (ASCII for GitHub), migrations in `resources/drizzle`, `better-sqlite3` asarUnpack |
@@ -139,6 +148,8 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 
 All audit items are closed on branch `fix/phase1-security`:
 - Phase 1 (`test/security.test.ts`): report cost/supplier leaks, owner-PIN brute force, cashier exchange rate, v120 test dates, draft ownership.
+- Auto cloud backup (`test/auto-backup.test.ts`): state transitions, debounce + single-flight, offline retry, locked session,
+  no automatic restore at start-up, manual cloud restore (owner only, safety first).
 - Lifecycle audit (`test/lifecycle.test.ts`): CRUD + cancel + restore for every module; added voucher/clearing/expense
   cancellation (migration 0003), customer delete, inactive-product sale guard, real-date validation, visible restore/upload and
   held-delete errors; a real v1.2.2 (0000–0001) database upgrades to 0003 with every record and balance intact.

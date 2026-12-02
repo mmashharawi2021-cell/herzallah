@@ -1,7 +1,7 @@
 # HANDOVER — Herzallah POS v1.2.1 (complete, 2026-11-30)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **197 tests pass across 21 test files and typecheck is clean (2026-12-02, branch `fix/phase1-security`; desktop build / NSIS packaging not re-run since v1.2.1).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues.
+where it lives, how it behaves, and exactly what is left. **205 tests pass across 22 test files and typecheck is clean (2026-12-02, branch `fix/phase1-security`; desktop build / NSIS packaging not re-run since v1.2.1).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -100,6 +100,8 @@ GET  /api/settings · PUT /api/settings/profile|security|backup
 POST /api/settings/users · PATCH /api/settings/users/:id
 POST /api/settings/payment-methods · PATCH /api/settings/payment-methods/:id · PUT /api/settings/currencies
 GET|POST /api/backups · POST /api/backups/sync · POST /api/backups/:id/restore · POST /api/backups/restore-upload
+GET /api/backup/sync-status · POST /api/backup/sync-now   (any user; header save icon)
+GET /api/backup/cloud · POST /api/backup/cloud/restore {name, passphrase, confirm: true}   (owner; manual only)
 POST /api/demo/reset
 ```
 Errors: 400 `BusinessError`, 401 `auth.required`, 403 `auth.forbidden` or `auth.owner_required` (+`actions`).
