@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -12,6 +12,9 @@ import {
 import {
   formatShekel,
   getSmartInvoiceAIPrompt,
+  mulDivRound,
+  normalizeArabic,
+  parseShekel,
   matchSmartInvoiceItem,
   matchSupplier,
   parseSmartInvoiceJson,
@@ -63,7 +66,28 @@ interface ReviewItem {
   unlinked?: boolean;
 }
 
+/** The matched unit holds a different number of pieces than the invoice says (stock and cost would be off). */
+const unitMismatch = (it: ReviewItem) => !!it.matched && it.original.packSize !== undefined && it.matched.factor !== it.original.packSize;
+
 const toText = (a: number) => formatShekel(a).replace(/,/g, '');
+
+/** Shekels typed/parsed as a number → exact agorot (no float ×100). More than 2 decimals is an error. */
+function toAgorot(shekels: number, label: string): number {
+  try {
+    return parseShekel(String(shekels));
+  } catch {
+    throw new Error(`${label}: المبلغ ${shekels} غير صالح (خانتان عشريتان كحد أقصى)`);
+  }
+}
+const safeAgorot = (shekels: number) => { try { return parseShekel(String(shekels)); } catch { return 0; } };
+/** Line total in agorot for a qty with up to 3 decimals, half-up — the same rule as the server's fractional lines. */
+const lineAgorot = (unitPriceAgorot: number, qty: number) => mulDivRound(unitPriceAgorot, Math.round(qty * 1000), 1000);
+
+/** Local YYYY-MM-DD (toISOString is UTC: after midnight in Gaza it would still be yesterday). */
+function localToday(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 export function SmartPurchaseImportModal({
   onClose,
@@ -83,6 +107,8 @@ export function SmartPurchaseImportModal({
   const [invoiceNo, setInvoiceNo] = useState('');
   const [invoiceDate, setInvoiceDate] = useState('');
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+  /** Products created by an earlier confirm attempt that failed later on (review key → product id): reused on retry. */
+  const createdProducts = useRef(new Map<string, number>());
 
   const handleCopyPrompt = async () => {
     try {
@@ -111,7 +137,7 @@ export function SmartPurchaseImportModal({
       }
       setSupplierPhone(payload.supplierPhone || '');
       setInvoiceNo(payload.invoiceNumber || '');
-      setInvoiceDate(payload.invoiceDate || new Date().toISOString().slice(0, 10));
+      setInvoiceDate(payload.invoiceDate || localToday());
 
       // Fetch all products to match items
       const products = await api<ProductRow[]>('/api/products');
@@ -239,9 +265,19 @@ export function SmartPurchaseImportModal({
 
       for (const reviewItem of reviewItems) {
         let item = reviewItem;
-        if (!item.matched && !item.unlinked) {
+        const createdId = createdProducts.current.get(item.key);
+        const created = createdId ? currentProducts.find((p) => p.id === createdId) : undefined;
+        if (!item.matched && created) {
+          const unit = created.units.find((u) => u.isDefaultPurchase) ?? created.units[created.units.length - 1]!;
+          item = { ...item, matched: { product: created, unitId: unit.id, factor: unit.factor, matchedBy: 'code' } };
+        } else if (!item.matched && !item.unlinked) {
+          // barcode / code, or the same normalized name (a product without a code created by a failed attempt)
           const again = matchSmartInvoiceItem(item.original, currentProducts);
-          if (again && (again.matchedBy === 'barcode' || again.matchedBy === 'code')) {
+          const sameName = currentProducts.find((p) => normalizeArabic(p.name) === normalizeArabic(item.name.trim()));
+          if (sameName && !(again && (again.matchedBy === 'barcode' || again.matchedBy === 'code'))) {
+            const unit = sameName.units.find((u) => u.factor === item.packSize) ?? sameName.units.find((u) => u.isDefaultPurchase) ?? sameName.units[sameName.units.length - 1]!;
+            item = { ...item, matched: { product: sameName, unitId: unit.id, factor: unit.factor, matchedBy: 'exact_name' } };
+          } else if (again && (again.matchedBy === 'barcode' || again.matchedBy === 'code')) {
             item = {
               ...item,
               matched: { product: again.product, unitId: again.unit.id, factor: again.unit.factor, matchedBy: again.matchedBy },
@@ -251,10 +287,10 @@ export function SmartPurchaseImportModal({
         let productDetail: ProductDetail;
         let selectedUnitId: number;
 
-        const unitCostAgorot = Math.round(item.unitPrice * 100);
+        const unitCostAgorot = toAgorot(item.unitPrice, `${item.name} — سعر الشراء`);
         const packSize = Math.max(1, Math.round(item.packSize));
-        const baseCostAgorot = Math.round(unitCostAgorot / packSize);
-        const retailBaseAgorot = Math.round(item.retailPrice * 100);
+        const baseCostAgorot = mulDivRound(unitCostAgorot, 1, packSize);
+        const retailBaseAgorot = toAgorot(item.retailPrice, `${item.name} — سعر البيع`);
 
         if (item.matched) {
           // Existing product
@@ -269,7 +305,6 @@ export function SmartPurchaseImportModal({
               priceRetail: retailBaseAgorot,
               priceWholesale: retailBaseAgorot,
               priceSuperWholesale: retailBaseAgorot,
-              priceCost: baseCostAgorot,
               barcodes: item.original.code && packSize === 1 ? [item.original.code] : [],
               isDefaultSale: true,
               isDefaultPurchase: packSize === 1,
@@ -283,7 +318,6 @@ export function SmartPurchaseImportModal({
               priceRetail: retailBaseAgorot * packSize,
               priceWholesale: retailBaseAgorot * packSize,
               priceSuperWholesale: retailBaseAgorot * packSize,
-              priceCost: unitCostAgorot,
               barcodes: item.original.code ? [item.original.code] : [],
               isDefaultSale: false,
               isDefaultPurchase: true,
@@ -300,6 +334,7 @@ export function SmartPurchaseImportModal({
             },
           });
 
+          createdProducts.current.set(item.key, created.productId);
           productDetail = await api<ProductDetail>(`/api/products/${created.productId}`);
           const defaultUnit = productDetail.units.find((u) => u.isDefaultPurchase) ?? productDetail.units[productDetail.units.length - 1]!;
           selectedUnitId = defaultUnit.id;
@@ -319,7 +354,7 @@ export function SmartPurchaseImportModal({
       onImport({
         supplierId: String(finalSupplierId),
         invoiceNo: invoiceNo.trim(),
-        date: invoiceDate || new Date().toISOString().slice(0, 10),
+        date: invoiceDate || localToday(),
         lines,
       });
 
@@ -336,7 +371,7 @@ export function SmartPurchaseImportModal({
   };
 
   const totalInvoiceCost = reviewItems.reduce(
-    (sum, it) => sum + (it.isBonus ? 0 : it.unitPrice * it.qty),
+    (sum, it) => sum + (it.isBonus ? 0 : lineAgorot(safeAgorot(it.unitPrice), it.qty)),
     0
   );
   const matchedCount = reviewItems.filter((it) => it.matched).length;
@@ -488,7 +523,7 @@ export function SmartPurchaseImportModal({
               <span className="text-cyan-200">أصناف جديدة: <b>{newCount}</b></span>
             </div>
             <div className="text-base font-bold">
-              إجمالي المشتريات: <b className="num text-xl">{shekel(Math.round(totalInvoiceCost * 100))}</b>
+              إجمالي المشتريات: <b className="num text-xl">{shekel(totalInvoiceCost)}</b>
             </div>
           </div>
 
@@ -510,7 +545,7 @@ export function SmartPurchaseImportModal({
               </thead>
               <tbody className="divide-y divide-border">
                 {reviewItems.map((item) => {
-                  const lineTotal = item.isBonus ? 0 : item.unitPrice * item.qty;
+                  const lineTotal = item.isBonus ? 0 : lineAgorot(safeAgorot(item.unitPrice), item.qty);
                   const isNew = !item.matched;
                   return (
                     <tr
@@ -527,6 +562,12 @@ export function SmartPurchaseImportModal({
                               <Badge tone="primary">مطابق</Badge>
                             ) : (
                               <Badge tone="warn">مطابق بالاسم — تأكد</Badge>
+                            )}
+                            {unitMismatch(item) && (
+                              <span role="alert" className="flex items-center gap-1 rounded bg-warn-bg px-1.5 py-0.5 text-xs font-bold text-warn">
+                                <AlertCircle className="size-3.5" />
+                                الفاتورة: {item.original.packSize} حبة بالوحدة، والوحدة المختارة {item.matched.factor} — اختر الوحدة الصحيحة
+                              </span>
                             )}
                             <button
                               type="button"
@@ -641,7 +682,7 @@ export function SmartPurchaseImportModal({
                       </td>
 
                       <td className="px-3 py-2.5">
-                        <span className="font-bold num">{shekel(Math.round(lineTotal * 100))}</span>
+                        <span className="font-bold num">{shekel(lineTotal)}</span>
                       </td>
                     </tr>
                   );
