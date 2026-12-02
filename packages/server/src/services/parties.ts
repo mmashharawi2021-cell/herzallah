@@ -148,6 +148,36 @@ export function deleteSupplier(db: DbLike, id: number, userId: number) {
   });
 }
 
+/**
+ * Deletes a customer created by mistake: only when it never had a document (invoice, return, voucher, clearing,
+ * held/draft invoice, ledger movement) and no opening balance. The walk-in customer is never deleted.
+ */
+export function deleteCustomer(db: DbLike, id: number, userId: number) {
+  db.transaction((tx) => {
+    const c = tx.get<{ name: string; phone: string | null; openingBalance: number; isWalkIn: number } | undefined>(
+      sql`SELECT name, phone, opening_balance AS openingBalance, is_walk_in AS isWalkIn FROM customers WHERE id = ${id}`);
+    if (!c) throw new BusinessError('العميل غير موجود', 'customer.not_found');
+    if (c.isWalkIn) throw new BusinessError('لا يمكن حذف الزبون النقدي', 'customer.walk_in');
+    const used = tx.get<{ n: number }>(sql`
+      SELECT (SELECT COUNT(*) FROM sales_invoices WHERE customer_id = ${id})
+           + (SELECT COUNT(*) FROM sales_returns WHERE customer_id = ${id})
+           + (SELECT COUNT(*) FROM clearing_vouchers WHERE customer_id = ${id})
+           + (SELECT COUNT(*) FROM vouchers WHERE party_type = 'customer' AND party_id = ${id})
+           + (SELECT COUNT(*) FROM party_ledger WHERE party_type = 'customer' AND party_id = ${id} AND doc_type <> 'opening') AS n`)!.n;
+    if (used > 0) {
+      throw new BusinessError(`لا يمكن حذف العميل «${c.name}» لأن عليه حركات (فواتير أو سندات أو فواتير معلقة). يمكنك تعطيله بدلاً من الحذف.`, 'customer.has_activity');
+    }
+    const opening = tx.get<{ n: number }>(sql`
+      SELECT COALESCE(SUM(ABS(debit - credit)), 0) AS n FROM party_ledger WHERE party_type = 'customer' AND party_id = ${id}`)!.n;
+    if (c.openingBalance !== 0 || opening !== 0) {
+      throw new BusinessError(`لا يمكن حذف العميل «${c.name}» لأن له رصيداً افتتاحياً. صفّر الرصيد الافتتاحي أولاً ثم احذفه.`, 'customer.has_balance');
+    }
+    tx.run(sql`DELETE FROM party_ledger WHERE party_type = 'customer' AND party_id = ${id}`);
+    tx.delete(customers).where(eq(customers.id, id)).run();
+    tx.insert(auditLog).values({ userId, action: 'customer.delete', entity: 'customer', entityId: id, before: { name: c.name, phone: c.phone } }).run();
+  });
+}
+
 /** Suppliers with balance (positive = the shop owes them). */
 export function listSuppliers(db: DbLike, opts: { q?: string; includeInactive?: boolean } = {}) {
   const rows = db.all<{ id: number; name: string; nameNormalized: string; phone: string | null; address: string | null; active: number; openingBalance: number; balance: number; notes: string | null }>(sql`
@@ -182,6 +212,7 @@ export const DOC_LABELS: Record<string, string> = {
   opening: 'رصيد افتتاحي', sale: 'فاتورة مبيعات', sale_payment: 'دفعة على فاتورة', sale_return: 'مرتجع مبيعات', return_refund: 'رد مبلغ مرتجع',
   sale_void: 'إلغاء فاتورة', sale_void_refund: 'رد مدفوع فاتورة ملغاة', receipt: 'سند قبض', payment: 'سند صرف', purchase: 'فاتورة شراء',
   purchase_payment: 'دفعة على فاتورة شراء', purchase_return: 'مرتجع مشتريات', purchase_return_refund: 'استرداد مرتجع مشتريات', clearing: 'سند مقاصة',
+  receipt_void: 'إلغاء سند قبض', payment_void: 'إلغاء سند صرف', clearing_void: 'إلغاء سند مقاصة',
 };
 
 export interface StatementRow {
@@ -190,6 +221,10 @@ export interface StatementRow {
   docType: string;
   label: string;
   docNumber: number | null;
+  /** The ledger document id (voucher / clearing id for those rows) — lets the owner open or cancel it. */
+  docId: number | null;
+  /** For voucher and clearing rows: whether the document is still posted or was cancelled. */
+  docStatus: 'posted' | 'voided' | null;
   description: string | null;
   debit: Agorot;
   credit: Agorot;
@@ -209,14 +244,18 @@ export function getStatement(db: DbLike, partyType: 'customer' | 'supplier', par
   const before = db.get<{ v: number | null }>(sql`
     SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND date < ${from}`).v ?? 0;
   const rows = db.all<Omit<StatementRow, 'label' | 'balance'>>(sql`
-    SELECT l.id, l.date, l.doc_type AS docType, l.description, l.debit, l.credit,
+    SELECT l.id, l.date, l.doc_type AS docType, l.doc_id AS docId, l.description, l.debit, l.credit,
+      CASE
+        WHEN l.doc_type IN ('receipt', 'payment', 'receipt_void', 'payment_void') THEN (SELECT status FROM vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('clearing', 'clearing_void') THEN (SELECT status FROM clearing_vouchers WHERE id = l.doc_id)
+      END AS docStatus,
       CASE
         WHEN l.doc_type IN ('sale', 'sale_payment', 'sale_void', 'sale_void_refund') THEN (SELECT number FROM sales_invoices WHERE id = l.doc_id)
         WHEN l.doc_type IN ('sale_return', 'return_refund') THEN (SELECT number FROM sales_returns WHERE id = l.doc_id)
-        WHEN l.doc_type IN ('receipt', 'payment') THEN (SELECT number FROM vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('receipt', 'payment', 'receipt_void', 'payment_void') THEN (SELECT number FROM vouchers WHERE id = l.doc_id)
         WHEN l.doc_type IN ('purchase', 'purchase_payment') THEN (SELECT number FROM purchase_invoices WHERE id = l.doc_id)
         WHEN l.doc_type IN ('purchase_return', 'purchase_return_refund') THEN (SELECT number FROM purchase_returns WHERE id = l.doc_id)
-        WHEN l.doc_type = 'clearing' THEN (SELECT number FROM clearing_vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('clearing', 'clearing_void') THEN (SELECT number FROM clearing_vouchers WHERE id = l.doc_id)
       END AS docNumber
     FROM party_ledger l
     WHERE l.party_type = ${partyType} AND l.party_id = ${partyId} AND l.date >= ${from} AND l.date <= ${to}

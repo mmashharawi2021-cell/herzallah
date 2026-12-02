@@ -1,16 +1,16 @@
-import { useQuery } from '@tanstack/react-query';
-import { ArrowLeftRight, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, Search } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, Search } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/controls';
 import { Card } from '@/components/ui/card';
 import { ErrorText, Input } from '@/components/ui/field';
-import { api, downloadFile } from '@/lib/api';
+import { api, ApiError, downloadFile } from '@/lib/api';
 import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
 import { printDoc, savePdf, statementHtml } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
-import type { Customer, ShopInfo, Statement, Supplier } from '@/lib/types';
+import type { Customer, ShopInfo, Statement, StatementRow, Supplier } from '@/lib/types';
 import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -97,6 +97,22 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
   const st = useQuery({ queryKey: ['statement', kind, party.id, from, to], queryFn: () => api<Statement>(`${url}?from=${from}&to=${to}`) });
   const printStatement = () => st.data && printDoc(statementHtml(st.data, shop.data?.shop ?? null));
   const saveStatement = () => st.data && savePdf(statementHtml(st.data, shop.data?.shop ?? null), `كشف-حساب-${party.name}-${from}-${to}.pdf`);
+  const qc = useQueryClient();
+  const [cancelling, setCancelling] = useState<number | null>(null);
+  /** Owner: cancel a receipt / payment / clearing voucher (reversing entries, the voucher stays as «ملغى»). */
+  const cancelDoc = async (r: StatementRow) => {
+    if (!r.docId || !window.confirm(`إلغاء ${r.label} رقم ${r.docNumber ?? ''}؟ سيتم تسجيل قيد عكسي في يوم اليوم.`)) return;
+    setError(undefined);
+    setCancelling(r.id);
+    try {
+      await api(r.docType === 'clearing' ? `/api/vouchers/clearing/${r.docId}/void` : `/api/vouchers/${r.docId}/void`, { body: {} });
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'تعذر إلغاء السند');
+    } finally {
+      setCancelling(null);
+    }
+  };
   const copyStatement = () => st.data && copyWhatsAppCard({shopName:shop.data?.shop?.name??'حرز الله',logo:shop.data?.shop?.logo,partyName:party.name,document:`كشف حساب من ${from} إلى ${to}`,previousBalance:st.data.openingBalance,amount:Math.abs(st.data.totalDebit-st.data.totalCredit),currentBalance:st.data.closingBalance});
 
   return (
@@ -149,7 +165,14 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
               {st.data.rows.map((r) => (
                 <tr key={r.id} className="border-b border-border">
                   <td className="px-4 py-2"><span className="num">{dateText(r.date)}</span></td>
-                  <td className="px-3 py-2 font-bold">{r.label}</td>
+                  <td className="px-3 py-2 font-bold">
+                    <span className="flex flex-wrap items-center gap-2">{r.label}
+                      {r.docStatus === 'voided' && ['receipt', 'payment', 'clearing'].includes(r.docType) && <Badge tone="danger">ملغى</Badge>}
+                      {isOwner && r.docStatus === 'posted' && ['receipt', 'payment', 'clearing'].includes(r.docType) && (
+                        <Button variant="ghost" className="h-8 px-2 text-sm text-danger" disabled={cancelling === r.id} onClick={() => void cancelDoc(r)}><Ban className="size-4" /> إلغاء</Button>
+                      )}
+                    </span>
+                  </td>
                   <td className="px-3 py-2"><span className="num">{r.docNumber ?? ''}</span></td>
                   <td className="px-3 py-2 text-muted">{r.description}</td>
                   <td className="px-3 py-2"><span className="num">{r.debit ? shekel(r.debit) : ''}</span></td>

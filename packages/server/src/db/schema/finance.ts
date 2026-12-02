@@ -29,6 +29,8 @@ export const expenses = sqliteTable(
       .notNull()
       .references(() => users.id),
     notes: text('notes'),
+    /** A voided expense stays (numbering, audit); its money came back to the box through an expense_void cash row. */
+    status: text('status', { enum: ['posted', 'voided'] }).notNull().default('posted'),
     createdAt: createdAt(),
   },
   (t) => [index('expenses_date_idx').on(t.date), check('expenses_amount_chk', sql`${t.amount} > 0`)],

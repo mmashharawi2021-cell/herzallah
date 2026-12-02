@@ -18,10 +18,15 @@ const TYPES: Record<string, string> = {
   payment: 'سند صرف', purchase: 'شراء', purchase_return: 'مرتجع شراء', expense: 'مصروف',
   transfer: 'تحويل بين الصناديق', owner_deposit: 'إيداع المالك', owner_withdrawal: 'سحب المالك',
   opening_float: 'عهدة افتتاحية',
+  receipt_void: 'إلغاء سند قبض', payment_void: 'إلغاء سند صرف', expense_void: 'إلغاء مصروف',
   admin: 'حركة إدارية',
 };
 /** Supplier-related movements arrive masked as `admin` in a cashier session (amount only, no supplier details). */
-const SUPPLIER_TYPES = ['purchase', 'purchase_return', 'payment'];
+const SUPPLIER_TYPES = ['purchase', 'purchase_return', 'payment', 'payment_void'];
+/** Documents the owner can cancel from the movement card (reversing entries; the document stays as «ملغى»). */
+const CANCELLABLE: Record<string, (docId: number) => string> = {
+  receipt: (id) => `/api/vouchers/${id}/void`, payment: (id) => `/api/vouchers/${id}/void`, expense: (id) => `/api/expenses/${id}/void`,
+};
 const typeLabel = (m: { type: string; direction: string }) =>
   m.type === 'admin' ? (m.direction === 'in' ? 'قبض إداري في الصندوق' : 'صرف إداري من الصندوق') : TYPES[m.type] ?? 'حركة صندوق';
 type Operation = 'expense' | 'transfer' | 'owner_deposit' | 'owner_withdrawal';
@@ -31,6 +36,8 @@ type Movement = {
   direction: 'in' | 'out'; currency: Currency; amount: number; ilsAmount: number; rateMicro: number;
   createdAt: number; userName: string; reference: string | null; documentNumber: number | null;
   category: string | null; expenseNotes: string | null; transferNotes: string | null;
+  /** receipt / payment / expense rows: 'posted' or 'voided'. */
+  status?: string | null;
 };
 
 function Select(props: ComponentProps<'select'>) {
@@ -158,6 +165,12 @@ export function CashScreen() {
   const [typeFilter, setTypeFilter] = useState('');
   const [selected, setSelected] = useState<Movement>();
   const [toast, setToast] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string>();
+  const cancelDoc = useMutation({
+    mutationFn: (m: Movement) => api(CANCELLABLE[m.type]!(m.docId!), { body: {} }),
+    onSuccess: () => { setSelected(undefined); void qc.invalidateQueries(); },
+    onError: (e) => setCancelError(e instanceof ApiError ? e.message : 'تعذر إلغاء المستند'),
+  });
   const today = session.data;
   const rows = (movements.data ?? []).filter((m) => (!boxFilter || m.methodId === Number(boxFilter)) && (!typeFilter || m.type === typeFilter));
 
@@ -173,8 +186,8 @@ export function CashScreen() {
       .filter((b) => b.kind === 'electronic')
       .map((b) => ({ name: b.name, amount: b.incoming }));
     const dailyExpenses = (movements.data ?? [])
-      .filter((m) => m.type === 'expense')
-      .reduce((sum, m) => sum + m.ilsAmount, 0);
+      .filter((m) => m.type === 'expense' || m.type === 'expense_void')
+      .reduce((sum, m) => sum + (m.type === 'expense' ? m.ilsAmount : -m.ilsAmount), 0);
 
     return {
       shopName: shop.data?.shop?.name ?? 'حرز الله - عالم النظافة',
@@ -280,9 +293,10 @@ export function CashScreen() {
       setClosing(false);
       void qc.invalidateQueries();
     }} />}
-    {selected && <Dialog open title={<>{typeLabel(selected)}<span className="num">{documentNumber(selected)}</span></>}
-      onOpenChange={(open) => !open && setSelected(undefined)}>
+    {selected && <Dialog open title={<>{typeLabel(selected)}{' '}<span className="num">{documentNumber(selected)}</span></>}
+      onOpenChange={(open) => { if (!open) { setSelected(undefined); setCancelError(undefined); } }}>
       <div className="space-y-2">
+        {selected.status === 'voided' && <p className="rounded-lg bg-danger/10 px-3 py-2 font-bold text-danger">هذا المستند ملغى</p>}
         {selected.category && <p>{selected.category}</p>}
         {movements.data?.filter((m) => m.type === selected.type && m.docId === selected.docId).map((m) =>
           <div key={m.id} className="flex justify-between gap-3 border-b border-border py-2">
@@ -291,6 +305,14 @@ export function CashScreen() {
           </div>)}
         {(selected.expenseNotes || selected.transferNotes || selected.reference) &&
           <p className="wrap-break-word">{selected.expenseNotes || selected.transferNotes || selected.reference}</p>}
+        {cancelError && <p role="alert" className="rounded-lg bg-warn-bg p-3 text-warn">{cancelError}</p>}
+        {user?.role === 'owner' && selected.docId !== null && selected.status === 'posted' && CANCELLABLE[selected.type] && (
+          <div className="flex justify-end pt-2">
+            <Button variant="danger" disabled={cancelDoc.isPending} onClick={() => {
+              if (window.confirm('إلغاء هذا المستند؟ سيُسجَّل قيد عكسي في صناديق اليوم ويبقى المستند برقمه بحالة «ملغى».')) cancelDoc.mutate(selected);
+            }}>إلغاء المستند</Button>
+          </div>
+        )}
       </div>
     </Dialog>}
   </div>;

@@ -9,12 +9,13 @@ import {
 import { postTransfer } from '../services/box-transfers';
 import { requireOpenSession } from '../services/cash';
 import { postExpense } from '../services/finance';
+import { voidExpense } from '../services/voids';
 import { requireOwner } from './catalog-routes';
 
 const positive = z.number().int().positive();
 const notes = z.string().trim().max(500).optional();
 /** Box movements that reveal supplier dealings (purchase cost, supplier payments). A cashier sees them as neutral "admin" rows. */
-export const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment'];
+export const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment', 'payment_void'];
 export const MASKED_CASH_TYPE = 'admin';
 const movementFilter = z.object({ methodId: z.coerce.number().int().positive().optional(), type: z.string().max(40).optional() });
 
@@ -30,6 +31,12 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
       notes, ownerPin: z.string().min(1).max(12).optional(),
     }).parse(req.body);
     return postExpense(db, { ...body, userId: req.user!.id });
+  });
+  app.post('/api/expenses/:id/void', (req) => {
+    requireOwner(req);
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    const { reason } = z.object({ reason: z.string().trim().max(200).optional() }).parse(req.body ?? {});
+    return voidExpense(db, { expenseId: id, userId: req.user!.id, reason });
   });
   app.post('/api/box-transfers', (req) => {
     const body = z.object({
@@ -54,6 +61,7 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
       rateMicro: m.exchangeRateMicro, createdAt: m.createdAt, userName: users.name, reference: m.reference,
       expenseNumber: expenses.number, transferNumber: boxTransfers.number, category: expenseCategories.name,
       expenseNotes: expenses.notes, transferNotes: boxTransfers.notes,
+      status: sql<string | null>`coalesce(${expenses.status}, ${vouchers.status})`,
       documentNumber: sql<number | null>`coalesce(
         ${expenses.number}, ${boxTransfers.number}, ${salesInvoices.number}, ${salesReturns.number},
         ${vouchers.number}, ${purchaseInvoices.number}, ${purchaseReturns.number}
@@ -61,13 +69,13 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
     }).from(m)
       .innerJoin(paymentMethods, eq(paymentMethods.id, m.paymentMethodId))
       .innerJoin(users, eq(users.id, m.userId))
-      .leftJoin(expenses, and(eq(m.docType, 'expense'), eq(expenses.id, m.docId)))
+      .leftJoin(expenses, and(inArray(m.docType, ['expense', 'expense_void']), eq(expenses.id, m.docId)))
       .leftJoin(expenseCategories, eq(expenses.categoryId, expenseCategories.id))
       .leftJoin(boxTransfers, and(eq(boxTransfers.id, m.docId),
         inArray(m.docType, ['transfer', 'owner_deposit', 'owner_withdrawal'])))
       .leftJoin(salesInvoices, and(inArray(m.docType, ['sale', 'sale_void']), eq(salesInvoices.id, m.docId)))
       .leftJoin(salesReturns, and(eq(m.docType, 'sale_return'), eq(salesReturns.id, m.docId)))
-      .leftJoin(vouchers, and(inArray(m.docType, ['receipt', 'payment']), eq(vouchers.id, m.docId)))
+      .leftJoin(vouchers, and(inArray(m.docType, ['receipt', 'payment', 'receipt_void', 'payment_void']), eq(vouchers.id, m.docId)))
       .leftJoin(purchaseInvoices, and(eq(m.docType, 'purchase'), eq(purchaseInvoices.id, m.docId)))
       .leftJoin(purchaseReturns, and(eq(m.docType, 'purchase_return'), eq(purchaseReturns.id, m.docId)))
       .where(and(eq(m.sessionId, session.id),

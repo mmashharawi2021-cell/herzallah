@@ -148,11 +148,12 @@ export interface VoucherDetail {
   balanceAfter: Agorot | null;
   user: string;
   notes: string | null;
+  status: 'posted' | 'voided';
 }
 
 export function getVoucherDetail(db: DbLike, id: number): VoucherDetail {
-  const v = db.get<{ id: number; type: 'receipt' | 'payment'; number: number; date: string; createdAt: number; partyType: 'customer' | 'supplier' | null; partyId: number | null; amountIls: number; user: string; notes: string | null } | undefined>(sql`
-    SELECT v.id, v.type, v.number, v.date, v.created_at AS createdAt, v.party_type AS partyType, v.party_id AS partyId, v.amount_ils AS amountIls, u.name AS user, v.notes
+  const v = db.get<{ id: number; type: 'receipt' | 'payment'; number: number; date: string; createdAt: number; partyType: 'customer' | 'supplier' | null; partyId: number | null; amountIls: number; user: string; notes: string | null; status: 'posted' | 'voided' } | undefined>(sql`
+    SELECT v.id, v.type, v.number, v.date, v.created_at AS createdAt, v.party_type AS partyType, v.party_id AS partyId, v.amount_ils AS amountIls, u.name AS user, v.notes, v.status
     FROM vouchers v JOIN users u ON u.id = v.user_id WHERE v.id = ${id}`);
   if (!v) throw new BusinessError('السند غير موجود', 'voucher.not_found');
   const party = v.partyType && v.partyId
@@ -176,16 +177,17 @@ export interface ClearingDetail {
   supplier: { id: number; name: string; balanceAfter: Agorot };
   user: string;
   notes: string | null;
+  status: 'posted' | 'voided';
 }
 
 export function getClearingDetail(db: DbLike, id: number): ClearingDetail {
-  const c = db.get<{ id: number; number: number; date: string; createdAt: number; amount: number; reference: string | null; customerId: number; customerName: string; supplierId: number; supplierName: string; user: string; notes: string | null } | undefined>(sql`
+  const c = db.get<{ id: number; number: number; date: string; createdAt: number; amount: number; reference: string | null; customerId: number; customerName: string; supplierId: number; supplierName: string; user: string; notes: string | null; status: 'posted' | 'voided' } | undefined>(sql`
     SELECT cv.id, cv.number, cv.date, cv.created_at AS createdAt, cv.amount, cv.reference, cv.customer_id AS customerId, c.name AS customerName,
-      cv.supplier_id AS supplierId, s.name AS supplierName, u.name AS user, cv.notes
+      cv.supplier_id AS supplierId, s.name AS supplierName, u.name AS user, cv.notes, cv.status
     FROM clearing_vouchers cv JOIN customers c ON c.id = cv.customer_id JOIN suppliers s ON s.id = cv.supplier_id JOIN users u ON u.id = cv.user_id WHERE cv.id = ${id}`);
   if (!c) throw new BusinessError('سند المقاصة غير موجود', 'clearing.not_found');
   return {
-    id: c.id, number: c.number, date: c.date, createdAt: c.createdAt, amount: c.amount, reference: c.reference, user: c.user, notes: c.notes,
+    id: c.id, number: c.number, date: c.date, createdAt: c.createdAt, amount: c.amount, reference: c.reference, user: c.user, notes: c.notes, status: c.status,
     customer: { id: c.customerId, name: c.customerName, balanceAfter: balanceAfter(db, 'customer', c.customerId, 'clearing', id) },
     supplier: { id: c.supplierId, name: c.supplierName, balanceAfter: balanceAfter(db, 'supplier', c.supplierId, 'clearing', id) },
   };

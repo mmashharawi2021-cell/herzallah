@@ -110,7 +110,7 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today
   const cogs = db.get<{ v: number | null }>(sql`
     SELECT SUM(it.cogs) AS v FROM sales_invoice_items it JOIN sales_invoices i ON i.id = it.invoice_id
     WHERE i.status = 'posted' AND i.posted_at >= ${from} AND i.posted_at < ${to}`).v ?? 0;
-  const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) AS v FROM expenses WHERE date = ${date}`).v ?? 0;
+  const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) AS v FROM expenses WHERE date = ${date} AND status = 'posted'`).v ?? 0;
   // cost_variance movements carry value = −variance: negative value = extra cost (loss).
   const costVariance = -(db.get<{ v: number | null }>(sql`
     SELECT SUM(value) AS v FROM stock_movements WHERE type = 'cost_variance' AND created_at >= ${from} AND created_at < ${to}`).v ?? 0);

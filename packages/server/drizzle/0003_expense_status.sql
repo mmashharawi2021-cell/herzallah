@@ -1,0 +1,1 @@
+ALTER TABLE `expenses` ADD `status` text DEFAULT 'posted' NOT NULL;

@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isoDate } from './validation';
 import type { Db } from '../db/client';
 import { exportStatement } from '../services/excel';
 import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
-import { createCustomer, createSupplier, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
+import { createCustomer, createSupplier, deleteCustomer, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
+import { voidClearing, voidVoucher } from '../services/voids';
 import {
   clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
   savePurchaseFormDraft,
@@ -13,7 +15,7 @@ import { requireOwner } from './catalog-routes';
 
 const id = z.object({ id: z.coerce.number().int() });
 const money = z.number().int();
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const date = isoDate;
 const payments = z.array(z.object({
   methodId: z.number().int(), amount: z.number().int().positive(), rateMicro: z.number().int().positive().optional(), reference: z.string().max(60).optional(),
 })).max(10);
@@ -40,6 +42,11 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   r.put('/api/customers/:id', async (req) => {
     requireOwner(req);
     updateCustomer(db, id.parse(req.params).id, { ...customerBody.parse(req.body), userId: req.user!.id });
+    return { ok: true };
+  });
+  r.delete('/api/customers/:id', async (req) => {
+    requireOwner(req);
+    deleteCustomer(db, id.parse(req.params).id, req.user!.id);
     return { ok: true };
   });
   r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
@@ -108,6 +115,19 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     return getClearingDetail(db, c.id);
   });
   r.get('/api/vouchers/clearing/:id', async (req) => getClearingDetail(db, id.parse(req.params).id));
+
+  // ---- cancelling (owner): reversing entries in today's day, the document stays with status 'voided'
+  const reason = z.object({ reason: z.string().trim().max(200).optional() });
+  r.post('/api/vouchers/:id/void', async (req) => {
+    requireOwner(req);
+    const v = voidVoucher(db, { voucherId: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    return getVoucherDetail(db, v.id);
+  });
+  r.post('/api/vouchers/clearing/:id/void', async (req) => {
+    requireOwner(req);
+    const c = voidClearing(db, { clearingId: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    return getClearingDetail(db, c.id);
+  });
 
   // ---- purchases (owner)
   r.get('/api/purchases', async (req) => {

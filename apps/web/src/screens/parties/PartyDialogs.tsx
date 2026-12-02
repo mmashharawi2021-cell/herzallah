@@ -73,12 +73,12 @@ export function PartyFormDialog({ kind, party, onClose, onSaved, onDeleted }: { 
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const remove = useMutation({
-    mutationFn: () => api(`/api/suppliers/${party!.id}`, { method: 'DELETE' }),
+    mutationFn: () => api(`/api/${kind === 'customer' ? 'customers' : 'suppliers'}/${party!.id}`, { method: 'DELETE' }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['suppliers'] });
+      void qc.invalidateQueries({ queryKey: [kind === 'customer' ? 'customers' : 'suppliers'] });
       onDeleted?.();
     },
-    onError: (e) => { setConfirmDelete(false); setError(msg(e, 'تعذر حذف المورد')); },
+    onError: (e) => { setConfirmDelete(false); setError(msg(e, kind === 'customer' ? 'تعذر حذف العميل' : 'تعذر حذف المورد')); },
   });
 
   const label = kind === 'customer' ? 'عميل' : 'مورد';
@@ -108,12 +108,12 @@ export function PartyFormDialog({ kind, party, onClose, onSaved, onDeleted }: { 
       <div className="mt-4"><ErrorText>{error}</ErrorText></div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          {kind === 'supplier' && party && !confirmDelete && (
+          {party && !party.isWalkIn && !confirmDelete && (
             <Button variant="danger" size="lg" onClick={() => { setError(undefined); setConfirmDelete(true); }}>
-              <Trash2 className="size-5" /> حذف المورد
+              <Trash2 className="size-5" /> حذف {label}
             </Button>
           )}
-          {kind === 'supplier' && party && confirmDelete && (
+          {party && !party.isWalkIn && confirmDelete && (
             <>
               <span className="font-bold text-danger">حذف «{party.name}» نهائياً؟</span>
               <Button variant="danger" size="lg" disabled={remove.isPending} onClick={() => remove.mutate()}>

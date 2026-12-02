@@ -56,7 +56,7 @@ function ownerOnly(role: ReportRole, what: string) {
   if (role !== 'owner') throw new BusinessError(`${what} متاح للمالك فقط`, 'auth.forbidden');
 }
 /** Cash-box document types that reveal what the shop pays suppliers (purchase cost) — never shown to a cashier. */
-const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment'];
+const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment', 'payment_void'];
 function money(key: string, label: string): ReportColumn { return { key, label, type: 'money' }; }
 function qty(key: string, label: string): ReportColumn { return { key, label, type: 'qty' }; }
 
@@ -85,7 +85,7 @@ function profitLoss(db: DbLike, role: ReportRole, options: ReportOptions): Repor
     const netCogs = (s?.cogs ?? 0) - (ret?.restocked ?? 0);
     return { period: p, tier: TIER[tier] ?? tier, sales: s?.sales ?? 0, returns: ret?.returns ?? 0, revenue, cogs: netCogs, grossProfit: revenue - netCogs };
   });
-  const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) v FROM expenses WHERE date>=${r.from} AND date<=${r.to}`).v ?? 0;
+  const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) v FROM expenses WHERE status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0;
   const adjustments = -(db.get<{ v: number | null }>(sql`SELECT SUM(value) v FROM stock_movements WHERE type IN ('damage','count','cost_variance') AND created_at>=${r.fromMs} AND created_at<${r.toMs}`).v ?? 0);
   const totals = rows.reduce((a, x) => ({ sales: a.sales + Number(x.sales), returns: a.returns + Number(x.returns), cogs: a.cogs + Number(x.cogs), grossProfit: a.grossProfit + Number(x.grossProfit) }), { sales: 0, returns: 0, cogs: 0, grossProfit: 0 });
   return base('profit-loss', r, [

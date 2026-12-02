@@ -286,6 +286,9 @@ export interface StatementRow {
   docType: string;
   label: string;
   docNumber: number | null;
+  docId: number | null;
+  /** Voucher / clearing rows: still posted or cancelled. */
+  docStatus: 'posted' | 'voided' | null;
   description: string | null;
   debit: number;
   credit: number;
