@@ -9,3 +9,4 @@ export * from './smart-invoice';
 export * from './ui-zoom';
 export * from './pricing';
 export * from './report-summary';
+export * from './date-text';
