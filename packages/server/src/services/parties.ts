@@ -260,6 +260,7 @@ export function getStatement(db: DbLike, partyType: 'customer' | 'supplier', par
   const party = partyType === 'customer' ? getCustomer(db, partyId) : getSupplier(db, partyId);
   const from = opts.from ?? '0000-01-01';
   const to = opts.to ?? '9999-12-31';
+  if (from > to) throw new BusinessError('فترة كشف الحساب غير صالحة: تاريخ البداية بعد تاريخ النهاية', 'report.range');
   const sign = partyType === 'customer' ? 1 : -1;
   const before = db.get<{ v: number | null }>(sql`
     SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND date < ${from}`).v ?? 0;

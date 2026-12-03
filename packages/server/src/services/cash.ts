@@ -72,12 +72,22 @@ export function openSession(
   });
 }
 
+/** «العملات المفعّلة» from the settings (a missing key = active). */
+function activeCurrencies(db: DbLike): Partial<Record<Currency, boolean>> {
+  const value = db.select().from(settings).where(eq(settings.key, 'currencies')).get()?.value;
+  return value && typeof value === 'object' ? (value as Partial<Record<Currency, boolean>>) : {};
+}
+
 /** Validates payment lines and converts them to ILS. Credit (آجل) is never a payment line — it is the unpaid remainder. */
 export function resolvePayments(db: DbLike, payments: PaymentInput[]): ResolvedPayment[] {
+  const currencies = payments.length > 0 ? activeCurrencies(db) : {};
   return payments.map((p) => {
     const m = db.select().from(paymentMethods).where(eq(paymentMethods.id, p.methodId)).get();
     if (!m || !m.active) throw new BusinessError('طريقة الدفع غير موجودة أو موقوفة', 'payment.method_invalid');
     if (m.kind === 'credit') throw new BusinessError('الآجل ليس دفعة؛ المتبقي يُسجَّل على الحساب تلقائياً', 'payment.credit_line');
+    if (currencies[m.currency as Currency] === false) {
+      throw new BusinessError(`عملة «${m.name}» موقوفة في الإعدادات (العملات)`, 'payment.currency_disabled');
+    }
     if (!Number.isSafeInteger(p.amount) || p.amount <= 0) throw new BusinessError('مبلغ الدفعة يجب أن يكون أكبر من صفر', 'payment.amount');
     const currency = m.currency as Currency;
     let rateMicro = RATE_SCALE;

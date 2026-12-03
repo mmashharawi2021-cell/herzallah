@@ -153,8 +153,8 @@ function inventory(db: DbLike, role: ReportRole, options: ReportOptions): Report
   const rows = raw.map((p) => ({
     code: p.code, name: p.name, quantity: formatQty(p.stockQty, unitsOf(db, p.id)),
     unitCost: p.stockQty > 0 ? Math.round(p.stockValue / p.stockQty) : 0, value: p.stockValue,
-    status: p.stockQty <= p.minStock ? 'تحت الحد' : 'متوفر', lastSale: p.lastSale ?? 'لا توجد مبيعات',
-    expiry: p.expiry && p.expiry <= expiryLimit ? p.expiry : '',
+    status: p.stockQty <= p.minStock ? 'تحت الحد' : 'متوفر', lastSale: p.lastSale ?? null,
+    expiry: p.expiry && p.expiry <= expiryLimit ? p.expiry : null,
   }));
   return base('inventory', r, [{ key: 'code', label: 'الرمز' }, { key: 'name', label: 'الصنف' }, { key: 'quantity', label: 'الكمية' }, money('unitCost', 'تكلفة الوحدة الأساسية'), money('value', 'القيمة'), { key: 'status', label: 'الحالة' }, { key: 'lastSale', label: 'آخر بيع', type: 'date' }, { key: 'expiry', label: 'أقرب صلاحية', type: 'date' }], rows, { summary: { stockValue: rows.reduce((a, x) => a + Number(x.value), 0) } });
 }

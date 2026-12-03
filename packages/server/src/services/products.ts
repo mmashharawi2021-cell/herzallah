@@ -301,7 +301,10 @@ export function deleteProduct(db: DbLike, productId: number, userId: number) {
 /** Loads a unit and checks it belongs to the product. */
 export function loadUnit(db: DbLike, productId: number, unitId: number) {
   const u = db.select().from(productUnits).where(eq(productUnits.id, unitId)).get();
-  if (!u || u.productId !== productId) throw new BusinessError('الوحدة لا تخص هذا الصنف', 'unit.mismatch');
+  if (!u || u.productId !== productId) {
+    if (!db.select({ id: products.id }).from(products).where(eq(products.id, productId)).get()) throw new BusinessError('الصنف غير موجود', 'product.not_found');
+    throw new BusinessError('الوحدة لا تخص هذا الصنف', 'unit.mismatch');
+  }
   if (!u.active) throw new BusinessError(`الوحدة "${u.name}" موقوفة`, 'unit.inactive');
   return u;
 }
@@ -601,6 +604,9 @@ export function toggleQuickPickPin(db: DbLike, productId: number, pinned: boolea
   const row = db.select().from(settings).where(eq(settings.key, 'pos.quick_picks')).get();
   const current: number[] = Array.isArray(row?.value) ? (row.value as number[]) : [];
   let updated: number[];
+  if (pinned && !db.select({ id: products.id }).from(products).where(eq(products.id, productId)).get()) {
+    throw new BusinessError('الصنف غير موجود', 'product.not_found');
+  }
   if (pinned) {
     if (!current.includes(productId)) {
       updated = [...current, productId].slice(0, 16);

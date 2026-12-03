@@ -458,3 +458,43 @@ describe('2.12 documents of a day left open past midnight', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------- 2.13
+describe('2.13 miscellaneous validation', () => {
+  it('a disabled currency is refused in payments', async () => {
+    await ok('owner', 'PUT', '/api/settings/currencies', { active: { ILS: true, USD: false, JOD: true }, rates: {} });
+    expect((await fail('owner', 'POST', '/api/vouchers/receipt', { customerId: customer(), payments: [{ methodId: method('نقدي دولار'), amount: 1000 }] })).code).toBe('payment.currency_disabled');
+  });
+
+  it('quick-pick of an unknown product, statement from > to, unknown purchase product', async () => {
+    expect((await fail('owner', 'POST', '/api/pos/quick-picks/pin', { productId: 999999, pinned: true })).code).toBe('product.not_found');
+    expect((await fail('owner', 'GET', `/api/customers/${customer()}/statement?from=2026-12-10&to=2026-12-01`)).code).toBe('report.range');
+    expect((await fail('owner', 'GET', `/api/suppliers/${supplier()}/statement?from=2026-12-10&to=2026-12-01`)).code).toBe('report.range');
+    const unknown = await fail('owner', 'POST', '/api/purchases', { supplierId: supplier(), lines: [{ productId: 999999, unitId: 1, qty: 1, unitCost: 100 }] });
+    expect(unknown).toMatchObject({ code: 'product.not_found', message: 'الصنف غير موجود' });
+  });
+
+  it('inventory report: no sale yet → lastSale is null', async () => {
+    const pid = await newProduct('صنف لم يُبع');
+    const report = await ok('owner', 'GET', '/api/reports/inventory');
+    const row = report.rows.find((r: { name: string }) => r.name === 'صنف لم يُبع');
+    expect(row.lastSale).toBeNull();
+    expect(pid).toBeGreaterThan(0);
+  });
+
+  it('posting an edit draft of an invoice that was meanwhile voided gives a clear message', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const sale = (await sell('owner', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) }], payments: [{ methodId: cash(), amount: price(unit) }] })).json();
+    const draft = await ok('owner', 'POST', `/api/sales/${sale.id}/edit`);
+    await ok('owner', 'POST', `/api/sales/${sale.id}/void`, {});
+    const res = await fail('owner', 'POST', `/api/drafts/${draft.id}/post`, { payments: [{ methodId: cash(), amount: price(unit) }] });
+    expect(res.code).toBe('draft.stale_edit');
+    expect(res.message).toMatch(/ألغيت|عُدّلت/);
+  });
+
+  it('payment method names are trimmed and bounded', async () => {
+    expect((await call('owner', 'POST', '/api/payment-methods', { name: '   ' })).statusCode).toBe(400);
+    expect((await call('owner', 'POST', '/api/payment-methods', { name: 'x'.repeat(41) })).statusCode).toBe(400);
+    expect((await ok('owner', 'POST', '/api/payment-methods', { name: '  محفظة جديدة  ' })).name).toBe('محفظة جديدة');
+  });
+});

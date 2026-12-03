@@ -200,6 +200,15 @@ export function postDraft(
       lines: items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount })),
       payments: input.payments, userId: input.userId, ownerPin: input.ownerPin, allowNegativeStock: input.allowNegativeStock,
     };
+    if (d.replacesInvoiceId) {
+      const original = tx.select({ status: salesInvoices.status, number: salesInvoices.number }).from(salesInvoices).where(eq(salesInvoices.id, d.replacesInvoiceId)).get();
+      if (original?.status !== 'posted') {
+        throw new BusinessError(
+          `الفاتورة رقم ${original?.number ?? ''} أُلغيت أو عُدّلت بعد فتح هذه المسودة للتعديل. احذف المسودة وافتح الفاتورة من جديد من شاشة الفواتير.`,
+          'draft.stale_edit',
+        );
+      }
+    }
     tx.delete(salesInvoices).where(eq(salesInvoices.id, d.id)).run();
     return d.replacesInvoiceId ? reissueSale(tx, { ...sale, invoiceId: d.replacesInvoiceId }) : postSale(tx, sale);
   });
