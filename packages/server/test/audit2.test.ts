@@ -107,6 +107,28 @@ async function putProduct(productId: number, changes: Record<string, unknown>) {
   });
 }
 
+// ---------------------------------------------------------------------------------------------------------------- 2.1
+describe('2.1 credit sales switched off', () => {
+  it('a cashier credit sale needs the owner PIN when «السماح بالبيع الآجل» is off; the owner sells on credit freely', async () => {
+    await ok('owner', 'PUT', '/api/settings/security', { permissions: { ...(DEFAULT_SETTINGS.permissions as object), cashierCanSellOnCredit: false }, alerts: DEFAULT_SETTINGS.alerts });
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const line = { productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) };
+    const before = balance('customer', customer());
+    const denied = await sell('cashier', { customerId: customer(), lines: [line] });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().error.actions).toContain('credit.not_allowed');
+    expect(balance('customer', customer())).toBe(before);
+    const approved = await sell('cashier', { customerId: customer(), lines: [line], ownerPin: DEFAULT_PINS.owner });
+    expect(approved.statusCode, approved.body).toBe(200);
+    expect(balance('customer', customer())).toBe(before + price(unit));
+    expect((await sell('owner', { customerId: customer(), lines: [line] })).statusCode).toBe(200);
+    // paid in full: no PIN even with credit off
+    expect((await sell('cashier', { customerId: customer(), lines: [line], payments: [{ methodId: cash(), amount: price(unit) }] })).statusCode).toBe(200);
+    await reconcile();
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------- 2.4
 describe('2.4 huge amounts and quantities are refused cleanly (400, never 500 or unsafe integers)', () => {
   it('purchase, draft, count, receipt and clearing', async () => {
@@ -198,6 +220,20 @@ describe('2.6 deactivated customers and suppliers', () => {
     expect((await ok('owner', 'GET', '/api/suppliers?includeInactive=true')).map((x: { id: number }) => x.id)).toContain(s);
     await ok('owner', 'POST', `/api/suppliers/${s}/active`, { active: true });
     expect(one<{ a: number }>('SELECT active AS a FROM suppliers WHERE id = ?', s).a).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- 2.9
+describe('2.9 cashier discounts do not stack past the limit', () => {
+  it('5 % on the line + 5 % on the invoice needs the owner PIN', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const gross = price(unit) * 10;
+    const lineDiscount = Math.floor(gross * 5 / 100);
+    const sub = gross - lineDiscount;
+    const res = await sell('cashier', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 10, unitPrice: price(unit), discount: lineDiscount }], invoiceDiscount: Math.floor(sub * 5 / 100), payments: [{ methodId: cash(), amount: gross }] });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.actions).toContain('discount.over_limit');
   });
 });
 

@@ -126,13 +126,17 @@ export function postSale(
       if (unitPrice < listPrice) needed.push('price.override');
       return {
         ...l, unitPrice, discount, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor),
-        total: gross - discount, priceOverridden: unitPrice !== listPrice,
+        gross, total: gross - discount, priceOverridden: unitPrice !== listPrice,
       };
     });
     const subtotal = sum(lines.map((l) => l.total));
     const invoiceDiscount = input.invoiceDiscount ?? 0;
     if (invoiceDiscount < 0 || invoiceDiscount > subtotal) throw new BusinessError('خصم الفاتورة غير صالح', 'sale.discount');
-    if (invoiceDiscount > percentOf(subtotal, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
+    // the cashier limit applies to the whole discount given (line discounts + invoice discount) against the gross,
+    // so 5 % on a line plus 5 % on the invoice cannot pass a 5 % limit
+    const gross = sum(lines.map((l) => l.gross));
+    const totalDiscount = sum(lines.map((l) => l.discount)) + invoiceDiscount;
+    if (totalDiscount > percentOf(gross, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
     const total = subtotal - invoiceDiscount;
     if (belowCostLines(tx, lines, invoiceDiscount).length > 0) needed.push('price.below_cost');
 

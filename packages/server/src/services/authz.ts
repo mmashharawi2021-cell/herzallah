@@ -46,7 +46,8 @@ export function getPermissions(db: DbLike): Permissions {
     ...perms,
     // a saved 7.555 % (older installs, hand-edited settings) must never break percentOf at the till
     cashierMaxDiscountPercent: normalizePercent(perms.cashierMaxDiscountPercent, FALLBACK.cashierMaxDiscountPercent),
-    ownerPinRequired: [...new Set([...saved, ...ALWAYS_GUARDED])],
+    // «السماح بالبيع الآجل» off: a cashier's credit sale always needs the owner PIN, whatever the list says
+    ownerPinRequired: [...new Set([...saved, ...ALWAYS_GUARDED, ...(perms.cashierCanSellOnCredit === false ? ['credit.not_allowed' as const] : [])])],
   };
 }
 
