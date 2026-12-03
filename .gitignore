@@ -27,3 +27,6 @@ backup/
 .DS_Store
 Thumbs.db
 *.log
+
+# local audit worklist (kept out of git)
+.claude/audit-todo.md
