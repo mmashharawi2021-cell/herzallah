@@ -12,7 +12,7 @@ import { openDb, type Db } from '../src/db/client';
 import { buildApp } from '../src/http/app';
 import { startServer } from '../src/http/server';
 import { AUTO_BACKUP_DEBOUNCE_MS, AUTO_BACKUP_RETRY_MS, AutoBackupScheduler } from '../src/services/auto-backup';
-import { AUTO_OBJECT, BackupManager, decryptBackup, encryptBackup } from '../src/services/backup';
+import { AUTO_OBJECT, BackupManager, decryptBackup, deviceId, encryptBackup } from '../src/services/backup';
 import { DEFAULT_PINS } from '../src/seed/defaults';
 import { seedDemo } from '../src/seed/demo';
 
@@ -268,6 +268,28 @@ describe('automatic cloud backup after every change', () => {
     await vi.advanceTimersByTimeAsync(AUTO_BACKUP_DEBOUNCE_MS);
     await vi.waitFor(async () => expect((await status()).status).toBe('synced'));
     expect(cloud.uploads()).toBe(2);
+  });
+});
+
+describe('one automatic copy per computer', () => {
+  it('names the live copy after this computer, so a test PC on the same bucket never overwrites the shop copy', async () => {
+    expect(deviceId('DESKTOP-0LNQJP7')).toBe('desktop-0lnqjp7');
+    expect(deviceId('Shop PC #2')).toBe('shop-pc-2');
+    expect(deviceId('حاسوب')).toBe('device');
+    expect(AUTO_OBJECT).toMatch(/^latest-auto-[a-z0-9-]+.enc$/);
+    // the shop computer's copy and the old shared copy are already in the bucket
+    const shop = { body: Buffer.from('shop'), updatedAt: new Date().toISOString() };
+    cloud.objects.set('latest-auto-desktop-0lnqjp7.enc', shop);
+    cloud.objects.set('latest-auto.enc', { body: Buffer.from('old'), updatedAt: new Date().toISOString() });
+    await sell();
+    await vi.advanceTimersByTimeAsync(AUTO_BACKUP_DEBOUNCE_MS);
+    await vi.waitFor(async () => expect((await status()).status).toBe('synced'));
+    expect(cloud.objects.get('latest-auto-desktop-0lnqjp7.enc')).toBe(shop); // untouched
+    const list = (await call('owner', 'GET', '/api/backup/cloud')).json() as { name: string; auto: boolean; device: string | null; thisDevice: boolean }[];
+    const byName = Object.fromEntries(list.map((o) => [o.name, o]));
+    expect(byName[AUTO_OBJECT]).toMatchObject({ auto: true, thisDevice: true });
+    if (AUTO_OBJECT !== 'latest-auto-desktop-0lnqjp7.enc') expect(byName['latest-auto-desktop-0lnqjp7.enc']).toMatchObject({ auto: true, device: 'desktop-0lnqjp7', thisDevice: false });
+    expect(byName['latest-auto.enc']).toMatchObject({ auto: true, device: null, thisDevice: false });
   });
 });
 

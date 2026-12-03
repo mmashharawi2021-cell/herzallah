@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
@@ -81,10 +82,27 @@ export function decryptBackup(data: Buffer, passphrase: string) {
 }
 
 /** The single cloud object the automatic backup overwrites (upsert) after every change — keeps Supabase from filling up. */
-export const AUTO_OBJECT = 'latest-auto.enc';
+/** This computer's name as a safe file-name part (Windows names are ASCII, e.g. DESKTOP-0LNQJP7 → desktop-0lnqjp7). */
+export function deviceId(name = os.hostname()): string {
+  return name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'device';
+}
+/**
+ * One live automatic copy per computer (`latest-auto-<device>.enc`): a test or second computer that uses the same bucket
+ * never overwrites the shop computer's copy. (1.3.0–1.3.1 used a shared `latest-auto.enc`, still listed for restore.)
+ */
+export const AUTO_OBJECT = `latest-auto-${deviceId()}.enc`;
+/** For an automatic copy: its device id (null for the old shared name); undefined when it is not an automatic copy. */
+function autoDevice(name: string): string | null | undefined {
+  const m = /^latest-auto(?:-([a-z0-9-]+))?\.enc$/.exec(name);
+  return m ? (m[1] ?? null) : undefined;
+}
 const OBJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.enc$/;
 
-export interface CloudObject { name: string; size: number | null; createdAt: string | null; updatedAt: string | null; auto: boolean }
+export interface CloudObject {
+  name: string; size: number | null; createdAt: string | null; updatedAt: string | null; auto: boolean;
+  /** Automatic copies: the computer that wrote it (null = the old shared name) and whether it is this computer. */
+  device?: string | null; thisDevice?: boolean;
+}
 
 export class BackupManager {
   private passphrase: string | null = null;
@@ -193,7 +211,13 @@ export class BackupManager {
     if (!response.ok) throw new BusinessError(`تعذر قراءة قائمة النسخ السحابية (${response.status})`, 'backup.cloud_failed');
     const rows = await response.json() as { name: string; created_at?: string | null; updated_at?: string | null; metadata?: { size?: number } | null }[];
     return rows.filter((r) => OBJECT_NAME.test(r.name) && r.metadata)
-      .map((r) => ({ name: r.name, size: r.metadata?.size ?? null, createdAt: r.created_at ?? null, updatedAt: r.updated_at ?? null, auto: r.name === AUTO_OBJECT }))
+      .map((r) => {
+        const device = autoDevice(r.name);
+        return {
+          name: r.name, size: r.metadata?.size ?? null, createdAt: r.created_at ?? null, updatedAt: r.updated_at ?? null,
+          auto: device !== undefined, ...(device !== undefined ? { device, thisDevice: r.name === AUTO_OBJECT } : {}),
+        };
+      })
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
   }
 

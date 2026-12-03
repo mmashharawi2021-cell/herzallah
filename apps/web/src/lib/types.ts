@@ -334,4 +334,7 @@ export interface CloudBackup {
   createdAt: string | null;
   updatedAt: string | null;
   auto: boolean;
+  /** Automatic copies: the computer that wrote it (null = the old shared copy) and whether it is this computer. */
+  device?: string | null;
+  thisDevice?: boolean;
 }

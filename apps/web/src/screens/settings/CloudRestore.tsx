@@ -60,7 +60,9 @@ export function CloudRestoreSection({ configured, focus }: { configured: boolean
                       <thead className="bg-bar text-white"><tr><th className="px-3 py-2 text-start">النسخة</th><th className="px-3 py-2 text-start">آخر تحديث</th><th className="px-3 py-2 text-start">الحجم</th><th /></tr></thead>
                       <tbody>{list.data.map((b) => (
                         <tr key={b.name} className="border-b border-border">
-                          <td className="px-3 py-2 font-bold">{b.auto ? 'النسخة التلقائية (آخر حالة)' : <span dir="ltr" className="num">{b.name}</span>}</td>
+                          <td className="px-3 py-2 font-bold">{b.auto
+                            ? <>النسخة التلقائية {b.thisDevice ? '— هذا الجهاز' : b.device ? <>— جهاز <span dir="ltr" className="num">{b.device.toUpperCase()}</span></> : '(إصدار سابق)'}</>
+                            : <span dir="ltr" className="num">{b.name}</span>}</td>
                           <td className="px-3 py-2"><span className="num">{stamp(b.updatedAt ?? b.createdAt)}</span></td>
                           <td className="px-3 py-2"><span className="num">{sizeText(b.size)}</span></td>
                           <td className="px-3 py-2 text-end"><Button variant="danger" onClick={() => { setDone(undefined); setSelected(b); }}><CloudDownload className="size-5" /> استعادة</Button></td>
