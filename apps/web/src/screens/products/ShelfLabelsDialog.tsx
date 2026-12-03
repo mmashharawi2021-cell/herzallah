@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Printer, Tag, CheckSquare, Square, Eye } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog } from '@/components/ui/dialog';
+import { Dialog, DialogActions } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/field';
 import { Select } from '@/components/ui/controls';
 import { esc, printHtml } from '@/lib/print';
@@ -9,6 +9,7 @@ import { generateBarcodeSvg } from '@/lib/barcode';
 import { shekel } from '@/lib/format';
 import type { Category, ProductRow, ShopInfo } from '@/lib/types';
 import { useQuery } from '@tanstack/react-query';
+import { fetchShop } from '@/lib/shop';
 import { api } from '@/lib/api';
 
 type LabelSize = '50x30' | 'a4';
@@ -32,7 +33,7 @@ export function ShelfLabelsDialog({
   categories: Category[];
   onClose: () => void;
 }) {
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const [size, setSize] = useState<LabelSize>('50x30');
   const [catFilter, setCatFilter] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
@@ -253,7 +254,7 @@ export function ShelfLabelsDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()} title="طباعة ملصقات أسعار الرفوف" className="w-[min(960px,calc(100vw-32px))]">
-      <div className="space-y-4">
+      <div className="space-y-4 short:space-y-2">
         {/* Controls Bar */}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="مقاس الملصق">
@@ -295,7 +296,7 @@ export function ShelfLabelsDialog({
               </div>
             </div>
 
-            <div className="max-h-[360px] space-y-1.5 overflow-y-auto pe-1">
+            <div className="max-h-[360px] space-y-1.5 overflow-y-auto pe-1 short:max-h-[170px]">
               {availableItems.map((item) => {
                 const selected = !!selectedMap[item.key];
                 return (
@@ -373,21 +374,21 @@ export function ShelfLabelsDialog({
           </div>
         </div>
 
-        {/* Footer Actions */}
-        <div className="flex items-center justify-between border-t border-border pt-4">
-          <div className="text-sm font-bold text-muted">
-            إجمالي الملصقات المطلوب طباعتها: <span className="text-primary font-black text-base">{totalLabels}</span>
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={onClose}>
-              إلغاء
-            </Button>
-            <Button variant="pay" disabled={selectedList.length === 0} onClick={() => void handlePrint()}>
-              <Printer className="size-5" /> طباعة الملصقات ({totalLabels})
-            </Button>
-          </div>
-        </div>
       </div>
+      {/* Footer Actions: sticky, the print button is never cut at 1093 × 544 (3.7); printing is not paying → primary */}
+      <DialogActions className="flex items-center justify-between gap-3">
+        <div className="text-sm font-bold text-muted">
+          إجمالي الملصقات المطلوب طباعتها: <span className="num text-base font-black text-primary">{totalLabels}</span>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={onClose}>
+            إلغاء
+          </Button>
+          <Button disabled={selectedList.length === 0} onClick={() => void handlePrint()}>
+            <Printer className="size-5" /> طباعة الملصقات ({totalLabels})
+          </Button>
+        </div>
+      </DialogActions>
     </Dialog>
   );
 }

@@ -9,6 +9,7 @@ import { printInvoice, type PrintTemplate } from '@/lib/print';
 import type { DraftView, PaymentMethod, ProductRow, QuickPickItem, SaleDetail, ShopInfo } from '@/lib/types';
 import { CustomerDialog, HeldDialog, PaymentDialog, useConfirm, type PaymentLine } from './PosDialogs';
 import { InvoicesDialog, ReturnDialog } from './SalesDialogs';
+import { fetchShop } from '@/lib/shop';
 import { lineTotal, lineUnit, TIERS, usePos } from './usePos';
 
 type Modal = null | 'customer' | 'pay' | 'payPrint' | 'held' | 'return' | 'invoices';
@@ -44,7 +45,7 @@ export function PosScreen() {
   const { confirm, dialog: confirmDialog } = useConfirm();
   const pos = usePos(request);
   const { state } = pos;
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const quickPicks = useQuery({ queryKey: ['quick-picks'], queryFn: () => api<QuickPickItem[]>('/api/pos/quick-picks') });
   // collapsed by default on short screens so the cart stays in view; the cashier's choice is remembered on this computer
@@ -80,6 +81,7 @@ export function PosScreen() {
   const [payBusy, setPayBusy] = useState(false);
   const [payError, setPayError] = useState<string>();
   const scanRef = useRef<HTMLInputElement>(null);
+  const scanBoxRef = useRef<HTMLElement>(null);
 
   const cashMethod = methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS');
   const creditMethod = methods.data?.find((m) => m.kind === 'credit');
@@ -94,8 +96,19 @@ export function PosScreen() {
   // A stopped product («إيقاف الصنف») is not offered for sale; the server refuses it too (product.inactive).
   const hits = (results.data ?? []).filter((p) => p.active).slice(0, 8);
 
-  // keeps the page where it is (the scanner types into the field even when it is scrolled away)
-  const focusScan = () => setTimeout(() => scanRef.current?.focus({ preventScroll: true }), 0);
+  /**
+   * The scan box is sticky under the header, so it never scrolls away above. On a short screen with an empty
+   * invoice it can still sit under the sticky totals footer: then the page scrolls just enough to lift it under
+   * the header (1093 × 544: box at 291–361, footer from 295). Nothing moves when it is already visible.
+   */
+  const showScanBox = () => {
+    const box = scanBoxRef.current?.getBoundingClientRect();
+    const footerTop = footerRef.current?.getBoundingClientRect().top ?? innerHeight;
+    const headerH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h')) || 0;
+    if (box && (box.bottom > footerTop || box.top < headerH - 1)) window.scrollBy({ top: box.top - headerH });
+  };
+  // focus without the browser's own jump, then lift the box only if the footer covers it
+  const focusScan = () => setTimeout(() => { scanRef.current?.focus({ preventScroll: true }); showScanBox(); }, 0);
   const flash = (tone: 'ok' | 'error', text: string) => setMessage({ tone, text });
   useEffect(() => {
     if (!message) return;
@@ -103,6 +116,13 @@ export function PosScreen() {
     return () => clearTimeout(t);
   }, [message]);
   useEffect(() => setSelected((s) => Math.min(s, Math.max(state.lines.length - 1, 0))), [state.lines.length]);
+  // the restored draft and the customer data change the layout after the first focus: check the scan box again
+  useEffect(() => {
+    if (!pos.loaded) return;
+    const t = setTimeout(() => { if (document.activeElement === scanRef.current) showScanBox(); }, 50);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pos.loaded, footerH]);
   // bring the line the cashier is working on into view (not on the first render: the page opens at the top)
   const scrolledOnce = useRef(false);
   useEffect(() => {
@@ -139,23 +159,31 @@ export function PosScreen() {
 
   // ---- invoice actions
   const newInvoice = async () => {
+    // hold() reports its own errors and returns false: the current invoice then stays on screen untouched
     if (state.lines.length > 0) await hold(true);
     else pos.reset();
     focusScan();
   };
-  const hold = async (silent = false) => {
-    if (state.lines.length === 0) return flash('error', 'لا يمكن تعليق فاتورة فارغة');
-    const id = await pos.flush();
-    if (!id) return;
-    await api(`/api/drafts/${id}/hold`, { body: { label: state.customer && !state.customer.isWalkIn ? state.customer.name : undefined } });
+  const hold = async (silent = false): Promise<boolean> => {
+    if (state.lines.length === 0) { flash('error', 'لا يمكن تعليق فاتورة فارغة'); return false; }
+    try {
+      const id = await pos.flush();
+      if (!id) { flash('error', 'تعذر حفظ الفاتورة قبل تعليقها، حاول مرة أخرى'); return false; }
+      await api(`/api/drafts/${id}/hold`, { body: { label: state.customer && !state.customer.isWalkIn ? state.customer.name : undefined } });
+    } catch (e) {
+      flash('error', e instanceof ApiError ? e.message : 'تعذر تعليق الفاتورة، حاول مرة أخرى');
+      focusScan();
+      return false;
+    }
     pos.reset();
     void qc.invalidateQueries({ queryKey: ['held'] });
     flash('ok', silent ? 'عُلّقت الفاتورة السابقة — تجدها في المعلقة (F9)' : 'تم تعليق الفاتورة (F9 للاسترجاع)');
     focusScan();
+    return true;
   };
   const resume = async (id: number) => {
     try {
-      if (state.lines.length > 0) await hold(true);
+      if (state.lines.length > 0) { if (!(await hold(true))) return; }
       else if (state.draftId) await api(`/api/drafts/${state.draftId}`, { method: 'DELETE' }).catch(() => {});
       pos.hydrate(await api<DraftView>(`/api/drafts/${id}/resume`, { body: {} }));
       setModal(null);
@@ -307,15 +335,16 @@ export function PosScreen() {
         </div>
       </section>
 
-      {/* scan box */}
-      <section className="relative">
+      {/* scan box: sticky under the header (3.5); z-25 puts it and its results above the sticky footer (z-20) */}
+      <section ref={scanBoxRef} className="sticky z-[25] -mx-1 bg-canvas px-1 py-1" style={{ top: 'var(--header-h, 0px)' }}>
         <div className="flex items-center gap-3 rounded-xl border-[3px] border-scan bg-scan-bg px-4 py-2">
           <Search className="size-6 text-scan" />
           <input
             ref={scanRef}
             autoFocus
             value={scan}
-            onChange={(e) => { setScan(e.target.value); setHit(0); }}
+            onChange={(e) => { setScan(e.target.value); setHit(0); showScanBox(); }}
+            onFocus={showScanBox}
             onKeyDown={(e) => {
               if (e.key === 'Enter') { e.preventDefault(); void addFromScan(); }
               else if (e.key === 'Escape') setScan('');
@@ -331,7 +360,7 @@ export function PosScreen() {
           <b className="text-lg text-scan">F2</b>
         </div>
         {scan.trim() && hits.length > 0 && (
-          <div className="absolute inset-x-0 top-full z-20 mt-1 overflow-hidden rounded-xl border border-border bg-surface shadow-xl">
+          <div className="absolute inset-x-1 top-full z-20 max-h-[calc(100dvh-var(--header-h,0px)-6rem)] overflow-y-auto rounded-xl border border-border bg-surface shadow-xl">
             {hits.map((p, i) => (
               <button key={p.id} onMouseDown={(e) => e.preventDefault()} onClick={() => { setSelected(pos.addProduct(p)); setScan(''); focusScan(); }}
                 className={cn('flex w-full items-center justify-between px-4 py-2.5 text-start text-lg', i === hit ? 'bg-warn-bg' : 'hover:bg-canvas')}>
@@ -452,7 +481,7 @@ export function PosScreen() {
               const u = lineUnit(l);
               const short = l.product.stockQty < l.qty * u.factor;
               return (
-                <tr key={l.key} data-pos-line={i} onClick={() => setSelected(i)} style={{ scrollMarginBottom: footerH + 8, scrollMarginTop: 72 }} className={cn('border-b border-border font-semibold', i === selected ? 'bg-warn-bg' : i % 2 ? 'bg-canvas/60' : '')}>
+                <tr key={l.key} data-pos-line={i} onClick={() => setSelected(i)} style={{ scrollMarginBottom: footerH + 8, scrollMarginTop: 'calc(var(--header-h, 60px) + 90px)' }} className={cn('border-b border-border font-semibold', i === selected ? 'bg-warn-bg' : i % 2 ? 'bg-canvas/60' : '')}>
                   <td className="px-3 py-1.5">{i + 1}</td>
                   <td className="px-3 py-1.5 font-bold">
                     <div>{l.product.name}</div>

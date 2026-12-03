@@ -43,20 +43,21 @@ export function PinPad({
 
   return (
     <div className="mx-auto w-full max-w-xs">
-      <div className="mb-5 flex h-16 items-center justify-center gap-3 rounded-2xl border-2 border-border bg-canvas" aria-label="رمز PIN" aria-live="polite">
+      <div className="mb-5 flex h-16 items-center justify-center gap-3 rounded-2xl border-2 border-border bg-canvas short:mb-2 short:h-11" aria-label="رمز PIN" aria-live="polite">
         {Array.from({ length: Math.max(4, pin.length) }).map((_, i) => (
           <span key={i} className={cn('size-4 rounded-full', i < pin.length ? 'bg-primary' : 'bg-border')} />
         ))}
       </div>
-      <div className="grid grid-cols-3 gap-3" dir="ltr">
+      {/* short screens (1093 × 544): 48 px keys instead of 64, so the submit key stays on screen */}
+      <div className="grid grid-cols-3 gap-3 short:gap-2" dir="ltr">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-          <Button key={d} type="button" variant="outline" size="xl" className="text-2xl" onClick={() => press(d)}>{d}</Button>
+          <Button key={d} type="button" variant="outline" size="xl" className="text-2xl short:h-12" onClick={() => press(d)}>{d}</Button>
         ))}
-        <Button type="button" variant="outline" size="xl" aria-label="مسح" onClick={() => setPin((p) => p.slice(0, -1))}>
+        <Button type="button" variant="outline" size="xl" className="short:h-12" aria-label="مسح" onClick={() => setPin((p) => p.slice(0, -1))}>
           <Delete className="size-7" />
         </Button>
-        <Button type="button" variant="outline" size="xl" className="text-2xl" onClick={() => press('0')}>0</Button>
-        <Button type="button" size="xl" aria-label={submitLabel} disabled={pin.length < 4 || busy} onClick={submit}>
+        <Button type="button" variant="outline" size="xl" className="text-2xl short:h-12" onClick={() => press('0')}>0</Button>
+        <Button type="button" size="xl" className="short:h-12" aria-label={submitLabel} disabled={pin.length < 4 || busy} onClick={submit}>
           <LogIn className="size-7 -scale-x-100" />
         </Button>
       </div>

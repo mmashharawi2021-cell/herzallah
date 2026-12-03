@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatForeign, parseForeign, parseRate, RATE_SCALE, toIls } from '@herzallah/shared';
 import { Button, Kbd } from '@/components/ui/button';
 import { Badge } from '@/components/ui/controls';
-import { Dialog } from '@/components/ui/dialog';
+import { Dialog, DialogActions } from '@/components/ui/dialog';
+import { useAuth } from '@/auth/AuthContext';
 import { ErrorText, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, currencyLabel, shekel, TIER_LABELS, timeText } from '@/lib/format';
 import type { PrintTemplate } from '@/lib/print';
-import type { Customer, PaymentMethod } from '@/lib/types';
+import type { Customer, PaymentMethod, Permissions } from '@/lib/types';
 
 // ------------------------------------------------------------------ confirm
 
@@ -107,7 +108,11 @@ export function PaymentDialog({
   error?: string;
 }) {
   const qc = useQueryClient();
+  const { user } = useAuth();
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
+  const perms = useQuery({ queryKey: ['permissions'], queryFn: () => api<Permissions>('/api/settings/permissions') });
+  // «إضافة طريقة دفع» only when it can work: the owner, or a cashier the owner allowed (the server refuses otherwise)
+  const canAddMethod = user?.role === 'owner' || perms.data?.cashierCanAddPaymentMethod === true;
   const rates = useQuery({ queryKey: ['exchange-rates'], queryFn: () => api<Rate[]>('/api/exchange-rates') });
   const boxes = useMemo(() => (methods.data ?? []).filter((m) => m.kind !== 'credit'), [methods.data]);
   const [amounts, setAmounts] = useState<Record<number, string>>({});
@@ -181,9 +186,9 @@ export function PaymentDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()} title={print ? 'حفظ وطباعة (F12)' : 'حفظ بدون طباعة (F10)'} className="w-[min(860px,calc(100vw-32px))]">
-      <div className="flex items-center justify-between rounded-xl bg-bar px-5 py-3 text-white">
+      <div className="flex items-center justify-between rounded-xl bg-bar px-5 py-3 text-white short:py-1.5">
         <span className="text-xl font-bold">صافي الفاتورة</span>
-        <span className="num text-4xl font-extrabold">{shekel(total)}</span>
+        <span className="num text-4xl font-extrabold short:text-3xl">{shekel(total)}</span>
       </div>
       <div
         className="mt-4 space-y-2"
@@ -211,17 +216,12 @@ export function PaymentDialog({
           </div>
         ))}
       </div>
-      <div className="mt-3 flex items-center gap-2">
+      {canAddMethod && <div className="mt-3 flex items-center gap-2">
         <Input className="h-11 max-w-xs" placeholder="طريقة دفع إلكترونية جديدة…" value={newMethod} onChange={(e) => setNewMethod(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (newMethod.trim()) void addMethod(); } }} />
         <Button variant="outline" disabled={!newMethod.trim()} onClick={() => void addMethod()}><Plus className="size-4" /> إضافة</Button>
-      </div>
+      </div>}
 
-      <div className="mt-4 grid grid-cols-3 gap-3 text-lg">
-        <div className="rounded-xl bg-canvas px-4 py-3"><div className="text-sm font-bold text-muted">المدفوع</div><div className="num font-extrabold">{shekel(paid)}</div></div>
-        <div className="rounded-xl bg-canvas px-4 py-3"><div className="text-sm font-bold text-muted">الباقي للزبون</div><div className="num font-extrabold">{shekel(change)}</div></div>
-        <div className={cn('rounded-xl px-4 py-3', remaining > 0 ? 'bg-danger/10' : 'bg-canvas')}><div className="text-sm font-bold text-muted">المتبقي على الحساب</div><div className={cn('num font-extrabold', remaining > 0 && 'text-danger')}>{shekel(remaining)}</div></div>
-      </div>
       {!customer.isWalkIn && remaining > 0 && (
         <p className={cn('mt-2 text-base', overLimit ? 'font-bold text-warn' : 'text-muted')}>
           رصيد {customer.name} بعد الفاتورة: <span className="num font-bold text-danger">{shekel(customer.balance + remaining)}</span> من حد <span className="num">{shekel(customer.creditLimit)}</span>
@@ -229,22 +229,28 @@ export function PaymentDialog({
         </p>
       )}
 
-      {print && <div className="mt-4 flex flex-wrap items-center gap-2">
-        <span className="text-base font-bold text-muted">الطباعة:</span>
-        {([['thermal', 'حرارية 80mm'], ['a4', 'A4'], [null, 'بدون طباعة']] as const).map(([k, label]) => (
-          <button key={String(k)} onClick={() => setTemplate(k)} className={cn('rounded-lg border-2 px-3 py-1.5 font-bold', template === k ? 'border-primary bg-primary text-on-primary' : 'border-border')}>{label}</button>
-        ))}
-      </div>}
-      {/* the confirm row stays visible at the bottom of the dialog, even when the payment lines scroll (small screens) */}
-      <div className="sticky -bottom-6 z-10 -mx-6 -mb-6 mt-4 border-t border-border bg-surface px-6 pb-6 pt-3 short:-bottom-4 short:-mx-4 short:-mb-4 short:px-4 short:pb-4">
-      <ErrorText>{localError ?? error}</ErrorText>
-      <div className="mt-2 flex justify-end gap-3">
-        <Button variant="outline" size="lg" disabled={busy} onClick={onClose}>رجوع <Kbd>Esc</Kbd></Button>
-        <Button variant="pay" size="xl" disabled={busy || invalid} onClick={confirm}>
+      {/* the confirm row stays visible at the bottom of the dialog, even when the payment lines scroll (small screens);
+          the change for the customer and the print choice are part of it, so they are always seen before confirming (3.7) */}
+      <DialogActions>
+      <div className="grid grid-cols-3 gap-3 text-lg short:gap-2 short:text-base">
+        <div className="rounded-xl bg-canvas px-4 py-3 short:py-1.5"><div className="text-sm font-bold text-muted">المدفوع</div><div className="num font-extrabold">{shekel(paid)}</div></div>
+        <div className={cn('rounded-xl px-4 py-3 short:py-1.5', change > 0 ? 'bg-warn-bg' : 'bg-canvas')}><div className="text-sm font-bold text-muted">الباقي للزبون</div><div className="num text-xl font-extrabold">{shekel(change)}</div></div>
+        <div className={cn('rounded-xl px-4 py-3 short:py-1.5', remaining > 0 ? 'bg-danger/10' : 'bg-canvas')}><div className="text-sm font-bold text-muted">المتبقي على الحساب</div><div className={cn('num font-extrabold', remaining > 0 && 'text-danger')}>{shekel(remaining)}</div></div>
+      </div>
+      <div className="mt-2 empty:hidden"><ErrorText>{localError ?? error}</ErrorText></div>
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-3">
+        {print && <div className="me-auto flex flex-wrap items-center gap-2">
+          <span className="text-base font-bold text-muted">الطباعة:</span>
+          {([['thermal', 'حرارية 80mm'], ['a4', 'A4'], [null, 'بدون طباعة']] as const).map(([k, label]) => (
+            <button key={String(k)} onClick={() => setTemplate(k)} className={cn('rounded-lg border-2 px-3 py-1.5 font-bold', template === k ? 'border-primary bg-primary text-on-primary' : 'border-border')}>{label}</button>
+          ))}
+        </div>}
+        <Button variant="outline" size="lg" className="short:h-12" disabled={busy} onClick={onClose}>رجوع <Kbd>Esc</Kbd></Button>
+        <Button variant="pay" size="xl" className="short:h-12" disabled={busy || invalid} onClick={confirm}>
           <CheckCircle2 className="size-6" /> {print ? 'حفظ وطباعة' : 'حفظ الفاتورة'} <Kbd className="bg-white/20 text-white">Enter</Kbd>
         </Button>
       </div>
-      </div>
+      </DialogActions>
     </Dialog>
   );
 }

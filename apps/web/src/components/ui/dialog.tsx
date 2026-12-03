@@ -66,3 +66,15 @@ export function Dialog({
     </D.Root>
   );
 }
+
+/**
+ * The dialog's confirm row, kept visible at the bottom while the content above scrolls (1093 × 544 screens).
+ * Same pattern as the pay and close-day dialogs: it cancels the dialog padding so it spans the full width.
+ */
+export function DialogActions({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={cn('sticky -bottom-6 z-10 -mx-6 -mb-6 mt-4 border-t border-border bg-surface px-6 pb-6 pt-3 short:-bottom-4 short:-mx-4 short:-mb-4 short:mt-3 short:px-4 short:pb-4 short:pt-2', className)}>
+      {children}
+    </div>
+  );
+}

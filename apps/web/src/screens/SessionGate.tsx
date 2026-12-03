@@ -4,12 +4,13 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { formatForeign, parseForeign } from '@herzallah/shared';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
-import { Dialog } from '@/components/ui/dialog';
+import { Dialog, DialogActions } from '@/components/ui/dialog';
 import { ErrorText, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
 import { cn, currencyLabel, dateText, money } from '@/lib/format';
 import { closeDayHtml, printHtml } from '@/lib/print';
 import type { Currency, Dashboard, PaymentMethod, SessionState, ShopInfo } from '@/lib/types';
+import { fetchShop } from '@/lib/shop';
 import { buildShiftDigestText, copyShiftDigestCard, type ShiftDigestCardInput } from '@/lib/whatsapp-card';
 
 /** Parses a typed amount in a currency; returns null when invalid, 0 when empty. */
@@ -25,13 +26,13 @@ function parseAmount(text: string, currency: Currency): number | null {
 
 function AmountRow({ label, currency, value, onChange, extra, invalid }: { label: string; currency: Currency; value: string; onChange: (v: string) => void; extra?: ReactNode; invalid?: boolean }) {
   return (
-    <div className="grid grid-cols-[1fr_200px] items-center gap-4 border-b border-border py-3 last:border-0">
+    <div className="grid grid-cols-[1fr_200px] items-center gap-4 border-b border-border py-3 last:border-0 short:py-1.5">
       <div>
         <div className="text-lg font-bold">{label}</div>
-        <div className="text-sm text-muted">{currencyLabel(currency)}</div>
+        <div className="text-sm text-muted short:hidden">{currencyLabel(currency)}</div>
         {extra}
       </div>
-      <Input inputMode="decimal" dir="ltr" className={cn('text-left num', invalid && 'border-danger')} placeholder="0" value={value} onChange={(e) => onChange(e.target.value)} />
+      <Input inputMode="decimal" dir="ltr" aria-label={label} className={cn('text-left num short:h-10', invalid && 'border-danger')} placeholder="0" value={value} onChange={(e) => onChange(e.target.value)} />
     </div>
   );
 }
@@ -70,10 +71,13 @@ function OpenDayDialog({ onDone }: { onDone: () => void }) {
           <AmountRow key={b.id} label={b.name} currency={b.currency} value={values[b.id] ?? ''} invalid={parseAmount(values[b.id] ?? '', b.currency) === null} onChange={(v) => setValues((s) => ({ ...s, [b.id]: v }))} />
         ))}
       </div>
-      <div className="mb-4"><ErrorText>{error ?? (invalid ? 'يوجد مبلغ غير صالح' : undefined)}</ErrorText></div>
-      <Button size="lg" className="w-full" disabled={invalid || open.isPending || boxes.length === 0} onClick={() => open.mutate()}>
-        <DoorOpen className="size-6" /> فتح اليوم وبدء العمل
-      </Button>
+      {/* the confirm button stays on screen (1093 × 544): the box list scrolls above it */}
+      <DialogActions>
+        <div className="mb-2 empty:hidden"><ErrorText>{error ?? (invalid ? 'يوجد مبلغ غير صالح' : undefined)}</ErrorText></div>
+        <Button size="lg" className="w-full short:h-12" disabled={invalid || open.isPending || boxes.length === 0} onClick={() => open.mutate()}>
+          <DoorOpen className="size-6" /> فتح اليوم وبدء العمل
+        </Button>
+      </DialogActions>
     </Dialog>
   );
 }
@@ -81,7 +85,7 @@ function OpenDayDialog({ onDone }: { onDone: () => void }) {
 /** Close-day dialog shared by the cash screen, header and stale-day gate. */
 export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: SessionState; mandatory?: boolean; onDone: () => void; onCancel?: () => void }) {
   const { user } = useAuth();
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/api/dashboard') });
   const [values, setValues] = useState<Record<number, string>>({});
   const [error, setError] = useState<string>();
