@@ -17,6 +17,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'invoice.void': 'إلغاء فاتورة',
   'expense.post': 'تسجيل مصروف',
   'fx.rate_override': 'تغيير سعر الصرف عن السعر المعتمد',
+  'stock.count_approve': 'اعتماد الجرد وتسوية المخزون',
 };
 
 /**

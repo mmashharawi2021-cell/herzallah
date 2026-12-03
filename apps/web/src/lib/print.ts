@@ -1,6 +1,6 @@
 import { amountToArabicWords, formatShekel, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { dateText, money, TIER_LABELS, timeText } from './format';
-import type { ClearingDetail, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
+import type { ClearingDetail, CountSession, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
 import { api } from './api';
 
 /**
@@ -460,3 +460,43 @@ export function statementHtml(st: Statement, shop: ShopInfo['shop']): string {
 }
 
 export const printDoc = printHtml;
+
+const COUNT_STATUS: Record<string, string> = { uncounted: 'لم يُجرد', matched: 'مطابق', short: 'عجز', surplus: 'زيادة' };
+const msDate = (ms: number) => { const d = new Date(ms); return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`; };
+
+/**
+ * Stock count printouts. `sheet` = blank counting sheet (no system quantity: a blind count), `report` = differences
+ * report with system / counted / difference (and value for the owner: the lines carry `valueDiff` only for the owner).
+ */
+export function countHtml(c: CountSession, shop: ShopInfo['shop'], mode: 'sheet' | 'report', filterLabel?: string): string {
+  const showValue = c.lines.some((l) => l.valueDiff !== undefined);
+  const title = mode === 'sheet' ? 'ورقة جرد' : 'تقرير فروقات الجرد';
+  const head = mode === 'sheet'
+    ? '<tr><th>#</th><th>الكود</th><th>الصنف</th><th>التصنيف</th><th>الوحدات</th><th style="width:22%">الكمية الفعلية</th><th style="width:14%">ملاحظات</th></tr>'
+    : `<tr><th>#</th><th>الكود</th><th>الصنف</th><th>في النظام</th><th>المعدود</th><th>الفرق</th>${showValue ? '<th>قيمة الفرق</th>' : ''}<th>الحالة</th></tr>`;
+  const rows = c.lines.map((l, k) => mode === 'sheet'
+    ? `<tr><td>${k + 1}</td><td class="num">${esc(l.code)}</td><td>${esc(l.name)}</td><td>${esc(l.category ?? '—')}</td><td>${esc([...l.units].reverse().map((u) => (u.factor > 1 ? `${u.name} (${u.factor})` : u.name)).join(' / '))}</td><td style="border:1px solid #94a3b8"></td><td style="border:1px solid #94a3b8"></td></tr>`
+    : `<tr style="${l.status === 'short' ? 'background:#fef2f2' : l.status === 'surplus' ? 'background:#fffbeb' : ''}"><td>${k + 1}</td><td class="num">${esc(l.code)}</td><td>${esc(l.name)}${l.moved ? ' <span class="tag">تحرك أثناء الجرد</span>' : ''}</td><td>${esc(l.systemText)}</td><td>${esc(l.countedText ?? '—')}</td><td>${esc(l.diffText ?? '—')}</td>${showValue ? `<td class="num">${l.valueDiff !== undefined && l.status !== 'uncounted' ? n(l.valueDiff) : '—'}</td>` : ''}<td>${COUNT_STATUS[l.status]}</td></tr>`).join('');
+  const s = c.summary;
+  const summary = mode === 'report' ? `<div class="bal"><div class="box">
+      <div><span>عدد الأصناف</span><b class="num">${s.lines}</b></div><div><span>تم جردها</span><b class="num">${s.counted}</b></div>
+      <div><span>لم تُجرد (لن تتغير)</span><b class="num">${s.uncounted}</b></div><div><span>مطابق / عجز / زيادة</span><b class="num">${s.matched} / ${s.short} / ${s.surplus}</b></div>
+    </div>${s.netValue !== undefined ? `<div class="box">
+      <div><span>قيمة العجز</span><b class="num" style="color:#b91c1c">${n(s.shortValue ?? 0)}</b></div><div><span>قيمة الزيادة</span><b class="num">${n(s.surplusValue ?? 0)}</b></div>
+      <div style="font-size:16px"><span>الصافي</span><b class="num">${n(s.netValue)} ₪</b></div></div>` : ''}</div>` : '';
+  const state = c.status === 'posted' ? `معتمد${c.adjustmentNumber ? ` — تسوية رقم ${c.adjustmentNumber}` : ''}` : c.status === 'cancelled' ? 'ملغى' : 'مفتوح (لم يُعتمد)';
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${title} ${c.number}</title><style>${BASE_CSS}${DOC_A4_CSS} td { font-size: 12px; } tr { page-break-inside: avoid; }</style></head><body><div class="a4">
+    ${letterhead(shop)}
+    <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">${title}</div>
+    <div class="meta">
+      <div><b>رقم الجرد:</b> <span class="num">${c.number}</span></div><div><b>التاريخ:</b> <span class="num">${msDate(c.createdAt)}</span></div>
+      <div><b>النطاق:</b> ${esc(c.title)}${filterLabel ? ` — ${esc(filterLabel)}` : ''}</div><div><b>الحالة:</b> ${esc(state)}</div>
+      <div><b>أنشأه:</b> ${esc(c.createdBy ?? '—')}</div><div><b>اعتمده:</b> ${esc(c.approvedBy ?? '—')}</div>
+    </div>
+    <table>${head}${rows}</table>
+    ${summary}
+    ${c.notes ? `<p><b>ملاحظات:</b> ${esc(c.notes)}</p>` : ''}
+    <div class="sig"><span>${mode === 'sheet' ? 'اسم العادّ' : 'الجارد'}: ____________</span><span>توقيع المالك: ____________</span></div>
+    ${DEVELOPER_SIGNATURE}
+  </div></body></html>`;
+}

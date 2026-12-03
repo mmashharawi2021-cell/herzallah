@@ -355,3 +355,30 @@ export interface PurchaseReturnDetail {
   items: { productName: string; unitName: string; factor: number; qty: number; unitCost: number; total: number }[];
   refund: { type: 'cash'; method: string; amount: number } | { type: 'account' };
 }
+
+// ---- stock count sessions (جرد)
+export type CountLineStatus = 'uncounted' | 'matched' | 'short' | 'surplus';
+export type CountFilter = 'all' | CountLineStatus | 'moved' | 'diff';
+export interface CountLine {
+  productId: number; code: string; name: string; category: string | null;
+  units: { id: number; name: string; factor: number }[];
+  systemBase: number; currentBase: number; countedBase: number | null; diff: number | null;
+  status: CountLineStatus; moved: boolean;
+  systemText: string; countedText: string | null; diffText: string | null;
+  countedAt: number | null; countedBy: string | null;
+  /** Owner only. */
+  valueDiff?: number;
+}
+export interface CountSummary {
+  lines: number; counted: number; uncounted: number; matched: number; short: number; surplus: number; moved: number;
+  shortValue?: number; surplusValue?: number; netValue?: number;
+}
+export interface CountSession {
+  id: number; number: number; status: 'open' | 'posted' | 'cancelled'; title: string; categoryId: number | null; notes: string | null;
+  createdAt: number; createdBy: string | null; updatedAt: number; postedAt: number | null; postedBy: string | null; approvedBy: string | null;
+  adjustmentNumber: number | null; summary: CountSummary; lines: CountLine[];
+}
+export interface CountSessionRow {
+  id: number; number: number; status: 'open' | 'posted' | 'cancelled'; title: string; createdAt: number; createdBy: string; postedAt: number | null;
+  lines: number; counted: number; adjustmentNumber: number | null; valueDelta?: number;
+}

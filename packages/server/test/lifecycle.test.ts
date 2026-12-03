@@ -316,7 +316,7 @@ describe('3. purchases, quick product, smart import, purchase returns, database 
     reconcile();
   });
 
-  it('upgrades a v1.2.2 database (migrations up to 0001) to 0002 + 0003 without losing a record', async () => {
+  it('upgrades a v1.2.2 database (migrations up to 0001) to 0002 – 0004 without losing a record', async () => {
     const p = piece();
     const pur = await ok('owner', 'POST', '/api/purchases', { supplierId: supplierId(), lines: [{ productId: p.productId, unitId: p.unitId, qty: 5, unitCost: 300 }] });
     await ok('owner', 'POST', '/api/purchase-returns', { purchaseId: pur.id, supplierId: supplierId(), lines: [{ purchaseItemId: pur.purchase.items[0].id, qty: 2 }], refund: { type: 'account' } });
@@ -356,7 +356,7 @@ describe('3. purchases, quick product, smart import, purchase returns, database 
     sqlite.close();
 
     ({ db, sqlite } = openDb(file)); // what the 1.3.0 app does on first start
-    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBe(4);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBe(5); // 0000–0004
     expect(counts()).toEqual(beforeCounts);
     expect(money()).toEqual(beforeMoney);
     expect(all<{ s: string }>('SELECT DISTINCT status AS s FROM expenses').map((r) => r.s)).toEqual(['posted']);
