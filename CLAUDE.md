@@ -14,10 +14,11 @@ power, intermittent internet, ILS + occasional USD/JOD cash, wallets (بنك ف�
 Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI label: **سعر خاص**; reports still say جملة الجملة).
 Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
 
-**Current version: 1.3.1** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
+**Current version: 1.4.0** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
 fallback literal in `apps/web/src/lib/version.ts`). v1.3.0 = migrations 0002 + 0003, the audit fixes, document cancellation,
 automatic Supabase backup and the safeStorage passphrase (see Known open issues). v1.3.1 = small/scaled screens (window sized from
-the work area + «حجم الواجهة» zoom, sticky POS totals/buttons). Installer: `Herzallah-POS-Setup-1.3.1.exe`.
+the work area + «حجم الواجهة» zoom, sticky POS totals/buttons). v1.4.0 = stock count sessions (migrations 0004 + 0005), pricing margins, per-device auto backup,
+purchase documents and the 2026-12-03 audit phases 1–3 (see «Audit 2026-12-03»). Installer: `Herzallah-POS-Setup-1.4.0.exe`.
 Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
 
 ## Monorepo map
@@ -49,7 +50,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 285 tests / 30 files (as of 2026-12-03, branch fix/audit-fixes)
+npm test                         # vitest run — 285 tests / 30 files (v1.4.0, 2026-12-03)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -188,7 +189,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 | Electron / updater | `startServer` in-process | `apps/desktop/src/main.ts` (single-instance, first-run empty/demo choice, `userData/shop.db`, electron-updater GitHub `mmashharawi2021-cell/herzallah`, `autoDownload=false`, unsigned → signature check disabled, `prepareForUpdate` pre-update snapshot), `preload.ts` (`window.electronAPI`), `components/UpdateBanner.tsx`, `AboutDialog.tsx` |
 | Packaging | — | `apps/desktop/package.json` `build`: NSIS, `artifactName: Herzallah-POS-Setup-${version}.${ext}` (ASCII for GitHub), migrations in `resources/drizzle`, `better-sqlite3` asarUnpack |
 
-## Audit 2026-12-03 (branch `fix/audit-fixes`, not merged, not pushed)
+## Audit 2026-12-03 (merged into `main`, released as v1.4.0)
 
 Full list with decisions: `.claude/audit-todo.md`. Phase 1 (`test/v141.test.ts`): supplier payments / clearing owner-only,
 reorder without supplier for cashier, decimal discount limits, in-app dialogs instead of window.prompt, one open stock count and
