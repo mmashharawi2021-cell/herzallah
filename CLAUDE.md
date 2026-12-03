@@ -38,7 +38,7 @@ packages/server/src
   http/server.ts        startServer(): 127.0.0.1:4317, BackupManager, onClose = exit backup + optional cloud sync + WAL truncate
   http/dev.ts           dev entry (data/demo.db, auto-seed)
   seed/                 defaults.ts (users, PINs 1234/1111, settings), demo.ts (seedDemo, idempotent), reset.ts (WIPE_ORDER), cli.ts
-packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status (+ meta/_journal.json)
+packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions (+ meta/_journal.json)
 packages/server/test     integration tests (temp DB + seedDemo + buildApp(db).inject)
 packages/shared/test     unit tests
 apps/web/src            React 19 + Vite 8 + Tailwind v4 + Radix Dialog + TanStack Query + lucide
@@ -49,7 +49,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 216 tests / 24 files (as of 2026-12-02)
+npm test                         # vitest run — 231 tests / 26 files (as of 2026-12-03)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -113,7 +113,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 10i. **Automatic cloud backup** (`AutoBackupScheduler`, created in `startServer`, injected into `buildApp`): an `onResponse` hook
     (`changesData` in `http/app.ts`) marks the DB dirty after every successful POST/PUT/PATCH/DELETE except auth/PIN checks, the backup
     routes, previews and keystroke autosaves (`PUT /api/drafts`, hold/resume/delete, `/api/purchases/draft`; posting a draft counts).
-    4 s debounce → single-flight VACUUM INTO + encrypt + **upsert of one object `latest-auto.enc`** (dated manual / day-close backups keep
+    4 s debounce → single-flight VACUUM INTO + encrypt + **upsert of one object per computer `latest-auto-<hostname>.enc`** (`AUTO_OBJECT`; test machines never overwrite the shop copy; `CloudRestore` labels each device) (dated manual / day-close backups keep
     their names). Failures stay silent as `local_only`; retry every 60 s while dirty; `POST /api/backup/sync-now` (any user; the web calls
     it on `online`). The passphrase lives in server memory; the owner can save it on the desktop with Electron `safeStorage` (Windows DPAPI) in
     `userData/backup-passphrase.bin` (`services/passphrase-store.ts`, injected by `apps/desktop/src/main.ts` → `startServer({ passphraseStore })`),
@@ -123,6 +123,15 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     `GET /api/backup/sync-status`: status/times for everyone, `lastError`/`locked` for the owner only, never keys or paths.
     **Never restore automatically.** `POST /api/backup/cloud/restore` is owner-only, needs `confirm: true` + passphrase, takes the
     safety snapshot before downloading, and sets `restorePending` (no more uploads until restart). Tests fake timers and `fetch`.
+10j. **Stock count sessions** (`services/stock-counts.ts`, `http/count-routes.ts`, migration 0004): owner and cashier count; lines are
+    saved as counted (`counted_base` NULL = «لم يُجرد», 0 = counted zero) with `system_base` = stock at the moment of counting. Nothing
+    touches stock until `approveCountSession` (guarded `stock.count_approve`, always on): it books counted − snapshot onto the current stock
+    (so sales during the count are not shortages) as one `count` stock adjustment. Values (`valueDiff`, summary values, `valueDelta`)
+    are owner-only. Uncounted lines never change. Cancel = owner or creator.
+10k. **Pricing margins** (`settings.pricing`, basis points per tier, `packages/shared/src/pricing.ts` `derivePriceDrafts`): the product
+    form fills untyped prices from cost × (1 + margin) and spreads a typed carton price to the piece by factor; typed values always win.
+    Owner deposits / withdrawals work on every box (cash, wallet, bank); withdrawals still check the balance.
+    Purchase invoices and purchase returns print / PDF / Excel exactly as entered (`purchaseHtml`, `exportPurchaseDocument`).
 11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
     purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
 12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.

@@ -1,7 +1,7 @@
 # HANDOVER — Herzallah POS v1.3.1 (2026-12-02)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **216 tests pass across 24 test files and typecheck is clean (2026-12-02, v1.3.1 on `main`).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **231 tests pass across 26 test files and typecheck is clean (2026-12-03, v1.3.1 + unreleased work on `main`).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -19,7 +19,7 @@ packages/server/src
   services/*.ts            business logic (all money rules live here)
   http/*.ts                Fastify routes (app.ts builds the app; server.ts listens on 127.0.0.1:4317)
   seed/                    defaults.ts, demo-data.ts, demo.ts (seedDemo), reset.ts (clearDemoData), cli.ts
-packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status (custom SQL may be appended)
+packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions (custom SQL may be appended)
 packages/server/test       integration tests (temp DB + seedDemo + app.inject)
 apps/web/src               React UI (lib/, components/, screens/)
 apps/desktop               Electron main/preload, native printing/PDF, branded Windows packaging
@@ -272,6 +272,17 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
   (≥ 80 %) or 90 / 100 / 110 %, stored per computer in `userData/ui-settings.json`; Ctrl +/−/0 no longer zoom by accident.
 - POS totals + action buttons are a sticky footer (compact on short windows, one row of buttons); quick-pick grid collapsed by default
   on short windows; pay and close-day dialogs keep the confirm row visible; dialog overlay blur removed (old iGPUs).
+
+### 6.12 Unreleased on `main` (2026-12-03)
+- Owner deposit / withdrawal on every payment method (wallets, bank), not only cash.
+- Per-computer automatic cloud copy `latest-auto-<hostname>.enc`: a developer / test machine never overwrites the shop's copy.
+- Purchases: the add-item row floats under the header (`--header-h`); saved purchase invoices and purchase returns print (A4), save as
+  PDF and export to Excel exactly as entered (lines, units, bonus, expiry, discount, payments).
+- Reports Excel: money as ₪ numbers, real dates, counts not divided by 100, summary rows (`packages/shared/src/report-summary.ts`).
+- Product form: no expiry by default; prices derived from cost with per-tier profit % (Settings → التسعير); carton price → piece price.
+- Stock count sessions (Products → الجرد, also for the cashier): load all / one category, barcode scan (+1 scanned unit), per-unit entry,
+  search + colour filters (لم يُجرد / مطابق / عجز / زيادة / تحرك أثناء الجرد), save and continue later, blind count sheet and
+  differences report (print / PDF), Excel; owner approval (or owner PIN) is the only step that changes stock. API: `/api/stock-counts`.
 
 ## 7. Gotchas learned the hard way
 
