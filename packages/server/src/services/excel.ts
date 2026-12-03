@@ -337,6 +337,70 @@ export async function exportStatement(st: ReturnType<typeof import('./parties').
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+/**
+ * A purchase invoice or purchase return as an RTL Excel document: header (shop, document, supplier), every line with
+ * unit, quantity, cost and total, then discount / net / paid / remaining (or the refund). Money cells are real numbers.
+ */
+export async function exportPurchaseDocument(
+  doc: { kind: 'purchase'; detail: import('./purchases').PurchaseDetail } | { kind: 'purchase_return'; detail: import('./purchases').PurchaseReturnDetail },
+  shopName: string,
+): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = shopName;
+  const isPurchase = doc.kind === 'purchase';
+  const d = doc.detail;
+  const ws = wb.addWorksheet(isPurchase ? 'فاتورة شراء' : 'مرتجع مشتريات', { views: [{ rightToLeft: true }] });
+  const money = (a: number) => a / 100;
+  const MONEY = '#,##0.00 "₪"';
+  ws.columns = [{ width: 6 }, { width: 42 }, { width: 16 }, { width: 12 }, { width: 16 }, { width: 16 }, { width: 14 }];
+  ws.mergeCells('A1:G1');
+  ws.getCell('A1').value = shopName;
+  ws.getCell('A1').font = { bold: true, size: 16, color: { argb: NAVY }, name: 'Cairo' };
+  ws.mergeCells('A2:G2');
+  const title = isPurchase ? `فاتورة شراء رقم ${d.number}` : `مرتجع مشتريات رقم ${d.number}`;
+  ws.getCell('A2').value = title;
+  ws.getCell('A2').font = { bold: true, size: 14, name: 'Cairo' };
+  const meta: [string, string | number][] = isPurchase
+    ? [['المورد', d.supplier], ['هاتف المورد', d.supplierPhone ?? '—'], ['التاريخ', (d as import('./purchases').PurchaseDetail).date],
+      ['رقم فاتورة المورد', (d as import('./purchases').PurchaseDetail).supplierInvoiceNo ?? '—'], ['المستخدم', d.user]]
+    : [['المورد', d.supplier], ['هاتف المورد', d.supplierPhone ?? '—'], ['التاريخ', new Date((d as import('./purchases').PurchaseReturnDetail).createdAt).toLocaleDateString('en-CA')],
+      ['من فاتورة شراء', (d as import('./purchases').PurchaseReturnDetail).purchaseNumber ?? 'مرتجع حر'], ['المستخدم', d.user]];
+  meta.forEach(([k, v], i) => { const row = ws.getRow(3 + i); row.getCell(1).value = k; row.getCell(1).font = { bold: true }; ws.mergeCells(3 + i, 2, 3 + i, 4); row.getCell(2).value = v; });
+  const headerRow = 3 + meta.length + 1;
+  ws.getRow(headerRow).values = isPurchase
+    ? ['#', 'الصنف', 'الوحدة', 'الكمية', 'سعر الوحدة', 'الإجمالي', 'الصلاحية']
+    : ['#', 'الصنف', 'الوحدة', 'الكمية', 'سعر الوحدة', 'الإجمالي'];
+  styleHeaderRow(ws.getRow(headerRow));
+  ws.views = [{ rightToLeft: true, state: 'frozen', ySplit: headerRow }];
+  d.items.forEach((it, i) => {
+    const unit = `${it.unitName}${it.factor > 1 ? ` (${it.factor})` : ''}`;
+    const bonus = isPurchase && (it as { isBonus?: boolean | number }).isBonus ? ' — بونص' : '';
+    const row = ws.addRow(isPurchase
+      ? [i + 1, it.productName + bonus, unit, it.qty, money(it.unitCost), money(it.total), (it as { expiryDate?: string | null }).expiryDate ?? '']
+      : [i + 1, it.productName, unit, it.qty, money(it.unitCost), money(it.total)]);
+    [5, 6].forEach((c) => (row.getCell(c).numFmt = MONEY));
+  });
+  ws.addRow([]);
+  const totals: [string, number][] = isPurchase
+    ? [['الإجمالي', (d as import('./purchases').PurchaseDetail).subtotal], ['الخصم', (d as import('./purchases').PurchaseDetail).discount],
+      ['الصافي', d.total], ['المدفوع', (d as import('./purchases').PurchaseDetail).paid], ['المتبقي على الحساب', d.total - (d as import('./purchases').PurchaseDetail).paid]]
+    : [['قيمة المرتجع', d.total]];
+  for (const [label, value] of totals) {
+    const row = ws.addRow(['', '', '', '', label, money(value)]);
+    row.getCell(5).font = { bold: true };
+    row.getCell(6).numFmt = MONEY;
+    row.getCell(6).font = { bold: true };
+  }
+  if (isPurchase) {
+    for (const p of (d as import('./purchases').PurchaseDetail).payments) ws.addRow(['', '', '', '', `دفعة: ${p.method}`, money(p.ilsAmount)]).getCell(6).numFmt = MONEY;
+  } else {
+    const r = (d as import('./purchases').PurchaseReturnDetail).refund;
+    ws.addRow(['', '', '', '', 'طريقة التسوية', r.type === 'cash' ? `استرداد نقدي — ${r.method}` : 'خصم من حساب المورد']);
+  }
+  if (d.notes) ws.addRow(['', 'ملاحظات: ' + d.notes]);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 function styleHeaderRow(row: ExcelJS.Row) {
   row.height = 26;
   row.eachCell((c) => {

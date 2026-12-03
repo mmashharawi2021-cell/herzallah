@@ -186,8 +186,37 @@ export function getPurchaseDetail(db: DbLike, id: number) {
       left -= take;
     }
   }
-  return { ...inv, items };
+  const payments = db.all<{ method: string; currency: string; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }>(sql`
+    SELECT m.name AS method, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro, t.ils_amount AS ilsAmount, t.reference
+    FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id
+    WHERE t.doc_type = 'purchase' AND t.doc_id = ${id} AND t.direction = 'out' ORDER BY t.id`);
+  const returns = db.all<{ id: number; number: number; createdAt: number; total: number }>(sql`
+    SELECT id, number, created_at AS createdAt, total FROM purchase_returns WHERE purchase_id = ${id} ORDER BY id`);
+  const supplierPhone = db.get<{ phone: string | null } | undefined>(sql`SELECT phone FROM suppliers WHERE id = ${inv.supplierId}`)?.phone ?? null;
+  return { ...inv, supplierPhone, items, payments, returns };
 }
+
+export type PurchaseDetail = ReturnType<typeof getPurchaseDetail>;
+
+/** مرتجع مشتريات as a document: its lines, value, and whether the supplier refunded money or credited the account. */
+export function getPurchaseReturnDetail(db: DbLike, id: number) {
+  const r = db.get<{ id: number; number: number; createdAt: number; purchaseId: number | null; purchaseNumber: number | null; supplierId: number; supplier: string; supplierPhone: string | null; total: number; user: string; notes: string | null } | undefined>(sql`
+    SELECT r.id, r.number, r.created_at AS createdAt, r.purchase_id AS purchaseId, pi.number AS purchaseNumber, r.supplier_id AS supplierId,
+      s.name AS supplier, s.phone AS supplierPhone, r.total, u.name AS user, r.notes
+    FROM purchase_returns r JOIN suppliers s ON s.id = r.supplier_id JOIN users u ON u.id = r.user_id
+    LEFT JOIN purchase_invoices pi ON pi.id = r.purchase_id WHERE r.id = ${id}`);
+  if (!r) throw new BusinessError('مرتجع المشتريات غير موجود', 'purchase_return.not_found');
+  const items = db.all<{ productName: string; unitName: string; factor: number; qty: number; unitCost: number; total: number }>(sql`
+    SELECT p.name AS productName, u.name AS unitName, ri.factor, ri.qty, ri.unit_cost AS unitCost, ri.total
+    FROM purchase_return_items ri JOIN products p ON p.id = ri.product_id JOIN product_units u ON u.id = ri.unit_id
+    WHERE ri.return_id = ${id} ORDER BY ri.id`);
+  const refund = db.get<{ method: string; ilsAmount: number } | undefined>(sql`
+    SELECT m.name AS method, t.ils_amount AS ilsAmount FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id
+    WHERE t.doc_type = 'purchase_return' AND t.doc_id = ${id} AND t.direction = 'in' LIMIT 1`);
+  return { ...r, items, refund: refund ? { type: 'cash' as const, method: refund.method, amount: refund.ilsAmount } : { type: 'account' as const } };
+}
+
+export type PurchaseReturnDetail = ReturnType<typeof getPurchaseReturnDetail>;
 
 export function listPurchases(db: DbLike, opts: { supplierId?: number; from?: string; to?: string }) {
   return db.all<{ id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }>(sql`

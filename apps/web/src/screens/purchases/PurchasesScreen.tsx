@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, PackagePlus, Plus, RotateCcw, Save, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, FileSpreadsheet, FileText, PackagePlus, Plus, Printer, RotateCcw, Save, Sparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
@@ -8,9 +8,10 @@ import { Card, CardHeader } from '@/components/ui/card';
 import { Badge, Select, stopEnter, Tabs } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, downloadFile } from '@/lib/api';
+import { printDoc, purchaseHtml, purchaseReturnHtml, savePdf } from '@/lib/print';
 import { cn, dateText, shekel, timeText } from '@/lib/format';
-import type { PaymentMethod, ProductDetail, ProductRow, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
+import type { PaymentMethod, ProductDetail, ProductRow, PurchaseDetail, PurchaseReturnDetail, ShopInfo, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 import { ProductFormDialog } from '../products/ProductFormDialog';
 import { SmartPurchaseImportModal } from './SmartPurchaseImportModal';
@@ -89,7 +90,7 @@ function PurchaseForm() {
   const [discount, setDiscount] = useState('');
   const [pay, setPay] = useState<{ lines: PaymentLineValue[]; totalIls: number; invalid: boolean }>({ lines: [], totalIls: 0, invalid: false });
   const [error, setError] = useState<string>();
-  const [result, setResult] = useState<{ number: number; total: number; paid: number; costChanges: CostChange[] } | null>(null);
+  const [result, setResult] = useState<{ number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail } | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [creatingProduct, setCreatingProduct] = useState(false);
   const [smartImportOpen, setSmartImportOpen] = useState(false);
@@ -228,7 +229,7 @@ function PurchaseForm() {
       };
       if (pay.invalid) throw new Error('يوجد مبلغ دفع غير صالح');
       if (pay.totalIls > total) throw new Error('المدفوع أكبر من إجمالي الفاتورة');
-      return api<{ number: number; total: number; paid: number; costChanges: CostChange[] }>('/api/purchases', { body });
+      return api<{ number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail }>('/api/purchases', { body });
     },
     onSettled: () => { posting.current = false; },
     onSuccess: (r) => {
@@ -391,7 +392,7 @@ function PurchaseForm() {
 }
 
 /** After a purchase: optional review of products whose average cost changed (no automatic price change). */
-function CostChangesDialog({ result, onClose }: { result: { number: number; total: number; paid: number; costChanges: CostChange[] }; onClose: () => void }) {
+function CostChangesDialog({ result, onClose }: { result: { number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail }; onClose: () => void }) {
   const qc = useQueryClient();
   const [prices, setPrices] = useState<Record<number, Record<'priceRetail' | 'priceWholesale' | 'priceSuperWholesale', string>>>(() =>
     Object.fromEntries(result.costChanges.flatMap((c) => c.units.map((u) => [u.id, { priceRetail: toText(u.priceRetail), priceWholesale: toText(u.priceWholesale), priceSuperWholesale: toText(u.priceSuperWholesale) }]))));
@@ -417,6 +418,11 @@ function CostChangesDialog({ result, onClose }: { result: { number: number; tota
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`تم حفظ فاتورة الشراء رقم ${result.number}`}
       description={`الإجمالي ${shekel(result.total)} · المدفوع ${shekel(result.paid)} · على الحساب ${shekel(result.total - result.paid)}`} className="w-[min(1100px,calc(100vw-32px))]">
+      {result.purchase && (
+        <div className="mb-3 flex justify-end">
+          <DocExportButtons html={(shop) => purchaseHtml(result.purchase!, shop)} fileName={`فاتورة-شراء-${result.number}`} xlsxUrl={`/api/purchases/${result.purchase.id}.xlsx`} />
+        </div>
+      )}
       {result.costChanges.length === 0 ? (
         <p className="text-lg text-muted">لم تتغير تكلفة أي صنف.</p>
       ) : (
@@ -466,9 +472,28 @@ function CostChangesDialog({ result, onClose }: { result: { number: number; tota
 // ------------------------------------------------------------------ purchases list + return from invoice
 
 interface PurchaseRow { id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }
-interface PurchaseDetail {
-  id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; subtotal: number; discount: number; total: number; paid: number; user: string;
-  items: { id: number; productName: string; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; total: number; expiryDate: string | null; returnedBase: number }[];
+/** «طباعة A4 / حفظ PDF / Excel» for a purchase document (the invoice or a return) exactly as it was saved. */
+function DocExportButtons({ html, fileName, xlsxUrl, compact }: { html: (shop: ShopInfo['shop']) => string; fileName: string; xlsxUrl: string; compact?: boolean }) {
+  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const [error, setError] = useState<string>();
+  const run = (fn: () => Promise<unknown>) => { setError(undefined); fn().catch((e) => setError(errMsg(e, 'تعذر التصدير'))); };
+  const size = compact ? 'md' : 'lg';
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size={size} variant="outline" onClick={() => run(() => printDoc(html(shop.data?.shop ?? null), { pageSize: 'a4' }))}><Printer className="size-5" /> طباعة A4</Button>
+      <Button size={size} variant="outline" onClick={() => run(() => savePdf(html(shop.data?.shop ?? null), `${fileName}.pdf`))}><FileText className="size-5" /> حفظ PDF</Button>
+      <Button size={size} variant="outline" onClick={() => run(() => downloadFile(xlsxUrl, `${fileName}.xlsx`))}><FileSpreadsheet className="size-5" /> Excel</Button>
+      {error && <ErrorText>{error}</ErrorText>}
+    </div>
+  );
+}
+
+/** Buttons for a purchase return loaded on demand (from the invoice's list of returns). */
+function ReturnDocButtons({ id, number }: { id: number; number: number }) {
+  const r = useQuery({ queryKey: ['purchase-return', id], queryFn: () => api<PurchaseReturnDetail>(`/api/purchase-returns/${id}`) });
+  if (!r.data) return <span className="text-muted">…</span>;
+  const detail = r.data;
+  return <DocExportButtons compact html={(shop) => purchaseReturnHtml(detail, shop)} fileName={`مرتجع-مشتريات-${number}`} xlsxUrl={`/api/purchase-returns/${id}.xlsx`} />;
 }
 
 function PurchasesList() {
@@ -529,6 +554,7 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
   const [methodId, setMethodId] = useState('');
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<string>();
+  const [savedReturn, setSavedReturn] = useState<PurchaseReturnDetail | null>(null);
   const p = d.data;
   const submit = async () => {
     if (!p) return;
@@ -536,8 +562,9 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
     if (lines.length === 0) return setError('أدخل كميات المرتجع');
     try {
       const mId = Number(methodId || methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS')?.id);
-      const r = await api<{ number: number; total: number }>('/api/purchase-returns', { body: { purchaseId: p.id, supplierId: p.supplierId, lines, refund: refund === 'cash' ? { type: 'cash', methodId: mId } : { type: 'account' } } });
+      const r = await api<{ number: number; total: number; detail: PurchaseReturnDetail }>('/api/purchase-returns', { body: { purchaseId: p.id, supplierId: p.supplierId, lines, refund: refund === 'cash' ? { type: 'cash', methodId: mId } : { type: 'account' } } });
       setDone(`مرتجع مشتريات رقم ${r.number} بقيمة ${shekel(r.total)}`);
+      setSavedReturn(r.detail);
       setReturning(false);
       setQty({});
       setError(undefined);
@@ -551,6 +578,10 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
       description={p ? `التاريخ ${dateText(p.date)} · فاتورة المورد ${p.supplierInvoiceNo ?? '—'} · الإجمالي ${shekel(p.total)} · المدفوع ${shekel(p.paid)}` : undefined} className="w-[min(1000px,calc(100vw-32px))]">
       {p && (
         <>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-muted">الخصم <span className="num">{shekel(p.discount)}</span> · المتبقي على الحساب <span className="num">{shekel(p.total - p.paid)}</span></span>
+            <DocExportButtons html={(shop) => purchaseHtml(p, shop)} fileName={`فاتورة-شراء-${p.number}`} xlsxUrl={`/api/purchases/${p.id}.xlsx`} />
+          </div>
           <table className="w-full text-base" onKeyDown={stopEnter}>
             <thead className="border-b-2 border-border text-muted"><tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">الكمية</th><th className="py-2 text-start">السعر</th><th className="py-2 text-start">الإجمالي</th><th className="py-2 text-start">الصلاحية</th><th className="py-2 text-start">مُرتجع</th>{returning && <th className="py-2 text-start">كمية المرتجع</th>}</tr></thead>
             <tbody>
@@ -568,7 +599,23 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
               })}
             </tbody>
           </table>
-          {done && <p className="mt-3 rounded-xl bg-primary/10 px-4 py-2 font-bold text-primary">{done}</p>}
+          {done && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary/10 px-4 py-2">
+              <span className="font-bold text-primary">{done}</span>
+              {savedReturn && <DocExportButtons compact html={(shop) => purchaseReturnHtml(savedReturn, shop)} fileName={`مرتجع-مشتريات-${savedReturn.number}`} xlsxUrl={`/api/purchase-returns/${savedReturn.id}.xlsx`} />}
+            </div>
+          )}
+          {p.returns.length > 0 && (
+            <div className="mt-3 rounded-xl border border-border p-3">
+              <div className="mb-2 font-bold">مرتجعات هذه الفاتورة</div>
+              {p.returns.map((r) => (
+                <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0">
+                  <span>مرتجع رقم <span className="num">{r.number}</span> · <span className="num">{dateText(new Date(r.createdAt).toLocaleDateString('en-CA'))}</span> · <span className="num">{shekel(r.total)}</span></span>
+                  <ReturnDocButtons id={r.id} number={r.number} />
+                </div>
+              ))}
+            </div>
+          )}
           <div className="mt-3"><ErrorText>{error}</ErrorText></div>
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
             {returning ? <RefundFields refund={refund} setRefund={setRefund} methodId={methodId} setMethodId={setMethodId} /> : <span />}
@@ -593,6 +640,7 @@ function FreePurchaseReturn() {
   const [refund, setRefund] = useState('account');
   const [methodId, setMethodId] = useState('');
   const [error, setError] = useState<string>();
+  const [freeReturn, setFreeReturn] = useState<PurchaseReturnDetail | null>(null);
   const [done, setDone] = useState<string>();
   const submit = async () => {
     try {
@@ -600,8 +648,9 @@ function FreePurchaseReturn() {
       const body = lines.map((l) => ({ productId: l.product.id, unitId: l.unitId, qty: Number(l.qty) }));
       if (body.length === 0 || body.some((l) => !Number.isSafeInteger(l.qty) || l.qty < 1)) throw new Error('أدخل الأصناف والكميات');
       const mId = Number(methodId || methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS')?.id);
-      const r = await api<{ number: number; total: number }>('/api/purchase-returns', { body: { supplierId: Number(supplierId), lines: body, refund: refund === 'cash' ? { type: 'cash', methodId: mId } : { type: 'account' } } });
+      const r = await api<{ number: number; total: number; detail: PurchaseReturnDetail }>('/api/purchase-returns', { body: { supplierId: Number(supplierId), lines: body, refund: refund === 'cash' ? { type: 'cash', methodId: mId } : { type: 'account' } } });
       setDone(`مرتجع مشتريات رقم ${r.number} بقيمة ${shekel(r.total)} (بآخر سعر شراء)`);
+      setFreeReturn(r.detail);
       setLines([]);
       setError(undefined);
       void qc.invalidateQueries();
@@ -625,7 +674,12 @@ function FreePurchaseReturn() {
         </div>
       ))}
       <RefundFields refund={refund} setRefund={setRefund} methodId={methodId} setMethodId={setMethodId} />
-      {done && <p className="rounded-xl bg-primary/10 px-4 py-2 font-bold text-primary">{done}</p>}
+      {done && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary/10 px-4 py-2">
+          <span className="font-bold text-primary">{done}</span>
+          {freeReturn && <DocExportButtons compact html={(shop) => purchaseReturnHtml(freeReturn, shop)} fileName={`مرتجع-مشتريات-${freeReturn.number}`} xlsxUrl={`/api/purchase-returns/${freeReturn.id}.xlsx`} />}
+        </div>
+      )}
       <ErrorText>{error}</ErrorText>
       <Button size="lg" onClick={() => void submit()}><PackagePlus className="size-5" /> حفظ مرتجع المشتريات</Button>
     </Card>

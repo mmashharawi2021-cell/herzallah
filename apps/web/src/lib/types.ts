@@ -338,3 +338,20 @@ export interface CloudBackup {
   device?: string | null;
   thisDevice?: boolean;
 }
+
+/** GET /api/purchases/:id — a saved purchase invoice with every line as entered. */
+export interface PurchaseDetail {
+  id: number; number: number; supplierId: number; supplier: string; supplierPhone: string | null; supplierInvoiceNo: string | null;
+  date: string; subtotal: number; discount: number; total: number; paid: number; user: string; notes: string | null;
+  items: { id: number; productName: string; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: number | boolean; total: number; expiryDate: string | null; returnedBase: number }[];
+  payments: { method: string; currency: string; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
+  returns: { id: number; number: number; createdAt: number; total: number }[];
+}
+
+/** GET /api/purchase-returns/:id — مرتجع مشتريات as a document. */
+export interface PurchaseReturnDetail {
+  id: number; number: number; createdAt: number; purchaseId: number | null; purchaseNumber: number | null;
+  supplierId: number; supplier: string; supplierPhone: string | null; total: number; user: string; notes: string | null;
+  items: { productName: string; unitName: string; factor: number; qty: number; unitCost: number; total: number }[];
+  refund: { type: 'cash'; method: string; amount: number } | { type: 'account' };
+}

@@ -2,13 +2,15 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { isoDate } from './validation';
 import type { Db } from '../db/client';
-import { exportStatement } from '../services/excel';
+import { exportPurchaseDocument, exportStatement } from '../services/excel';
+import { settings } from '../db/schema';
+import { eq } from 'drizzle-orm';
 import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
 import { createCustomer, createSupplier, deleteCustomer, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
 import { voidClearing, voidVoucher } from '../services/voids';
 import {
-  clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
+  clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
   savePurchaseFormDraft,
 } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
@@ -139,6 +141,24 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     const { supplierId } = z.object({ supplierId: z.coerce.number().int() }).parse(req.params);
     return getSuggestedPurchaseDraft(db, supplierId);
   });
+  // purchase documents as Excel (owner): every line as entered
+  const shopName = () => ((db.select().from(settings).where(eq(settings.key, 'shop')).get()?.value as { name?: string } | undefined)?.name ?? 'حرز الله');
+  r.get('/api/purchases/:id.xlsx', async (req, reply) => {
+    requireOwner(req);
+    const detail = getPurchaseDetail(db, id.parse(req.params).id);
+    const buf = await exportPurchaseDocument({ kind: 'purchase', detail }, shopName());
+    return reply.header('content-type', XLSX).header('content-disposition', `attachment; filename="purchase-${detail.number}.xlsx"`).send(buf);
+  });
+  r.get('/api/purchase-returns/:id', async (req) => {
+    requireOwner(req);
+    return getPurchaseReturnDetail(db, id.parse(req.params).id);
+  });
+  r.get('/api/purchase-returns/:id.xlsx', async (req, reply) => {
+    requireOwner(req);
+    const detail = getPurchaseReturnDetail(db, id.parse(req.params).id);
+    const buf = await exportPurchaseDocument({ kind: 'purchase_return', detail }, shopName());
+    return reply.header('content-type', XLSX).header('content-disposition', `attachment; filename="purchase-return-${detail.number}.xlsx"`).send(buf);
+  });
   r.get('/api/purchases/:id', async (req) => {
     requireOwner(req);
     return getPurchaseDetail(db, id.parse(req.params).id);
@@ -183,7 +203,8 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
       lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: z.number().int().positive() })).min(1),
       refund: z.discriminatedUnion('type', [z.object({ type: z.literal('account') }), z.object({ type: z.literal('cash'), methodId: z.number().int() })]),
     }).parse(req.body);
-    return postPurchaseReturn(db, { ...b, userId: req.user!.id });
+    const posted = postPurchaseReturn(db, { ...b, userId: req.user!.id });
+    return { ...posted, detail: getPurchaseReturnDetail(db, posted.id) };
   });
   r.patch('/api/products/:id/prices', async (req) => {
     requireOwner(req);

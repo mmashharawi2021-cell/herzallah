@@ -1,6 +1,6 @@
-import { amountToArabicWords, formatShekel } from '@herzallah/shared';
+import { amountToArabicWords, formatShekel, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { dateText, money, TIER_LABELS, timeText } from './format';
-import type { ClearingDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
+import type { ClearingDetail, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
 import { api } from './api';
 
 /**
@@ -109,6 +109,83 @@ export function a4Html(inv: SaleDetail, shop: ShopInfo['shop']): string {
       </div>
     </div>
     <div class="sig"><span>توقيع المستلم: ____________</span><span>توقيع المحاسب: ____________</span></div>
+    ${DEVELOPER_SIGNATURE}
+  </div></body></html>`;
+}
+
+const DOC_A4_CSS = `
+    @page { size: A4; margin: 12mm; }
+    .a4 { font-size: 13px; }
+    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f3d5e; padding-bottom: 8px; }
+    .hdr h3 { margin: 0; color: #0f3d5e; font-size: 22px; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 10px 0; background: #f1f5f9; padding: 8px; border-radius: 6px; }
+    th { background: #0f3d5e; color: #fff; padding: 6px; text-align: right; }
+    td { border-bottom: 1px solid #ddd; padding: 6px; }
+    .bal { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+    .box { border: 1.5px solid #0f3d5e; border-radius: 6px; padding: 8px; }
+    .box div { display: flex; justify-content: space-between; padding: 2px 0; }
+    .sig { display: flex; justify-content: space-between; margin-top: 26px; }
+    .tag { display: inline-block; border: 1px solid #b45309; color: #b45309; border-radius: 4px; padding: 0 4px; font-size: 11px; }
+`;
+const letterhead = (shop: ShopInfo['shop']) => `<div class="hdr">
+      <div><h3>${esc(shop?.name ?? 'حرز الله')} — ${esc(shop?.subtitle ?? 'عالم النظافة')}</h3><div>${esc([shop?.activity, shop?.address, shop?.phone].filter(Boolean).join(' · '))}</div></div>
+    </div>`;
+
+/** A saved purchase invoice exactly as entered: supplier, every line (unit, qty, cost, bonus, expiry), discount, payments. */
+export function purchaseHtml(p: PurchaseDetail, shop: ShopInfo['shop']): string {
+  const rows = p.items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.productName)}${i.isBonus ? ' <span class="tag">بونص</span>' : ''}</td><td>${esc(i.unitName)}${i.factor > 1 ? ` ×${i.factor}` : ''}</td><td class="num">${i.qty}</td><td class="num">${n(i.unitCost)}</td><td class="num">${n(i.total)}</td><td class="num">${i.expiryDate ? dateText(i.expiryDate) : '—'}</td></tr>`).join('');
+  const remaining = p.total - p.paid;
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>فاتورة شراء ${p.number}</title><style>${BASE_CSS}${DOC_A4_CSS}</style></head><body><div class="a4">
+    ${letterhead(shop)}
+    <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">فاتورة شراء</div>
+    <div class="meta">
+      <div><b>رقم الفاتورة:</b> <span class="num">${p.number}</span></div><div><b>التاريخ:</b> <span class="num">${dateText(p.date)}</span></div>
+      <div><b>المورد:</b> ${esc(p.supplier)}</div><div><b>هاتف المورد:</b> <span class="num">${esc(p.supplierPhone ?? '—')}</span></div>
+      <div><b>رقم فاتورة المورد:</b> <span class="num">${esc(p.supplierInvoiceNo ?? '—')}</span></div><div><b>أدخلها:</b> ${esc(p.user)}</div>
+    </div>
+    <table><tr><th>#</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th><th>الصلاحية</th></tr>${rows}</table>
+    <div class="bal">
+      <div class="box">
+        <div><b>المدفوع</b><b class="num">${n(p.paid)}</b></div>
+        ${p.payments.map((x) => `<div><span>${esc(x.method)}${x.reference ? ` (${esc(x.reference)})` : ''}</span><span class="num">${money(x.amount, x.currency as 'ILS')}</span></div>`).join('')}
+        <div style="border-top:1.5px solid #0f3d5e;margin-top:4px;padding-top:4px"><span>المتبقي على الحساب</span><b class="num" style="${remaining > 0 ? 'color:#b91c1c' : ''}">${n(remaining)} ₪</b></div>
+      </div>
+      <div class="box">
+        <div><span>الإجمالي</span><b class="num">${n(p.subtotal)}</b></div>
+        <div><span>الخصم</span><b class="num">${n(p.discount)}</b></div>
+        <div style="font-size:17px"><span>الصافي</span><b class="num">${n(p.total)} ₪</b></div>
+        <div style="font-size:12px">${esc(amountToArabicWords(p.total))}</div>
+      </div>
+    </div>
+    ${p.notes ? `<p><b>ملاحظات:</b> ${esc(p.notes)}</p>` : ''}
+    ${p.returns.length ? `<p style="font-size:12px">مرتجعات على هذه الفاتورة: ${p.returns.map((r) => `رقم <span class="num">${r.number}</span> (<span class="num">${n(r.total)}</span> ₪)`).join('، ')}</p>` : ''}
+    <div class="sig"><span>توقيع المستلم: ____________</span><span>توقيع المورد: ____________</span></div>
+    ${DEVELOPER_SIGNATURE}
+  </div></body></html>`;
+}
+
+/** مرتجع مشتريات: the goods returned to the supplier and how it was settled (refund or account). */
+export function purchaseReturnHtml(r: PurchaseReturnDetail, shop: ShopInfo['shop']): string {
+  const rows = r.items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.productName)}</td><td>${esc(i.unitName)}${i.factor > 1 ? ` ×${i.factor}` : ''}</td><td class="num">${i.qty}</td><td class="num">${n(i.unitCost)}</td><td class="num">${n(i.total)}</td></tr>`).join('');
+  const d = new Date(r.createdAt);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>مرتجع مشتريات ${r.number}</title><style>${BASE_CSS}${DOC_A4_CSS}</style></head><body><div class="a4">
+    ${letterhead(shop)}
+    <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">مرتجع مشتريات</div>
+    <div class="meta">
+      <div><b>رقم المرتجع:</b> <span class="num">${r.number}</span></div><div><b>التاريخ:</b> <span class="num">${dateText(day)} ${timeText(r.createdAt)}</span></div>
+      <div><b>المورد:</b> ${esc(r.supplier)}</div><div><b>من فاتورة شراء:</b> ${r.purchaseNumber ? `<span class="num">${r.purchaseNumber}</span>` : 'مرتجع حر'}</div>
+    </div>
+    <table><tr><th>#</th><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr>${rows}</table>
+    <div class="bal">
+      <div class="box"><div><span>طريقة التسوية</span><b>${r.refund.type === 'cash' ? `استرداد نقدي — ${esc(r.refund.method)}` : 'خصم من حساب المورد'}</b></div></div>
+      <div class="box">
+        <div style="font-size:17px"><span>قيمة المرتجع</span><b class="num">${n(r.total)} ₪</b></div>
+        <div style="font-size:12px">${esc(amountToArabicWords(r.total))}</div>
+      </div>
+    </div>
+    ${r.notes ? `<p><b>ملاحظات:</b> ${esc(r.notes)}</p>` : ''}
+    <div class="sig"><span>توقيع المورد: ____________</span><span>توقيع المحاسب: ____________</span></div>
     ${DEVELOPER_SIGNATURE}
   </div></body></html>`;
 }
@@ -237,7 +314,6 @@ export interface PrintableReport {
 }
 
 export function reportHtml(report: PrintableReport, shop: ShopInfo['shop']) {
-  const summaryLabels: Record<string, string> = { sales: 'المبيعات', returns: 'المرتجعات', cogs: 'تكلفة البضاعة', grossProfit: 'مجمل الربح', expenses: 'المصاريف', adjustments: 'التلف وفروقات الجرد', netProfit: 'صافي الربح', stockValue: 'قيمة المخزون' };
   const cell = (value: string | number | null, type?: string) => {
     if (value === null || value === '') return '—';
     if (type === 'money' && typeof value === 'number') return esc(`${formatShekel(value)} ₪`);
@@ -246,7 +322,7 @@ export function reportHtml(report: PrintableReport, shop: ShopInfo['shop']) {
     return esc(String(value));
   };
   const rows = report.rows.map((row) => `<tr>${report.columns.map((c) => `<td class="${['money', 'number', 'qty'].includes(c.type ?? '') ? 'num' : ''}">${cell(row[c.key] ?? null, c.type)}</td>`).join('')}</tr>`).join('');
-  const summary = report.summary ? `<div class="box">${Object.entries(report.summary).map(([key, value]) => `<div><span>${esc(summaryLabels[key] ?? key)}</span><b class="num">${esc(`${formatShekel(value)} ₪`)}</b></div>`).join('')}</div>` : '';
+  const summary = report.summary ? `<div class="box">${Object.entries(report.summary).map(([key, value]) => `<div><span>${esc(summaryLabel(key))}</span><b class="num">${esc(isCountSummary(key) ? String(value) : `${formatShekel(value)} ₪`)}</b></div>`).join('')}</div>` : '';
   return a4Frame(shop, report.title, `<div class="meta"><div><b>من:</b> <span class="num">${dateText(report.from)}</span></div><div><b>إلى:</b> <span class="num">${dateText(report.to)}</span></div></div>
     ${report.note ? `<p>${esc(report.note)}</p>` : ''}<table><thead><tr>${report.columns.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>${summary}`, []);
 }
