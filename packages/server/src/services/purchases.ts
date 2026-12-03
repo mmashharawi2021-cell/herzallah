@@ -264,7 +264,8 @@ export function postPurchaseReturn(
         ({ productId, unitId, factor, unitCost, batchId } = it);
         const base = toBaseQty(line.qty, factor);
         if (base > it.baseQty - it.returnedBase) throw new BusinessError(`الكمية أكبر من المتبقي من "${it.productName}" في الفاتورة`, 'purchase_return.too_much');
-        value = mulDivRound(it.stockCost, base, it.baseQty);
+        // cumulative share: returning a line in parts adds up to its stock cost exactly (1001 for 3 = 334 + 333 + 334)
+        value = mulDivRound(it.stockCost, it.returnedBase + base, it.baseQty) - mulDivRound(it.stockCost, it.returnedBase, it.baseQty);
         it.returnedBase += base;
       } else {
         if (!line.productId || !line.unitId) throw new BusinessError('حدد الصنف والوحدة', 'purchase_return.line');
@@ -274,7 +275,7 @@ export function postPurchaseReturn(
         unitId = unit.id;
         factor = unit.factor;
         unitCost = mulDivRound(p.lastCostAgorot, unit.factor, p.lastCostBaseQty);
-        value = unitCost * line.qty;
+        value = lineTotal(unitCost, line.qty);
       }
       const baseQty = toBaseQty(line.qty, factor);
       const { allocations } = removeStockAtValue(tx, { productId, baseQty, value, refType: 'purchase_return', refId: returnId, userId: input.userId, preferBatchId: batchId });
@@ -282,7 +283,7 @@ export function postPurchaseReturn(
         returnId, productId, unitId, factor, qty: line.qty, baseQty, unitCost, total: value, stockValue: value,
         batchId: allocations[0]?.batchId ?? batchId, purchaseItemId: line.purchaseItemId ?? null,
       }).run();
-      total += value;
+      total = sum([total, value]);
     }
     tx.update(purchaseReturns).set({ total, stockValue: total }).where(eq(purchaseReturns.id, returnId)).run();
     const date = businessDate(tx);

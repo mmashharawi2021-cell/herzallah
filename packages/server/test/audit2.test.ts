@@ -382,6 +382,25 @@ describe('2.10 boxes never go negative silently', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------- 2.11
+describe('2.11 purchase return in parts', () => {
+  it('returning a line unit by unit returns exactly its stock cost', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const s = supplier();
+    const start = balance('supplier', s);
+    const purchase = (await ok('owner', 'POST', '/api/purchases', { supplierId: s, lines: [{ productId: p.id, unitId: unit, qty: 3, unitCost: 334 }], discount: 1 })).purchase;
+    expect(purchase.items[0].stockCost).toBe(1001);
+    let total = 0;
+    for (let i = 0; i < 3; i++) {
+      total += (await ok('owner', 'POST', '/api/purchase-returns', { purchaseId: purchase.id, supplierId: s, lines: [{ purchaseItemId: purchase.items[0].id, qty: 1 }], refund: { type: 'account' } })).total;
+    }
+    expect(total).toBe(1001);
+    expect(balance('supplier', s)).toBe(start);
+    await reconcile();
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------- 2.12
 describe('2.12 documents of a day left open past midnight', () => {
   it('sales, receipts and expenses carry the business date; the dashboard shows that day', async () => {
