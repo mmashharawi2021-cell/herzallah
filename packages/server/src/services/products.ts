@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { assertAgorot, formatQty, matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
+import { assertAgorot, formatQty, matchesAll, normalizeArabic, toAsciiDigits, type Agorot } from '@herzallah/shared';
 import { auditLog, batches, categories, productUnits, products, settings, unitBarcodes } from '../db/schema';
 import { BusinessError, addDays, today, type DbLike } from './context';
 import { nextNumber } from './sequences';
@@ -402,7 +402,7 @@ export function findByBarcode(db: DbLike, barcode: string) {
     .select({ productId: productUnits.productId, unitId: productUnits.id })
     .from(unitBarcodes)
     .innerJoin(productUnits, eq(productUnits.id, unitBarcodes.unitId))
-    .where(eq(unitBarcodes.barcode, barcode.trim()))
+    .where(eq(unitBarcodes.barcode, toAsciiDigits(barcode).trim())) // ١٢٣ / ۱۲۳ from an Arabic keyboard
     .get();
 }
 

@@ -191,11 +191,12 @@ function PurchaseForm() {
     }
   }, []);
 
-  const add = async (p: ProductRow) => {
+  /** A scanned barcode brings its own unit (piece or carton); a picked name uses the default purchase unit. */
+  const add = async (p: ProductRow, scannedUnitId?: number) => {
     const d = await api<ProductDetail>(`/api/products/${p.id}`);
-    const unit = d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
+    const unit = d.units.find((u) => u.id === scannedUnitId) ?? d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
     const { last } = unitCostHint(d, unit.factor);
-    setLines((ls) => [...ls, { key: Date.now(), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
+    setLines((ls) => [...ls, { key: Math.max(Date.now(), ...ls.map((l) => l.key + 1)), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
   };
   const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
   const lineTotal = (l: Line) => Math.round((parse(l.cost) ?? 0) * (Number(l.qty) || 0));
@@ -275,7 +276,7 @@ function PurchaseForm() {
         {/* add-item row floats under the header while scrolling down a long invoice (no need to go back up) */}
         <div className="sticky top-[var(--header-h,60px)] z-20 flex flex-wrap items-center gap-3 rounded-t-2xl border-b border-border bg-surface p-4 shadow-[0_10px_14px_-14px_rgb(0_0_0/0.45)] short:p-2.5">
           <div className="min-w-[300px] flex-1">
-            <ProductPicker onPick={(p) => void add(p)} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" />
+            <ProductPicker onPick={(p, unitId) => void add(p, unitId).catch((e: unknown) => setError(errMsg(e, 'تعذر إضافة الصنف')))} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" />
           </div>
           <Button
             type="button"
@@ -662,7 +663,7 @@ function FreePurchaseReturn() {
     <Card className="max-w-4xl space-y-4 p-5" onKeyDown={stopEnter}>
       <p className="text-muted">لإرجاع بضاعة لمورد دون تحديد فاتورة الشراء. تُحسب القيمة بآخر سعر شراء للصنف.</p>
       <Field label="المورد"><Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}><option value="">— اختر المورد —</option>{suppliers.data?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></Field>
-      <ProductPicker onPick={(p) => setLines((ls) => [...ls, { product: p, unitId: p.units[p.units.length - 1]!.id, qty: '1' }])} />
+      <ProductPicker onPick={(p, unitId) => setLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[p.units.length - 1]!.id, qty: '1' }])} />
       {lines.map((l, k) => (
         <div key={k} className="flex items-center gap-3">
           <span className="flex-1 font-bold">{l.product.name} <span className="text-sm font-normal text-muted">المتوفر {l.product.qtyText}</span></span>

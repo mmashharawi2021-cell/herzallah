@@ -158,7 +158,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
 
       {free && (
         <div className="space-y-3">
-          <ProductPicker autoFocus onPick={(p) => setFreeLines((ls) => [...ls, { product: p, unitId: p.units[0]!.id, qty: '1', damaged: false }])} />
+          <ProductPicker autoFocus onPick={(p, unitId) => setFreeLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[0]!.id, qty: '1', damaged: false }])} />
           {freeLines.map((l, k) => (
             <div key={k} className="flex items-center gap-3">
               <span className="flex-1 font-bold">{l.product.name}</span>

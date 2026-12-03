@@ -149,3 +149,20 @@ describe('stock counts: one open count, results frozen at approval (critical 4)'
     expect(one<{ q: number }>('SELECT stock_qty AS q FROM products WHERE id = ?', p.id).q).toBe(p.qty - 1);
   });
 });
+
+describe('scanner barcodes (critical 5)', () => {
+  it('finds a barcode typed with Arabic-Indic or Persian digits, in lookup and while counting', async () => {
+    const hit = one<{ barcode: string; productId: number; unitId: number }>(`
+      SELECT ub.barcode, u.product_id AS productId, u.id AS unitId FROM unit_barcodes ub JOIN product_units u ON u.id = ub.unit_id
+      WHERE ub.barcode GLOB '[0-9]*' ORDER BY ub.id LIMIT 1`);
+    const arabic = hit.barcode.replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]!);
+    const persian = hit.barcode.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]!);
+    for (const code of [hit.barcode, arabic, persian]) {
+      const r = await call('cashier', 'GET', `/api/products/by-barcode/${encodeURIComponent(code)}`);
+      expect(r.statusCode).toBe(200);
+      expect(r.json()).toMatchObject({ productId: hit.productId, unitId: hit.unitId });
+    }
+    const count = (await call('owner', 'POST', '/api/stock-counts', {})).json().id;
+    expect((await call('owner', 'POST', `/api/stock-counts/${count}/scan`, { barcode: arabic })).json().productId).toBe(hit.productId);
+  });
+});

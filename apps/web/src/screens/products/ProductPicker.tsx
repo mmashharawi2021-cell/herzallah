@@ -1,28 +1,50 @@
-import { useQuery } from '@tanstack/react-query';
+import { toAsciiDigits } from '@herzallah/shared';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { useState } from 'react';
 import { Input } from '@/components/ui/field';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { cn } from '@/lib/format';
 import type { ProductRow } from '@/lib/types';
 
 /**
  * Search box for picking a product by name / code / barcode (tokenized server search).
- * A scanner's exact barcode + Enter picks the single match directly.
+ * A scanner sends the barcode + Enter within milliseconds, before the search answers: Enter then resolves the exact
+ * barcode directly (Arabic / Persian digits accepted) and passes the scanned unit; otherwise it waits for the search.
  */
-export function ProductPicker({ onPick, placeholder = 'ابحث بالاسم أو الكود أو امسح الباركود…', autoFocus }: { onPick: (p: ProductRow) => void; placeholder?: string; autoFocus?: boolean }) {
+export function ProductPicker({ onPick, placeholder = 'ابحث بالاسم أو الكود أو امسح الباركود…', autoFocus }: { onPick: (p: ProductRow, scannedUnitId?: number) => void; placeholder?: string; autoFocus?: boolean }) {
+  const qc = useQueryClient();
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
-  const results = useQuery({
-    queryKey: ['products', 'picker', q],
-    queryFn: () => api<ProductRow[]>(`/api/products?q=${encodeURIComponent(q)}`),
-    enabled: q.trim().length > 0,
+  const [missing, setMissing] = useState<string>();
+  const search = (text: string) => ({
+    queryKey: ['products', 'picker', text] as const,
+    queryFn: () => api<ProductRow[]>(`/api/products?q=${encodeURIComponent(text)}`),
   });
+  const results = useQuery({ ...search(q), enabled: q.trim().length > 0 });
   const list = (results.data ?? []).slice(0, 8);
-  const pick = (p: ProductRow) => {
-    onPick(p);
+  const pick = (p: ProductRow, unitId?: number) => {
+    onPick(p, unitId);
     setQ('');
     setActive(0);
+    setMissing(undefined);
+  };
+  const enter = async (text: string, index: number) => {
+    const code = toAsciiDigits(text).trim();
+    if (!code) return;
+    // the visible list belongs to this very text: the user chose with the arrows
+    if (results.data && !results.isFetching && list[index]) return pick(list[index]!);
+    if (!/\s/.test(code) && code.length >= 3) {
+      try {
+        const hit = await api<{ unitId: number; product: ProductRow }>(`/api/products/by-barcode/${encodeURIComponent(code)}`);
+        return pick(hit.product, hit.unitId);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== 'barcode.not_found') throw e;
+      }
+    }
+    const rows = (await qc.fetchQuery(search(text))).slice(0, 8);
+    if (rows[index] ?? rows[0]) pick((rows[index] ?? rows[0])!);
+    else setMissing(`لا يوجد صنف مطابق: ${text}`);
   };
 
   return (
@@ -36,19 +58,21 @@ export function ProductPicker({ onPick, placeholder = 'ابحث بالاسم أ�
         onChange={(e) => {
           setQ(e.target.value);
           setActive(0);
+          setMissing(undefined);
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') setActive((a) => Math.min(a + 1, list.length - 1));
           else if (e.key === 'ArrowUp') setActive((a) => Math.max(a - 1, 0));
           else if (e.key === 'Enter') {
             e.preventDefault();
-            if (list[active]) pick(list[active]);
+            void enter(q, active).catch(() => setMissing('تعذر البحث، حاول مرة أخرى'));
           } else if (e.key === 'Escape') setQ('');
           else return;
           e.preventDefault();
         }}
       />
-      {q.trim() && (
+      {missing && <div role="alert" className="mt-1 font-bold text-danger">{missing}</div>}
+      {q.trim() && !missing && (
         <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-80 overflow-y-auto rounded-xl border border-border bg-surface shadow-xl">
           {results.isFetching && list.length === 0 && <div className="p-3 text-muted">جارٍ البحث…</div>}
           {!results.isFetching && list.length === 0 && <div className="p-3 text-muted">لا توجد نتائج</div>}

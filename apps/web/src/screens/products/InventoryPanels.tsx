@@ -117,7 +117,7 @@ export function DamagePanel() {
     <Card className="max-w-3xl">
       <CardHeader title="تسجيل تلف" />
       <div className="space-y-4 p-5" onKeyDown={stopEnter}>
-        <ProductPicker autoFocus onPick={(x: ProductRow) => { setProductId(x.id); setUnitId(String(x.units[0]?.id ?? '')); setDone(undefined); }} />
+        <ProductPicker autoFocus onPick={(x: ProductRow, scannedUnitId?: number) => { setProductId(x.id); setUnitId(String(scannedUnitId ?? x.units[0]?.id ?? '')); setDone(undefined); }} />
         {p && (
           <>
             <div className="rounded-xl bg-canvas px-4 py-3 text-lg"><span className="font-extrabold">{p.name}</span> <span className="text-muted">— المتوفر: {p.qtyText}</span></div>

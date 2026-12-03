@@ -5,6 +5,7 @@ import {
 import { formatQty } from '@herzallah/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
+import { useAskDialog } from '@/components/AskDialog';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
@@ -132,6 +133,7 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
   const isOwner = useAuth().user?.role === 'owner';
   const qc = useQueryClient();
   const approval = useOwnerApproval();
+  const ask = useAskDialog();
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<CountFilter>('all');
@@ -300,7 +302,7 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
             <Button variant="outline" onClick={() => downloadFile(`/api/stock-counts/${id}.xlsx`, `جرد-${c.number}.xlsx`).catch((e: unknown) => setError(errMsg(e, 'تعذر التصدير')))}><FileSpreadsheet className="size-5" /> Excel</Button>
             {editable && (
               <div className="ms-auto flex gap-2">
-                <Button variant="danger" disabled={cancel.isPending} onClick={() => { if (window.confirm('إلغاء هذا الجرد؟ لن يتغير شيء في المخزون.')) cancel.mutate(); }}><Ban className="size-5" /> إلغاء الجرد</Button>
+                <Button variant="danger" disabled={cancel.isPending} onClick={async () => { if (await ask.confirm({ title: 'إلغاء الجرد', message: 'إلغاء هذا الجرد؟ لن يتغير شيء في المخزون.', confirmLabel: 'إلغاء الجرد', danger: true })) cancel.mutate(); }}><Ban className="size-5" /> إلغاء الجرد</Button>
                 <Button variant="pay" disabled={s.counted === 0} title={s.counted === 0 ? 'لم يُجرد أي صنف بعد' : undefined} onClick={() => { setError(undefined); setConfirm(true); }}>
                   <CheckCircle2 className="size-5" /> اعتماد الجرد
                 </Button>
@@ -357,6 +359,7 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
         </div>
       </Dialog>
       {approval.dialog}
+      {ask.dialog}
     </div>
   );
 }
