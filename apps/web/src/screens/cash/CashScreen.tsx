@@ -59,7 +59,8 @@ function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes:
   const [notes, setNotes] = useState('');
   const isExpense = operation === 'expense';
   const isTransfer = operation === 'transfer';
-  const eligible = isExpense || isTransfer ? boxes : boxes.filter((b) => b.kind === 'cash');
+  // every box: expenses, transfers and the owner's deposits / withdrawals (cash, bank, wallets)
+  const eligible = boxes;
   const box = eligible.find((b) => b.methodId === Number(method));
   const targets = box ? boxes.filter((b) => b.currency === box.currency && b.methodId !== box.methodId) : [];
   const foreign = box !== undefined && box.currency !== 'ILS';

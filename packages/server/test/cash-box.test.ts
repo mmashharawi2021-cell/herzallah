@@ -126,7 +126,6 @@ it('rejects invalid transfers and rolls back both ledger legs, the document and 
     [{ ...transfer, toMethodId: 99999 }, 'payment.method_invalid'],
     [{ ...transfer, amount: 0 }, 'validation'],
     [{ ...transfer, amount: 10_000_000 }, 'transfer.insufficient_balance'],
-    [{ ...transfer, fromMethodId: null }, 'transfer.cash_only'],
   ] as const) {
     const result = await post('/api/box-transfers', input, 'owner');
     expect(result.statusCode).toBe(400);
@@ -201,4 +200,19 @@ it('rolls back the expense document and number when its cash entry fails', async
   const posted = await post('/api/expenses', expense);
   expect(posted.statusCode).toBe(200);
   expect(posted.json().number).toBe(before[0].number + 1);
+});
+
+it('lets the owner deposit into and withdraw from any box (wallet, bank), never the cashier', async () => {
+  const before = await boxes();
+  // the owner deposits into / withdraws from any box: a wallet, the bank, a foreign-currency cash box
+  const deposit = await post('/api/box-transfers', { fromMethodId: null, toMethodId: wallet, amount: 4000, notes: 'إيداع في بال باي' }, 'owner');
+  expect(deposit.statusCode).toBe(200);
+  const bank = database.db.select().from(paymentMethods).all().find((m) => m.name === 'بنك فلسطين')!.id;
+  expect((await post('/api/box-transfers', { fromMethodId: bank, toMethodId: null, amount: 1500 }, 'owner')).statusCode).toBe(200);
+  expect((await post('/api/box-transfers', { fromMethodId: bank, toMethodId: null, amount: 999_999_999 }, 'owner')).json().error.code).toBe('transfer.insufficient_balance');
+  expect((await post('/api/box-transfers', { fromMethodId: null, toMethodId: wallet, amount: 100 })).statusCode).toBe(403); // cashier
+  const after = await boxes();
+  expect(expected(after, wallet)).toBe(expected(before, wallet) + 4000);
+  expect(expected(after, bank)).toBe(expected(before, bank) - 1500);
+  expect((await get('/api/cash-movements?type=owner_deposit')).json().some((m: { methodId: number; amount: number }) => m.methodId === wallet && m.amount === 4000)).toBe(true);
 });

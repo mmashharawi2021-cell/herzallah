@@ -26,9 +26,8 @@ export function postTransfer(db: DbLike, input: {
     if (from && to && from.currency !== to.currency) {
       throw new BusinessError('يجب أن يكون الصندوقان بنفس العملة', 'transfer.currency');
     }
-    if ((!from || !to) && payment.kind !== 'cash') {
-      throw new BusinessError('اختر صندوقاً نقدياً لحركة المالك', 'transfer.cash_only');
-    }
+    // Owner deposit / withdrawal works with every box (cash in any currency, bank, wallets): money the owner puts in
+    // or takes out. A withdrawal still needs enough balance in that box (checked below).
     if (from && boxBalance(tx, session.id, from.methodId) < amount) {
       throw new BusinessError('رصيد الصندوق غير كافٍ', 'transfer.insufficient_balance');
     }
