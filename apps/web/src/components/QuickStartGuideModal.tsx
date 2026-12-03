@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { TIER_LABELS } from '@/lib/format';
 import { useAppVersion } from '@/lib/version';
 
 type GuideTab = 'pos' | 'purchases' | 'cash' | 'backup';
@@ -83,7 +84,7 @@ export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose
                   <li><b className="text-ink">F1:</b> فاتورة جديدة (حفظ الحالية في المسودات)</li>
                   <li><b className="text-ink">F2:</b> التركيز الفوري على حقل البحث والباركود</li>
                   <li><b className="text-ink">F3:</b> اختيار العميل (نقدي أو آجل)</li>
-                  <li><b className="text-ink">F4:</b> تغيير شريحة السعر (مفرق / جملة / جملة الجملة)</li>
+                  <li><b className="text-ink">F4:</b> تغيير شريحة السعر ({TIER_LABELS.retail} / {TIER_LABELS.wholesale} / {TIER_LABELS.super_wholesale})</li>
                   <li><b className="text-ink">F6:</b> تسجيل مرتجع بيع</li>
                   <li><b className="text-ink">F7:</b> استعراض آخر فواتير اليوم</li>
                   <li><b className="text-ink">F8 / F9:</b> تعليق الفاتورة واستدعاء المعلقة</li>
@@ -205,7 +206,7 @@ export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose
                   <Database className="size-4 text-cyan-600" /> النسخ الاحتياطي التلقائي
                 </div>
                 <ul className="space-y-1 text-xs text-muted">
-                  <li>نسخ محلي دوري بصيغة <b className="text-ink">VACUUM INTO</b> الآمنة يومياً وعند إغلاق البرنامج.</li>
+                  <li>نسخة محلية كاملة ومفحوصة عند إغلاق اليوم وعند إغلاق البرنامج.</li>
                   <li>حفظ وتدوير آخر 30 نسخة احتياطية محلية تلقائياً.</li>
                   <li>تشفير سحابي متقدم بنظام <b className="text-ink">AES-256-GCM</b> بكلمة مرور خاصة لحمايتها على السحابة.</li>
                 </ul>

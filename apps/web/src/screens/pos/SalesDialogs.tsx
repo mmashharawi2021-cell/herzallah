@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DateInput } from '@/components/ui/date-input';
 import { Ban, Pencil, Printer, RotateCcw, Search } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
@@ -13,6 +14,7 @@ import { cn, dateText, shekel, TIER_LABELS, timeText } from '@/lib/format';
 import { a4Html, printInvoice, printReturn, savePdf } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, DraftView, PaymentMethod, ProductRow, ReturnDetail, SaleDetail, ShopInfo } from '@/lib/types';
+import { fetchShop } from '@/lib/shop';
 import { ProductPicker } from '../products/ProductPicker';
 
 type Approve = (actions: string[]) => Promise<string | null>;
@@ -49,7 +51,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<ReturnDetail | null>(null);
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const ask = useAskDialog();
   const target = inv?.customer ?? customer;
 
@@ -218,7 +220,7 @@ interface SaleRow {
 export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve; onClose: () => void; onEdit: (d: DraftView) => void }) {
   const { user } = useAuth();
   const qc = useQueryClient();
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const ask = useAskDialog();
   const today = new Date();
   const [date, setDate] = useState(`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`);
@@ -269,7 +271,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
             <button key={v} onClick={() => setView(v)} className={cn('rounded-lg px-4 py-2 font-bold', view === v ? 'bg-primary text-on-primary' : 'text-muted')}>{v === 'sales' ? 'الفواتير' : 'سجل المرتجعات'}</button>
           ))}
         </div>
-        <Input type="date" className="w-52" value={date} onChange={(e) => setDate(e.target.value)} />
+        <DateInput className="w-52" value={date} onChange={(v) => setDate(v)} />
         {view === 'sales' && <Input autoFocus placeholder="رقم الفاتورة أو اسم العميل…" value={q} onChange={(e) => setQ(e.target.value)} />}
       </div>
       <ErrorText>{error}</ErrorText>

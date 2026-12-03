@@ -7,7 +7,18 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export const TIER_LABELS: Record<PriceTier, string> = { retail: 'مفرق', wholesale: 'جملة', super_wholesale: 'جملة الجملة' };
+export const DEFAULT_TIER_LABELS: Readonly<Record<PriceTier, string>> = { retail: 'مفرق', wholesale: 'جملة', super_wholesale: 'جملة الجملة' };
+/**
+ * The price-tier names saved in Settings → «أسماء شرائح الأسعار» (3.9). One live object for every screen and print
+ * template: `fetchShop()` (lib/shop.ts) refreshes it each time the shop info is loaded (login screen, after saving).
+ */
+export const TIER_LABELS: Record<PriceTier, string> = { ...DEFAULT_TIER_LABELS };
+export function setTierLabels(names: Partial<Record<PriceTier, string>> | null | undefined) {
+  for (const tier of Object.keys(DEFAULT_TIER_LABELS) as PriceTier[]) {
+    const name = names?.[tier]?.trim();
+    TIER_LABELS[tier] = name || DEFAULT_TIER_LABELS[tier];
+  }
+}
 
 const SYMBOL: Record<Currency, string> = { ILS: '₪', USD: '$', JOD: 'د.أ' };
 

@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { DateInput } from '@/components/ui/date-input';
 import { AlertTriangle, FileSpreadsheet, FileText, PackagePlus, Plus, Printer, RotateCcw, Save, Sparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { formatShekel, parseShekel } from '@herzallah/shared';
+import { formatShekel, parseShekel, mulDivRound, parseScaled } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
@@ -9,11 +10,14 @@ import { Badge, Select, stopEnter, Tabs } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError, downloadFile } from '@/lib/api';
+import { useAskDialog } from '@/components/AskDialog';
+import { withBoxConfirm } from '@/lib/box-confirm';
 import { printDoc, purchaseHtml, purchaseReturnHtml, savePdf } from '@/lib/print';
-import { cn, dateText, shekel, timeText } from '@/lib/format';
+import { cn, dateText, shekel, timeText, TIER_LABELS } from '@/lib/format';
 import type { PaymentMethod, ProductDetail, ProductRow, PurchaseDetail, PurchaseReturnDetail, ShopInfo, SuggestedPurchaseDraft, Supplier } from '@/lib/types';
 import { ProductPicker } from '../products/ProductPicker';
 import { ProductFormDialog } from '../products/ProductFormDialog';
+import { fetchShop } from '@/lib/shop';
 import { SmartPurchaseImportModal } from './SmartPurchaseImportModal';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -199,14 +203,25 @@ function PurchaseForm() {
     setLines((ls) => [...ls, { key: Math.max(Date.now(), ...ls.map((l) => l.key + 1)), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
   };
   const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
-  const lineTotal = (l: Line) => Math.round((parse(l.cost) ?? 0) * (Number(l.qty) || 0));
+  /** Same integer math as the server (fractionalLine): qty in thousandths × cost ÷ 1000, half-up; never a float product (3.10). */
+  const lineTotal = (l: Line) => {
+    const cost = parse(l.cost);
+    if (cost === null) return 0;
+    try {
+      const milli = parseScaled(l.qty.trim() || '0', 3, 'الكمية');
+      return milli > 0 ? mulDivRound(cost, milli, 1000) : 0;
+    } catch {
+      return 0; // not a valid quantity yet (the row shows its own error when saving)
+    }
+  };
   const subtotal = lines.reduce((a, l) => a + lineTotal(l), 0);
   const disc = parse(discount) ?? 0;
   const total = subtotal - disc;
   const onAccount = total - pay.totalIls;
 
+  const boxAsk = useAskDialog();
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!supplierId) throw new Error('اختر المورد');
       posting.current = true;
       if (lines.length === 0) throw new Error('أضف أصنافاً');
@@ -230,7 +245,11 @@ function PurchaseForm() {
       };
       if (pay.invalid) throw new Error('يوجد مبلغ دفع غير صالح');
       if (pay.totalIls > total) throw new Error('المدفوع أكبر من إجمالي الفاتورة');
-      return api<{ number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail }>('/api/purchases', { body });
+      // more cash than the box holds: the server asks the owner to confirm (cash.box_short), then we resend
+      const posted = await withBoxConfirm(boxAsk.confirm, (allowNegativeBox) =>
+        api<{ number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail }>('/api/purchases', { body: { ...body, allowNegativeBox } }));
+      if (!posted) throw new Error('لم تُحفظ الفاتورة: رصيد الصندوق غير كافٍ');
+      return posted;
     },
     onSettled: () => { posting.current = false; },
     onSuccess: (r) => {
@@ -248,6 +267,7 @@ function PurchaseForm() {
 
   return (
     <div className="space-y-4" onKeyDown={stopEnter}>
+      {boxAsk.dialog}
       {restoredNotice && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/40 bg-warn-bg px-4 py-3 font-bold text-warn">
           <span>{restoredNotice}</span>
@@ -268,7 +288,7 @@ function PurchaseForm() {
             </Field>
           </div>
           <Field label="رقم فاتورة المورد"><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} /></Field>
-          <Field label="التاريخ"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+          <Field label="التاريخ"><DateInput value={date} onChange={(v) => setDate(v)} /></Field>
         </div>
       </Card>
 
@@ -321,7 +341,7 @@ function PurchaseForm() {
                     <div className="text-muted">التكلفة الحالية: <span className="num">{hint.avg !== null ? shekel(hint.avg) : '—'}</span></div>
                     {higher && <Badge tone="warn">أغلى من آخر شراء</Badge>}
                   </td>
-                  <td className="px-2 py-2">{l.product.trackExpiry ? <Input type="date" className="h-11 w-44" value={l.expiry} onChange={(e) => patch(l.key, { expiry: e.target.value })} /> : <span className="text-muted">—</span>}</td>
+                  <td className="px-2 py-2">{l.product.trackExpiry ? <DateInput className="h-11 w-44" aria-label="تاريخ الصلاحية" value={l.expiry} onChange={(v) => patch(l.key, { expiry: v })} /> : <span className="text-muted">—</span>}</td>
                   <td className="px-2 py-2"><span className="num font-extrabold">{shekel(lineTotal(l))}</span></td>
                   <td className="px-2 py-2"><Button variant="ghost" size="icon" className="text-danger" aria-label="حذف" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}><X className="size-5" /></Button></td>
                 </tr>
@@ -440,7 +460,7 @@ function CostChangesDialog({ result, onClose }: { result: { number: number; tota
                   <div className="ms-auto">{saved.includes(c.productId) ? <Badge tone="primary">حُفظت الأسعار</Badge> : <Button variant="outline" onClick={() => void saveProduct(c)}><Save className="size-4" /> حفظ الأسعار</Button>}</div>
                 </div>
                 <table className="w-full text-base">
-                  <thead className="text-muted"><tr><th className="py-1 text-start">الوحدة</th><th className="py-1 text-start">التكلفة الجديدة</th><th className="py-1 text-start">مفرق</th><th className="py-1 text-start">جملة</th><th className="py-1 text-start">جملة الجملة</th></tr></thead>
+                  <thead className="text-muted"><tr><th className="py-1 text-start">الوحدة</th><th className="py-1 text-start">التكلفة الجديدة</th><th className="py-1 text-start">{TIER_LABELS.retail}</th><th className="py-1 text-start">{TIER_LABELS.wholesale}</th><th className="py-1 text-start">{TIER_LABELS.super_wholesale}</th></tr></thead>
                   <tbody>
                     {c.units.map((u) => (
                       <tr key={u.id}>
@@ -475,7 +495,7 @@ function CostChangesDialog({ result, onClose }: { result: { number: number; tota
 interface PurchaseRow { id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }
 /** «طباعة A4 / حفظ PDF / Excel» for a purchase document (the invoice or a return) exactly as it was saved. */
 function DocExportButtons({ html, fileName, xlsxUrl, compact }: { html: (shop: ShopInfo['shop']) => string; fileName: string; xlsxUrl: string; compact?: boolean }) {
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const [error, setError] = useState<string>();
   const run = (fn: () => Promise<unknown>) => { setError(undefined); fn().catch((e) => setError(errMsg(e, 'تعذر التصدير'))); };
   const size = compact ? 'md' : 'lg';
@@ -506,8 +526,8 @@ function PurchasesList() {
   return (
     <Card>
       <div className="flex items-center gap-3 border-b border-border p-4">
-        <label className="flex items-center gap-2 font-bold text-muted">من <Input type="date" className="h-11 w-44" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-        <label className="flex items-center gap-2 font-bold text-muted">إلى <Input type="date" className="h-11 w-44" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <label className="flex items-center gap-2 font-bold text-muted">من <DateInput className="h-11 w-44" value={from} onChange={(v) => setFrom(v)} /></label>
+        <label className="flex items-center gap-2 font-bold text-muted">إلى <DateInput className="h-11 w-44" value={to} onChange={(v) => setTo(v)} /></label>
       </div>
       <table className="w-full text-base">
         <thead className="bg-bar text-white"><tr><th className="px-4 py-2.5 text-start">رقم</th><th className="px-3 py-2.5 text-start">التاريخ</th><th className="px-3 py-2.5 text-start">المورد</th><th className="px-3 py-2.5 text-start">فاتورة المورد</th><th className="px-3 py-2.5 text-start">الإجمالي</th><th className="px-3 py-2.5 text-start">المدفوع</th><th className="px-3 py-2.5 text-start">على الحساب</th></tr></thead>

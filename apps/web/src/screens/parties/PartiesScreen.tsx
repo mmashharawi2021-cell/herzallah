@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DateInput } from '@/components/ui/date-input';
 import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, RotateCcw, Search } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { useAskDialog } from '@/components/AskDialog';
+import { withBoxConfirm } from '@/lib/box-confirm';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/controls';
 import { Card } from '@/components/ui/card';
@@ -12,6 +14,7 @@ import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
 import { printDoc, savePdf, statementHtml } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, ShopInfo, Statement, StatementRow, Supplier } from '@/lib/types';
+import { fetchShop } from '@/lib/shop';
 import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -95,7 +98,7 @@ function EditLoader({ kind, id, onClose, onDeleted }: { kind: PartyKind; id: num
 }
 
 function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing') => void; onHidden: () => void }) {
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const now = new Date();
   const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [to, setTo] = useState(iso(now));
@@ -113,7 +116,9 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
     setError(undefined);
     setCancelling(r.id);
     try {
-      await api(r.docType === 'clearing' ? `/api/vouchers/clearing/${r.docId}/void` : `/api/vouchers/${r.docId}/void`, { body: {} });
+      if (r.docType === 'clearing') await api(`/api/vouchers/clearing/${r.docId}/void`, { body: {} });
+      // a receipt's money leaves the box again: confirm when the box does not hold it (cash.box_short)
+      else await withBoxConfirm(ask.confirm, (allowNegativeBox) => api(`/api/vouchers/${r.docId}/void`, { body: { allowNegativeBox } }));
       void qc.invalidateQueries();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'تعذر إلغاء السند');
@@ -179,8 +184,8 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
       <Card>
         <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
           <h3 className="me-auto text-xl font-bold">كشف الحساب</h3>
-          <label className="flex items-center gap-2 font-bold text-muted">من <Input type="date" className="h-11 w-44" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-          <label className="flex items-center gap-2 font-bold text-muted">إلى <Input type="date" className="h-11 w-44" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+          <label className="flex items-center gap-2 font-bold text-muted">من <DateInput className="h-11 w-44" value={from} onChange={(v) => setFrom(v)} /></label>
+          <label className="flex items-center gap-2 font-bold text-muted">إلى <DateInput className="h-11 w-44" value={to} onChange={(v) => setTo(v)} /></label>
           <Button variant="outline" onClick={printStatement}><Printer className="size-5" /> طباعة A4</Button>
           <Button variant="outline" onClick={saveStatement}><FileText className="size-5" /> تصدير PDF</Button>
           <Button variant="outline" onClick={()=>void copyStatement()}>نسخ كصورة للواتساب</Button>

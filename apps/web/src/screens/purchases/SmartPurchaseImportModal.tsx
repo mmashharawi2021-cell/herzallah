@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { DateInput } from '@/components/ui/date-input';
 import {
   AlertCircle,
   ArrowRight,
@@ -504,12 +505,7 @@ export function SmartPurchaseImportModal({
 
             <div>
               <label className="mb-1 block text-xs font-bold text-muted">تاريخ الفاتورة</label>
-              <Input
-                type="date"
-                value={invoiceDate}
-                onChange={(e) => setInvoiceDate(e.target.value)}
-                className="h-9 text-sm"
-              />
+              <DateInput value={invoiceDate} onChange={setInvoiceDate} className="h-9 text-sm" />
             </div>
           </div>
 

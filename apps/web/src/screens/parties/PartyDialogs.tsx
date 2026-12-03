@@ -1,19 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, HandCoins, Image, Printer, Save, Trash2 } from 'lucide-react';
-import { useState } from 'react';
-import { formatShekel, parseShekel } from '@herzallah/shared';
+import { useDeferredValue, useState } from 'react';
+import { formatShekel, parseShekel, similarNames } from '@herzallah/shared';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
 import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
-import { Dialog } from '@/components/ui/dialog';
-import { ErrorText, Field, Input } from '@/components/ui/field';
+import { Dialog, DialogActions } from '@/components/ui/dialog';
+import { ErrorText, Field, Input, SimilarNameHint } from '@/components/ui/field';
 import { useAskDialog } from '@/components/AskDialog';
 import { api, ApiError } from '@/lib/api';
 import { withBoxConfirm } from '@/lib/box-confirm';
-import { shekel } from '@/lib/format';
+import { shekel, TIER_LABELS } from '@/lib/format';
 import { clearingHtml, printDoc, voucherHtml, type PrintTemplate } from '@/lib/print';
 import type { ClearingDetail, Customer, PriceTier, ShopInfo, Supplier, VoucherDetail } from '@/lib/types';
+import { fetchShop } from '@/lib/shop';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 
 export type PartyKind = 'customer' | 'supplier';
@@ -50,6 +51,13 @@ export function PartyFormDialog({ kind, party, onClose, onSaved, onDeleted }: { 
   const [opening, setOpening] = useState(toText(party?.openingBalance));
   const [notes, setNotes] = useState(party?.notes ?? '');
   const [error, setError] = useState<string>();
+  // similar names (active and stopped) warn but never block (phase 2 decision)
+  const existing = useQuery({
+    queryKey: [kind === 'customer' ? 'customers' : 'suppliers', 'all-names'],
+    queryFn: () => api<{ id: number; name: string }[]>(`/api/${kind === 'customer' ? 'customers' : 'suppliers'}?includeInactive=true`),
+  });
+  const typedName = useDeferredValue(name);
+  const similar = similarNames(typedName, existing.data ?? [], party?.id).map((x) => x.name);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -87,14 +95,14 @@ export function PartyFormDialog({ kind, party, onClose, onSaved, onDeleted }: { 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={party ? `تعديل ${label}: ${party.name}` : `${label} جديد`} className="w-[min(760px,calc(100vw-32px))]">
       <div className="grid grid-cols-2 gap-4" onKeyDown={stopEnter}>
-        <Field label="الاسم *"><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="الاسم *"><Input value={name} onChange={(e) => setName(e.target.value)} /><SimilarNameHint names={similar} /></Field>
         <Field label="الهاتف"><Input dir="ltr" className="text-right" value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>
         <div className="col-span-2"><Field label="العنوان"><Input value={address} onChange={(e) => setAddress(e.target.value)} /></Field></div>
         {kind === 'customer' && !party?.isWalkIn && (
           <>
             <Field label="الشريحة السعرية الافتراضية">
               <Select value={tier} onChange={(e) => setTier(e.target.value as PriceTier)}>
-                <option value="retail">مفرق</option><option value="wholesale">جملة</option><option value="super_wholesale">جملة الجملة</option>
+                <option value="retail">{TIER_LABELS.retail}</option><option value="wholesale">{TIER_LABELS.wholesale}</option><option value="super_wholesale">{TIER_LABELS.super_wholesale}</option>
               </Select>
             </Field>
             <Field label="الحد الائتماني ₪" hint="0 = لا بيع آجل بدون رمز المالك"><Input dir="ltr" className="text-right num" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></Field>
@@ -154,7 +162,7 @@ function PrintChoice({ title, text, html, onWhatsApp, onClose }: { title: string
 
 export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party: { id: number; name: string; balance: number }; onClose: () => void }) {
   const qc = useQueryClient();
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const [pay, setPay] = useState<{ lines: PaymentLineValue[]; totalIls: number; invalid: boolean }>({ lines: [], totalIls: 0, invalid: false });
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string>();
@@ -201,12 +209,15 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
         <PaymentLines autoFocus onChange={setPay} />
         <div className="mt-3"><Field label="البيان"><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={receipt ? 'دفعة من الحساب' : 'دفعة على الحساب'} /></Field></div>
       </div>
-      {pay.totalIls > 0 && <p className="mt-3 text-base text-muted">الرصيد بعد السند: <b className="num">{shekel(party.balance - pay.totalIls)}</b></p>}
-      <div className="mt-3"><ErrorText>{error}</ErrorText></div>
-      <div className="mt-4 flex justify-end gap-3">
-        <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
-        <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><HandCoins className="size-5" /> حفظ السند</Button>
-      </div>
+      {/* sticky: the save button and the balance after the voucher stay on screen at 1093 × 544 (3.7) */}
+      <DialogActions>
+        <div className="mb-2 empty:hidden"><ErrorText>{error}</ErrorText></div>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {pay.totalIls > 0 && <p className="me-auto text-base text-muted">الرصيد بعد السند: <b className="num">{shekel(party.balance - pay.totalIls)}</b></p>}
+          <Button variant="outline" size="lg" className="short:h-12" onClick={onClose}>إلغاء</Button>
+          <Button size="lg" className="short:h-12" disabled={save.isPending} onClick={() => save.mutate()}><HandCoins className="size-5" /> حفظ السند</Button>
+        </div>
+      </DialogActions>
       {approval.dialog}
       {ask.dialog}
     </Dialog>
@@ -217,7 +228,7 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
 
 export function ClearingDialog({ customerId, supplierId, onClose }: { customerId?: number; supplierId?: number; onClose: () => void }) {
   const qc = useQueryClient();
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const customers = useQuery({ queryKey: ['customers'], queryFn: () => api<Customer[]>('/api/customers') });
   const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => api<Supplier[]>('/api/suppliers') });
   const [cId, setCId] = useState(customerId ? String(customerId) : '');
@@ -268,11 +279,13 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
         <Field label="رقم الحوالة (اختياري)"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
         <div className="col-span-2"><Field label="ملاحظات"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field></div>
       </div>
-      <div className="mt-4"><ErrorText>{error}</ErrorText></div>
-      <div className="mt-4 flex justify-end gap-3">
-        <Button variant="outline" size="lg" onClick={onClose}>إلغاء</Button>
-        <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><ArrowLeftRight className="size-5" /> حفظ سند المقاصة</Button>
-      </div>
+      <DialogActions>
+        <div className="mb-2 empty:hidden"><ErrorText>{error}</ErrorText></div>
+        <div className="flex justify-end gap-3">
+          <Button variant="outline" size="lg" className="short:h-12" onClick={onClose}>إلغاء</Button>
+          <Button size="lg" className="short:h-12" disabled={save.isPending} onClick={() => save.mutate()}><ArrowLeftRight className="size-5" /> حفظ سند المقاصة</Button>
+        </div>
+      </DialogActions>
     </Dialog>
   );
 }

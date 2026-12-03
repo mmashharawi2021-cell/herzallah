@@ -6,11 +6,12 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
+import { TIER_LABELS } from '@/lib/format';
 
-const FIELDS: { key: keyof PricingMargins; label: string }[] = [
-  { key: 'retailBp', label: 'ربح المفرق %' },
-  { key: 'wholesaleBp', label: 'ربح الجملة %' },
-  { key: 'superWholesaleBp', label: 'ربح السعر الخاص %' },
+const FIELDS: { key: keyof PricingMargins; label: () => string }[] = [
+  { key: 'retailBp', label: () => `ربح ${TIER_LABELS.retail} %` },
+  { key: 'wholesaleBp', label: () => `ربح ${TIER_LABELS.wholesale} %` },
+  { key: 'superWholesaleBp', label: () => `ربح ${TIER_LABELS.super_wholesale} %` },
 ];
 // basis points ↔ "25" / "12.5": the same exact two-decimal parser as money, no floats
 const toText = (bp: number) => formatShekel(bp).replace(/,/g, '').replace(/\.00$/, '');
@@ -41,7 +42,7 @@ export function PricingSection() {
       <p className="mb-4 text-muted">عند إضافة صنف جديد وكتابة سعر الشراء، تُقترح أسعار البيع تلقائياً بهذه النسب. يمكن تعديل أي سعر يدوياً قبل الحفظ.</p>
       <div className="grid gap-3 sm:grid-cols-3" onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}>
         {FIELDS.map((f) => (
-          <Field key={f.key} label={f.label}>
+          <Field key={f.key} label={f.label()}>
             <Input dir="ltr" inputMode="decimal" className="text-right num" value={values[f.key]}
               onChange={(e) => { setMessage(undefined); setValues((v) => ({ ...v, [f.key]: e.target.value })); }} />
           </Field>

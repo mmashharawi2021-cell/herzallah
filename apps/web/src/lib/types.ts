@@ -13,6 +13,8 @@ export interface ShopInfo {
   shop: { name: string; subtitle: string; activity?: string; address?: string; phone?: string; logo?: string | null; invoiceFooter?: string } | null;
   theme: 'light' | 'dark';
   printers?: { thermal: string | null; a4: string | null };
+  /** Names saved in Settings for the three price tiers (3.9). */
+  priceTierNames?: Record<PriceTier, string>;
 }
 
 export interface PaymentMethod {
@@ -68,7 +70,7 @@ export interface Dashboard {
     };
     smartBriefing: {
       criticalExpiry: { count: number; items: { name: string; daysLeft: number; qtyText: string }[] };
-      fastLowStock: { productId: number; name: string; sold30: number; qtyText: string }[];
+      fastLowStock: { productId: number; name: string; sold30: number; sold30Text: string; qtyText: string }[];
       overdueReceivables: { customerId: number; name: string; overdue: number; total: number }[];
     };
   };

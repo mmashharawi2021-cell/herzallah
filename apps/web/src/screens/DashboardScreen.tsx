@@ -29,6 +29,16 @@ function Line({ label, value, className }: { label: ReactNode; value: ReactNode;
   );
 }
 
+/** A briefing row: the name, then its details in plain text with only the numbers in `num` (3.8). */
+function BriefItem({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div className="border-b border-dashed border-border py-1.5 last:border-0">
+      <div className="font-bold">{name}</div>
+      <div className="text-base text-muted">{children}</div>
+    </div>
+  );
+}
+
 function Empty({ children }: { children: ReactNode }) {
   return <p className="px-5 py-8 text-center text-lg text-muted">{children}</p>;
 }
@@ -53,12 +63,12 @@ export function DashboardScreen() {
 
       {o && <Card className="overflow-hidden border-2 border-primary/20">
         <button className="flex w-full items-center gap-3 bg-primary px-5 py-3 text-start text-white" onClick={() => setBriefingOpen((value) => !value)} aria-expanded={briefingOpen}>
-          <span className="text-xl font-extrabold">نبض المحل اليومي</span><span className="text-white/70">ثلاث أولويات تحتاج انتباهك</span><ChevronDown className={cn('ms-auto size-5 transition', briefingOpen && 'rotate-180')}/>
+          <span className="text-xl font-extrabold">نبض المحل اليومي</span><span className="text-white/70">صلاحية قريبة · نواقص تُباع بسرعة · ديون متأخرة</span><ChevronDown className={cn('ms-auto size-5 transition', briefingOpen && 'rotate-180')}/>
         </button>
         {briefingOpen && <div className="grid gap-0 divide-y divide-border lg:grid-cols-3 lg:divide-x lg:divide-x-reverse lg:divide-y-0">
-          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-warn"><CalendarClock className="size-5"/>تنبيهات الصلاحية الحرجة <span className="num">({o.smartBriefing.criticalExpiry.count})</span></h3>{o.smartBriefing.criticalExpiry.items.length?o.smartBriefing.criticalExpiry.items.map((item)=><Line key={`${item.name}-${item.daysLeft}`} label={item.name} value={`${item.daysLeft} يوم · ${item.qtyText}`}/>):<p className="mt-2 text-muted">لا توجد دفعات خلال 30 يوماً.</p>}</div>
-          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-warn"><PackageMinus className="size-5"/>نواقص سريعة الحركة</h3>{o.smartBriefing.fastLowStock.length?o.smartBriefing.fastLowStock.map((item)=><Line key={item.productId} label={item.name} value={`${item.sold30} وحدة · ${item.qtyText}`}/>):<p className="mt-2 text-muted">لا توجد نواقص سريعة حالياً.</p>}</div>
-          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-danger"><HandCoins className="size-5"/>تحصيل الديون المتأخرة</h3>{o.smartBriefing.overdueReceivables.length?o.smartBriefing.overdueReceivables.map((item)=><Line key={item.customerId} label={item.name} value={shekel(item.overdue)}/>):<p className="mt-2 text-muted">لا توجد ديون أقدم من 30 يوماً.</p>}</div>
+          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-warn"><CalendarClock className="size-5"/>تنتهي صلاحيتها خلال 30 يوماً <span className="num">({o.smartBriefing.criticalExpiry.count})</span></h3>{o.smartBriefing.criticalExpiry.items.length?o.smartBriefing.criticalExpiry.items.map((item)=><BriefItem key={`${item.name}-${item.daysLeft}`} name={item.name}>{item.daysLeft<=0?'انتهت صلاحيتها':<>تنتهي بعد <span className="num font-bold text-ink">{item.daysLeft}</span> يوم</>} · الكمية: {item.qtyText}</BriefItem>):<p className="mt-2 text-muted">لا توجد دفعات تنتهي خلال 30 يوماً.</p>}</div>
+          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-warn"><PackageMinus className="size-5"/>نواقص تُباع بسرعة</h3>{o.smartBriefing.fastLowStock.length?o.smartBriefing.fastLowStock.map((item)=><BriefItem key={item.productId} name={item.name}>بيع آخر 30 يوماً: {item.sold30Text} · المتوفر: {item.qtyText}</BriefItem>):<p className="mt-2 text-muted">لا توجد نواقص سريعة الحركة حالياً.</p>}</div>
+          <div className="p-4"><h3 className="flex items-center gap-2 font-extrabold text-danger"><HandCoins className="size-5"/>ديون مضى عليها أكثر من 30 يوماً</h3>{o.smartBriefing.overdueReceivables.length?o.smartBriefing.overdueReceivables.map((item)=><Line key={item.customerId} label={item.name} value={shekel(item.overdue)}/>):<p className="mt-2 text-muted">لا توجد ديون أقدم من 30 يوماً.</p>}</div>
         </div>}
       </Card>}
 

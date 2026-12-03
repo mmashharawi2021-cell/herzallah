@@ -6,7 +6,7 @@ import { Card, CardHeader } from '@/components/ui/card';
 import { Badge, Select, stopEnter } from '@/components/ui/controls';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError, downloadFile, fileToBase64 } from '@/lib/api';
-import { cn, dateText, shekel } from '@/lib/format';
+import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
 import type { Category, ProductDetail, ProductRow } from '@/lib/types';
 import { ProductPicker } from './ProductPicker';
 
@@ -252,7 +252,7 @@ export function ExcelPanel() {
             )}
             <table className="w-full text-base">
               <thead className="border-b-2 border-border text-muted">
-                <tr><th className="py-2 text-start">الأسطر</th><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">التصنيف</th><th className="py-2 text-start">الوحدات والأسعار (مفرق / جملة / جملة الجملة)</th><th className="py-2 text-start">الرصيد الافتتاحي</th></tr>
+                <tr><th className="py-2 text-start">الأسطر</th><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">التصنيف</th><th className="py-2 text-start">الوحدات والأسعار ({TIER_LABELS.retail} / {TIER_LABELS.wholesale} / {TIER_LABELS.super_wholesale})</th><th className="py-2 text-start">الرصيد الافتتاحي</th></tr>
               </thead>
               <tbody>
                 {preview.products.map((p) => (

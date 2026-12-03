@@ -7,7 +7,7 @@ import { Badge, Tabs } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText } from '@/components/ui/field';
 import { api } from '@/lib/api';
-import { cn, dateText, shekel, timeText, todayText } from '@/lib/format';
+import { cn, dateText, shekel, timeText, todayText, TIER_LABELS } from '@/lib/format';
 import type { Movement, ProductDetail } from '@/lib/types';
 import { ProductFormDialog } from './ProductFormDialog';
 
@@ -102,7 +102,7 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
           {tab === 'units' && (
             <table className="w-full text-base">
               <thead className="border-b-2 border-border text-muted">
-                <tr><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">عدد الحبات</th><th className="py-2 text-start">مفرق</th><th className="py-2 text-start">جملة</th><th className="py-2 text-start">سعر خاص</th><th className="py-2 text-start">الباركودات</th></tr>
+                <tr><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">عدد الحبات</th><th className="py-2 text-start">{TIER_LABELS.retail}</th><th className="py-2 text-start">{TIER_LABELS.wholesale}</th><th className="py-2 text-start">{TIER_LABELS.super_wholesale}</th><th className="py-2 text-start">الباركودات</th></tr>
               </thead>
               <tbody>
                 {p.units.map((u) => (

@@ -13,6 +13,7 @@ import { withBoxConfirm } from '@/lib/box-confirm';
 import { currencyLabel, dateText, money, timeText } from '@/lib/format';
 import type { Currency, Dashboard, SessionBox, SessionState, ShopInfo } from '@/lib/types';
 import { buildShiftDigestText, copyShiftDigestCard, type ShiftDigestCardInput } from '@/lib/whatsapp-card';
+import { fetchShop } from '@/lib/shop';
 import { CloseDayDialog } from '../SessionGate';
 
 const TYPES: Record<string, string> = {
@@ -162,7 +163,7 @@ const documentNumber = (m: Movement) => m.documentNumber ?? m.docId;
 export function CashScreen() {
   const { user } = useAuth();
   const qc = useQueryClient();
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/api/dashboard') });
   const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session') });
   const sessionId = session.data?.session?.id;
@@ -178,7 +179,8 @@ export function CashScreen() {
   const [cancelError, setCancelError] = useState<string>();
   const ask = useAskDialog();
   const cancelDoc = useMutation({
-    mutationFn: (m: Movement) => api(CANCELLABLE[m.type]!(m.docId!), { body: {} }),
+    // cancelling a receipt takes its money back out of the box: confirm when the box does not hold it (cash.box_short)
+    mutationFn: (m: Movement) => withBoxConfirm(ask.confirm, (allowNegativeBox) => api(CANCELLABLE[m.type]!(m.docId!), { body: { allowNegativeBox } })),
     onSuccess: () => { setSelected(undefined); void qc.invalidateQueries(); },
     onError: (e) => setCancelError(e instanceof ApiError ? e.message : 'تعذر إلغاء المستند'),
   });

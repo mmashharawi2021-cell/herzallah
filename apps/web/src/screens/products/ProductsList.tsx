@@ -6,7 +6,7 @@ import { Button, Kbd } from '@/components/ui/button';
 import { Badge, Select, Tabs } from '@/components/ui/controls';
 import { ErrorText, Input } from '@/components/ui/field';
 import { api } from '@/lib/api';
-import { cn, dateText, shekel } from '@/lib/format';
+import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
 import type { Category, ProductRow } from '@/lib/types';
 import { ProductDetailDialog } from './ProductDetailDialog';
 import { ProductFormDialog } from './ProductFormDialog';
@@ -101,9 +101,9 @@ export function ProductsList() {
               <th className="px-3 py-3 text-start">التصنيف</th>
               <th className="px-3 py-3 text-start">المتوفر</th>
               <th className="px-3 py-3 text-start">الوحدة</th>
-              <th className="px-3 py-3 text-start">مفرق</th>
-              <th className="px-3 py-3 text-start">جملة</th>
-              <th className="px-3 py-3 text-start">سعر خاص</th>
+              <th className="px-3 py-3 text-start">{TIER_LABELS.retail}</th>
+              <th className="px-3 py-3 text-start">{TIER_LABELS.wholesale}</th>
+              <th className="px-3 py-3 text-start">{TIER_LABELS.super_wholesale}</th>
               <th className="px-3 py-3 text-start">أقرب انتهاء</th>
               {isOwner && <th className="px-3 py-3 text-start">متوسط التكلفة</th>}
               {isOwner && <th className="px-3 py-3 text-start">قيمة المخزون</th>}

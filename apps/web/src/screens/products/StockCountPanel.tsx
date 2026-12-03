@@ -15,6 +15,7 @@ import { ErrorText, Field, Input } from '@/components/ui/field';
 import { api, ApiError, downloadFile } from '@/lib/api';
 import { cn, shekel, timeText } from '@/lib/format';
 import { countHtml, printDoc, savePdf } from '@/lib/print';
+import { fetchShop } from '@/lib/shop';
 import type { Category, CountFilter, CountLine, CountSession, CountSessionRow, ShopInfo } from '@/lib/types';
 
 /**
@@ -156,7 +157,7 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
     queryFn: () => api<CountSession>(`/api/stock-counts/${id}?${new URLSearchParams({ ...(query ? { q: query } : {}), filter })}`),
     placeholderData: keepPreviousData,
   });
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['stock-count', id] });
     void qc.invalidateQueries({ queryKey: ['stock-counts'] });
@@ -210,7 +211,7 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
     onSuccess: (r) => {
       setConfirm(false);
       if (!r) return;
-      setDone(`تم اعتماد الجرد: ${r.counted} صنف معدود، ${r.adjusted} صنف تمت تسويته${r.adjustmentNumber ? ` (تسوية رقم ${r.adjustmentNumber})` : ''}${r.valueDelta !== undefined ? ` — صافي فرق القيمة ${shekel(r.valueDelta)} ₪` : ''}.`);
+      setDone(`تم اعتماد الجرد: ${r.counted} صنف معدود، ${r.adjusted} صنف تمت تسويته${r.adjustmentNumber ? ` (تسوية رقم ${r.adjustmentNumber})` : ''}${r.valueDelta !== undefined ? ` — صافي فرق القيمة ${shekel(r.valueDelta)}` : ''}.`);
       refresh();
       for (const k of ['products', 'product', 'dashboard']) void qc.invalidateQueries({ queryKey: [k] });
     },
@@ -262,11 +263,12 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
             <div className="flex flex-wrap items-center gap-3">
               <div className="relative w-full max-w-md">
                 <ScanBarcode className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-muted" />
+                {/* the field is LTR (barcodes) inside an RTL page: its padding for the icon is on its right = inline end */}
                 <Input
                   ref={scanRef}
                   autoFocus
                   data-autofocus
-                  className="ps-10"
+                  className="pe-10"
                   dir="ltr"
                   value={scan}
                   onChange={(e) => setScan(e.target.value)}
@@ -350,7 +352,7 @@ function CountSessionView({ id, onBack }: { id: number; onBack: () => void }) {
               {s.moved} صنفاً تحرك (بيع/شراء) بعد عدّه. يُحسب الفرق من كمية النظام لحظة العد، فلا تُسجَّل المبيعات اللاحقة عجزاً.
             </p>
           )}
-          {s.netValue !== undefined && <p>صافي فرق القيمة: <b className={cn('num', s.netValue < 0 && 'text-danger')}>{shekel(s.netValue)} ₪</b></p>}
+          {s.netValue !== undefined && <p>صافي فرق القيمة: <b className={cn('num', s.netValue < 0 && 'text-danger')}>{shekel(s.netValue)}</b></p>}
           <p className="text-muted">بعد الاعتماد لا يمكن تعديل هذا الجرد، ويُحفظ مع التسوية في السجل.</p>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setConfirm(false)}>رجوع</Button>
@@ -435,7 +437,7 @@ function CountRow({ line, editable, showValue, onSave }: { line: CountLine; edit
           line.countedText ?? <span className="text-muted">—</span>
         )}
       </td>
-      <td className="px-3 py-2">{line.diff === null ? <span className="text-muted">—</span> : line.diff === 0 ? '0' : <span className={cn('font-bold', line.diff < 0 && 'text-danger')}>{line.diff > 0 ? '+' : ''}{line.diffText}</span>}</td>
+      <td className="px-3 py-2">{line.diff === null ? <span className="text-muted">—</span> : line.diff === 0 ? <span className="text-muted">مطابق</span> : <span className={cn('font-bold', line.diff < 0 ? 'text-danger' : 'text-warn')}>{line.diffText}</span>}</td>
       {showValue && <td className="px-3 py-2">{line.status === 'uncounted' ? '—' : <span className={cn('num font-bold', (line.valueDiff ?? 0) < 0 && 'text-danger')}>{shekel(line.valueDiff ?? 0)}</span>}</td>}
       <td className="px-3 py-2">
         <div className="flex flex-wrap gap-1">

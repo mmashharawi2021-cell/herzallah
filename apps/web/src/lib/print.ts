@@ -1,7 +1,7 @@
 import { amountToArabicWords, formatShekel, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { dateText, money, TIER_LABELS, timeText } from './format';
 import type { ClearingDetail, CountSession, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
-import { api } from './api';
+import { fetchShop } from '@/lib/shop';
 
 /**
  * Printable invoices, matching the approved mockup (.superpowers/.../print.html):
@@ -201,7 +201,7 @@ export async function printHtml(html: string, options?: { pageSize?: PrintTempla
     let printerName = options?.printerName;
     if (!printerName) {
       try {
-        const shop = await api<ShopInfo>('/api/shop');
+        const shop = await fetchShop();
         printerName = pageSize === 'thermal' ? shop.printers?.thermal ?? undefined : shop.printers?.a4 ?? undefined;
       } catch { /* printing can still use the Windows default printer */ }
     }

@@ -11,6 +11,7 @@ import { HeaderNav } from './HeaderNav';
 import { AboutDialog } from '@/components/AboutDialog';
 import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
 import { SETTINGS_TAB_KEY, SyncStatusIndicator } from '@/components/SyncStatusIndicator';
+import { fetchShop } from '@/lib/shop';
 import { useAppVersion } from '@/lib/version';
 
 const NAV = [
@@ -31,7 +32,7 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
   const version = useAppVersion();
   const { user, logout } = useAuth();
   const qc = useQueryClient();
-  const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session') });
   const [closing, setClosing] = useState(false);
   const [about, setAbout] = useState(false);

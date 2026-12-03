@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Barcode, Plus, Save, Trash2, Wand2, X } from 'lucide-react';
-import { useState } from 'react';
-import { derivePriceDrafts, formatShekel, parseShekel, type PriceField, type PricingMargins } from '@herzallah/shared';
+import { useDeferredValue, useState } from 'react';
+import { derivePriceDrafts, formatShekel, parseShekel, similarNames, tokenize, type PriceField, type PricingMargins } from '@herzallah/shared';
 import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
-import { ErrorText, Field, Input } from '@/components/ui/field';
+import { ErrorText, Field, Input, SimilarNameHint } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
-import { cn } from '@/lib/format';
+import { cn, TIER_LABELS } from '@/lib/format';
 import type { Category, ProductDetail } from '@/lib/types';
 
 interface UnitDraft {
@@ -66,6 +66,15 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
   const qc = useQueryClient();
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<Category[]>('/api/categories') });
   const [name, setName] = useState(product?.name ?? '');
+  // «يوجد اسم مشابه»: search by the longest word typed, then compare whole names (warning only)
+  const typedName = useDeferredValue(name);
+  const probe = tokenize(typedName).sort((x, y) => y.length - x.length)[0] ?? '';
+  const nameMatches = useQuery({
+    queryKey: ['products', 'similar', probe],
+    queryFn: () => api<{ id: number; name: string }[]>(`/api/products?q=${encodeURIComponent(probe)}`),
+    enabled: probe.length >= 3,
+  });
+  const similar = similarNames(typedName, nameMatches.data ?? [], product?.id).map((x) => x.name);
   const [code, setCode] = useState(product?.code ?? '');
   const [categoryId, setCategoryId] = useState<string>(product?.categoryId ? String(product.categoryId) : '');
   const [minStock, setMinStock] = useState(String(product?.minStockBase ?? 0));
@@ -212,6 +221,7 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
       <div className="grid grid-cols-[2fr_1fr_1.2fr_1fr] gap-4" onKeyDown={stopEnter}>
         <Field label="اسم الصنف *">
           <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="مثال: سائل جلي ليمون 1 لتر" />
+          <SimilarNameHint names={similar} />
         </Field>
         <Field label="كود الصنف" hint={product ? undefined : 'اتركه فارغاً للترقيم التلقائي'}>
           <Input value={code} onChange={(e) => setCode(e.target.value)} dir="ltr" className="text-right" />
@@ -239,9 +249,9 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
               <th className="px-3 py-2 text-start">الوحدة</th>
               <th className="w-32 px-2 py-2 text-start">عدد الحبات بداخلها</th>
               <th className="w-28 px-2 py-2 text-start">سعر الشراء ₪</th>
-              <th className="w-28 px-2 py-2 text-start">بيع مفرق ₪</th>
-              <th className="w-28 px-2 py-2 text-start">بيع جملة ₪</th>
-              <th className="w-28 px-2 py-2 text-start">سعر خاص ₪</th>
+              <th className="w-28 px-2 py-2 text-start">{TIER_LABELS.retail} ₪</th>
+              <th className="w-28 px-2 py-2 text-start">{TIER_LABELS.wholesale} ₪</th>
+              <th className="w-28 px-2 py-2 text-start">{TIER_LABELS.super_wholesale} ₪</th>
               <th className="px-2 py-2 text-start">الباركودات</th>
               <th className="w-12" />
             </tr>
@@ -360,7 +370,7 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
         </table>
         <p className="px-1 pt-2 text-sm text-muted">
           الأرقام الرمادية محسوبة تلقائياً: اكتب سعر الحبة أو الكرتونة وتُحسب الوحدات الأخرى بعدد الحبات.
-          {margins && <> الأسعار غير المكتوبة تُقترح من سعر الشراء بنسب الربح: مفرق <span className="num">{margins.retailBp / 100}%</span> · جملة <span className="num">{margins.wholesaleBp / 100}%</span> · خاص <span className="num">{margins.superWholesaleBp / 100}%</span> (تُعدَّل من الإعدادات).</>}
+          {margins && <> الأسعار غير المكتوبة تُقترح من سعر الشراء بنسب الربح: {TIER_LABELS.retail} <span className="num">{margins.retailBp / 100}%</span> · {TIER_LABELS.wholesale} <span className="num">{margins.wholesaleBp / 100}%</span> · {TIER_LABELS.super_wholesale} <span className="num">{margins.superWholesaleBp / 100}%</span> (تُعدَّل من الإعدادات).</>}
         </p>
       </div>
       <p className="mt-2 text-sm text-muted">
