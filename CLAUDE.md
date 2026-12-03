@@ -33,12 +33,12 @@ packages/server/src
   db/client.ts          openDb(): applies staged restore, WAL + synchronous=FULL + foreign_keys + busy_timeout, runs migrations
   db/schema/*.ts        Drizzle schema (catalog, inventory, sales, purchases, parties, finance, cash, system)
   services/*.ts         ALL business/money rules (see subsystem table)
-  http/app.ts           buildApp(): CORS (loopback/file:// only), in-memory bearer tokens (14 h), PIN throttle, error mapping
+  http/app.ts           buildApp(): CORS (loopback; `null`/file:// only with the launch token), launch-token gate, in-memory bearer tokens (14 h), error mapping
   http/*-routes.ts      catalog, pos, parties(+purchases), cash, report, settings
   http/server.ts        startServer(): 127.0.0.1:4317, BackupManager, onClose = exit backup + optional cloud sync + WAL truncate
   http/dev.ts           dev entry (data/demo.db, auto-seed)
   seed/                 defaults.ts (users, PINs 1234/1111, settings), demo.ts (seedDemo, idempotent), reset.ts (WIPE_ORDER), cli.ts
-packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions (+ meta/_journal.json)
+packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions, 0005_stock_count_frozen (+ meta/_journal.json)
 packages/server/test     integration tests (temp DB + seedDemo + buildApp(db).inject)
 packages/shared/test     unit tests
 apps/web/src            React 19 + Vite 8 + Tailwind v4 + Radix Dialog + TanStack Query + lucide
@@ -49,7 +49,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 231 tests / 26 files (as of 2026-12-03)
+npm test                         # vitest run — 285 tests / 30 files (as of 2026-12-03, branch fix/audit-fixes)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -86,7 +86,10 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
    → service re-verifies + `auditApprovals` (`audit_log.approved_by_user_id`). Guarded actions: `GUARDED_ACTIONS` in `services/authz.ts`
    (`price.below_cost` and `fx.rate_override` are always forced on by `getPermissions`). Owner-only writes: `requireOwner(req)`.
    **Every owner-PIN check goes through `verifyOwnerPin(db, pin, actorId)`**, which applies the shared `PinThrottle`
-   (5 wrong → 60 s lock per requesting user, per database via `pinThrottle(db)`). Never compare owner PINs anywhere else.
+   (per database via `pinThrottle(db)`). **One counter per target PIN**: the owner PIN (`OWNER_PIN_KEY`) is shared by owner login and every
+   owner-PIN check, whoever asks; each cashier has `userPinKey(id)`. 5 wrong → lock 1 min, the next 5 → 5 min, then 15 min (cap);
+   the level resets after 24 h quiet. Counters persist in `settings` key `security.pin_throttle` (written outside transactions), so a
+   restart does not reset them. Never compare owner PINs anywhere else; 4–8 digit PINs stay valid.
    A PIN is only verified when an action is actually gated (an unneeded `ownerPin` is ignored, not checked).
 10. **Cashier cost confidentiality**: cashier responses must never contain cost, WAC, stock value, purchase totals, supplier balances
     or profit. Strip server-side (pattern: `role === 'owner' ? {...} : {}` in products.ts / dashboard.ts / reports.ts). The cashier only gets
@@ -142,8 +145,29 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     (auto ≥ 80 %, or the owner's fixed 90/100/110 % in `userData/ui-settings.json`, IPC `ui:get-zoom`/`ui:set-zoom`). Tailwind `short:`
     variant = `max-height: 760px`. The POS totals + buttons are a sticky footer; pay / close-day dialogs keep their confirm row sticky.
     Re-check new screens at 1093 × 544 with zoom 0.8 and 1.0: no horizontal overflow, primary actions visible without scrolling.
+    Dialog confirm rows use `DialogActions` (`components/ui/dialog.tsx`, sticky footer); the POS scan box is sticky under the header
+    (`top: var(--header-h)`) and its results list draws above the sticky footer.
+13c. **Renderer hardening** (audit 3.2/3.4): `main.ts` makes a random per-launch token, preload reads it (`ipcRenderer.sendSync('app:launch-token')`)
+    and `lib/api.ts` sends it as `x-herzallah-launch`. `buildApp({ launchToken })` then refuses any /api request without it (403 `auth.launch`)
+    and only then accepts `Origin: null` / file://. Without a token (dev, `inject` tests) only missing / localhost origins pass.
+    The built web gets a CSP meta (`APP_CSP` in `apps/web/vite.config.ts`, build only); Electron grants no permission except
+    `clipboard-sanitized-write`. Escape every value put into print/label HTML with `esc()` (`lib/print.ts`).
+13d. **Sessions** (audit 3.4): `auth.user_invalid` → 401; deactivating a user or changing their PIN drops their tokens
+    (`revokeUserTokens`, the owner's own token kept).
+13e. **Supabase key** (audit 3.3): kept in Electron safeStorage (`userData/supabase-key.bin`, `createSafeStorageSecretStore`), never in
+    SQLite when the store is available; a legacy key is migrated on start and scrubbed from local backup files; every VACUUM INTO copy
+    goes through `stripSecretsFromCopy`. `GET /api/settings` only says `keyConfigured` / `keyInSecureStorage`. Outside Electron it stays in SQLite.
+13f. **Box checks** (audit 2.10 + 3): returns, sale voids, expenses, supplier payments, **receipt voids and cash paid on purchases** call
+    `negativeBoxActions()`: a cashier → owner PIN (`cash.negative_box`), the owner → `cash.box_short` until `allowNegativeBox: true`
+    (audited). The web wraps these calls in `withBoxConfirm`.
+13g. **Business date** (audit 2.12 + 3): ledger rows, expenses and the dashboard use the open day's `business_date`; profit-loss,
+    top-performance, payment-methods, reorder and customer-profitability filter sales/returns by it too (`bizDate`/`inDays` in reports.ts).
+    Stock movements, audit, item movement and returns-adjustments stay on calendar time.
 14. **UI**: all text Arabic, RTL, dates dd/mm/yyyy, Western digits, base font ≥16px; navy primary, green only pay/save, red only debt/delete,
     amber selection/alerts; amounts in `num` class; forms never submit on Enter (barcode scanners); dialogs autofocus `[data-autofocus]`.
+    Date fields use `components/ui/date-input.tsx` `DateInput` (dd/mm/yyyy text + calendar button; `parseDayMonthYear` in shared), never
+    a bare `type="date"`. Tier names come from `/api/shop` `priceTierNames` (`fetchShop` in `lib/shop.ts` → `TIER_LABELS`; server
+    `getTierNames`), in print too. New customer/supplier/product names show `SimilarNameHint` (shared `similarNames`), never blocking.
 
 ## Subsystem → key files
 
@@ -163,6 +187,17 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 | Printing / PDF | — | `lib/print.ts` (80 mm / A4 templates), desktop IPC `print:html`, `pdf:save` |
 | Electron / updater | `startServer` in-process | `apps/desktop/src/main.ts` (single-instance, first-run empty/demo choice, `userData/shop.db`, electron-updater GitHub `mmashharawi2021-cell/herzallah`, `autoDownload=false`, unsigned → signature check disabled, `prepareForUpdate` pre-update snapshot), `preload.ts` (`window.electronAPI`), `components/UpdateBanner.tsx`, `AboutDialog.tsx` |
 | Packaging | — | `apps/desktop/package.json` `build`: NSIS, `artifactName: Herzallah-POS-Setup-${version}.${ext}` (ASCII for GitHub), migrations in `resources/drizzle`, `better-sqlite3` asarUnpack |
+
+## Audit 2026-12-03 (branch `fix/audit-fixes`, not merged, not pushed)
+
+Full list with decisions: `.claude/audit-todo.md`. Phase 1 (`test/v141.test.ts`): supplier payments / clearing owner-only,
+reorder without supplier for cashier, decimal discount limits, in-app dialogs instead of window.prompt, one open stock count and
+frozen approved values (migration 0005), instant-Enter scans. Phase 2 (`test/audit2.test.ts`): 400/404 never 500 (`request.invalid`,
+`not_found`, `amount.invalid`, `MAX_AGOROT` 1e11, `MAX_QTY` 1e6), customers/suppliers `POST /api/{customers|suppliers}/:id/active` +
+`?includeInactive=true` (inactive customer cannot buy, can still pay), credit-off really gated, discounts no longer stack, exact
+return refunds and batches = stock, box checks, re-activated boxes in the day close, purchase returns in parts exact, deletes vs counts
+(`product.in_count`, `category.in_count`), disabled currencies (`payment.currency_disabled`), `draft.stale_edit`. Phase 3
+(`test/audit3.test.ts`): items 13c–13g above, small screens, dd/mm/yyyy dates, tier names, dashboard briefing, polish.
 
 ## Known open issues (audit 2026-12-02)
 
@@ -186,6 +221,9 @@ Residual / by design:
 - A cashier can still learn that a price is below cost from the 403 at posting (one owner-PIN prompt per attempt, audited).
 - Smart-invoice token matching can still pick a similar product; the review screen badges it "مطابق بالاسم — تأكد".
 - Electron update signature verification is disabled (unsigned builds); integrity relies on the sha512 in latest.yml over HTTPS.
+- The refund inside an invoice edit (void + reissue) is not box-checked on its own: it nets with the new payment.
+- `uuid` < 11.1.1 via exceljs (npm audit) is not reachable here — note only.
+- The seeded name of `super_wholesale` is still «جملة الجملة»; the owner can rename it (Settings) and every screen + print follows.
 
 ## Working conventions
 

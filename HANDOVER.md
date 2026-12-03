@@ -1,7 +1,7 @@
 # HANDOVER — Herzallah POS v1.3.1 (2026-12-02)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **231 tests pass across 26 test files and typecheck is clean (2026-12-03, v1.3.1 + unreleased work on `main`).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **285 tests pass across 30 test files and typecheck is clean (2026-12-03, branch `fix/audit-fixes` = v1.3.1 + unreleased work + audit phases 1–3; see §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -19,7 +19,7 @@ packages/server/src
   services/*.ts            business logic (all money rules live here)
   http/*.ts                Fastify routes (app.ts builds the app; server.ts listens on 127.0.0.1:4317)
   seed/                    defaults.ts, demo-data.ts, demo.ts (seedDemo), reset.ts (clearDemoData), cli.ts
-packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions (custom SQL may be appended)
+packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions, 0005_stock_count_frozen (custom SQL may be appended)
 packages/server/test       integration tests (temp DB + seedDemo + app.inject)
 apps/web/src               React UI (lib/, components/, screens/)
 apps/desktop               Electron main/preload, native printing/PDF, branded Windows packaging
@@ -71,7 +71,7 @@ Settings keys (JSON in `settings`): `shop, priceTierNames, permissions, alerts {
 ## 4. HTTP API (all JSON; `Authorization: Bearer <token>` except the first four)
 
 ```
-GET  /api/health · GET /api/shop · GET /api/auth/users · POST /api/auth/login (5 wrong PINs → 60 s lock)
+GET  /api/health · GET /api/shop · GET /api/auth/users · POST /api/auth/login (5 wrong PINs → 1/5/15 min lock, shared with owner-PIN checks, persisted)
 GET  /api/auth/me · POST /api/auth/logout · POST /api/auth/verify-owner
 GET  /api/session · GET /api/session/suggested-floats · POST /api/session/open · POST /api/session/close
 GET  /api/dashboard · GET /api/settings/permissions · GET /api/exchange-rates
@@ -82,9 +82,9 @@ GET  /api/products/:id · GET /api/products/:id/movements · POST /api/products 
 POST /api/products/:id/active · PATCH /api/products/:id/prices · POST /api/barcodes/generate
 POST /api/stock/damage · POST /api/stock/count/preview · POST /api/stock/count
 GET  /api/products/import-template · GET /api/products/export · POST /api/products/import/preview|commit  (file = base64 JSON)
-GET  /api/customers?q · GET|PUT /api/customers/:id · POST /api/customers
+GET  /api/customers?q&includeInactive · GET|PUT /api/customers/:id · POST /api/customers · POST /api/customers/:id/active {active}
 GET  /api/customers/:id/statement?from&to · GET /api/customers/:id/statement.xlsx
-GET  /api/suppliers?q · GET|PUT /api/suppliers/:id · POST /api/suppliers · GET /api/suppliers/:id/statement[.xlsx]
+GET  /api/suppliers?q&includeInactive · POST /api/suppliers/:id/active {active} · GET|PUT /api/suppliers/:id · POST /api/suppliers · GET /api/suppliers/:id/statement[.xlsx]
 POST /api/vouchers/receipt · POST /api/vouchers/payment · GET /api/vouchers/:id
 POST /api/vouchers/clearing · GET /api/vouchers/clearing/:id
 POST /api/vouchers/:id/void · POST /api/vouchers/clearing/:id/void · POST /api/expenses/:id/void   (owner; reversing entries, status voided)
@@ -105,7 +105,10 @@ GET /api/backup/cloud · POST /api/backup/cloud/restore {name, passphrase, confi
 PUT|DELETE /api/settings/backup/saved-passphrase   (owner; Electron safeStorage; answers booleans only)
 POST /api/demo/reset
 ```
-Errors: 400 `BusinessError`, 401 `auth.required`, 403 `auth.forbidden` or `auth.owner_required` (+`actions`).
+Errors: 400 `BusinessError` (also `request.invalid` for broken JSON), 401 `auth.required` / `auth.user_invalid`, 403 `auth.forbidden`,
+`auth.owner_required` (+`actions`) or `auth.launch` (desktop: missing `x-herzallah-launch` header), 404 `not_found`.
+`GET /api/shop` also returns `priceTierNames`. Box-moving posts accept `allowNegativeBox` (owner confirm after `cash.box_short`):
+returns, sale void, expenses, supplier payments, receipt/voucher void, purchases.
 Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, payment & clearing vouchers, customer edits, invoice edit.
 
 ## 5. `apps/web/src`
@@ -284,13 +287,33 @@ Owner-only: catalog writes, stock adjustments, Excel, suppliers, purchases, paym
   search + colour filters (لم يُجرد / مطابق / عجز / زيادة / تحرك أثناء الجرد), save and continue later, blind count sheet and
   differences report (print / PDF), Excel; owner approval (or owner PIN) is the only step that changes stock. API: `/api/stock-counts`.
 
+### 6.13 Audit fixes — branch `fix/audit-fixes` (2026-12-03, not merged, not pushed, no installer yet)
+Worklist + decisions: `.claude/audit-todo.md`. Tests: `test/v141.test.ts` (phase 1), `test/audit2.test.ts` (phase 2), `test/audit3.test.ts` (phase 3).
+- Phase 1: cashier cannot open supplier payments / clearing vouchers; reorder report without supplier for the cashier; decimal
+  discount limits rounded; in-app PIN/restore dialogs (`components/AskDialog.tsx`); one open stock count, approved counts frozen
+  (migration 0005: `approval_base`, `value_diff`); barcode + instant Enter resolved directly; Arabic digits in barcodes.
+- Phase 2: broken JSON / unknown routes / huge amounts → 400/404 (`MAX_AGOROT`, `MAX_QTY`, `AmountError`); customer/supplier
+  deactivate + «إظهار المعطّلين»; credit-off gated; discounts no longer stack; exact return refunds; batches = stock; boxes never go
+  negative silently (`negativeBoxActions`, `withBoxConfirm`); re-activated boxes reach the day close; one business date; purchase
+  returns in parts exact; product/category in a count → clear message; disabled currencies refused; misc validation.
+- Phase 3 security: shared escalating persisted PIN lock (`authz.ts`); per-launch token + strict CORS + CSP + Electron permission
+  handler; Supabase key in safeStorage and stripped from every local copy; 401 + token revocation on deactivation / PIN change;
+  escaped shelf labels.
+- Phase 3 UI: sticky POS scan box; `DialogActions` on PIN, open-day, pay, receipt, shelf labels; `DateInput` dd/mm/yyyy; saved tier
+  names everywhere incl. print; dashboard briefing reworded; count «عجز / زيادة / مطابق»; Arabic logo button and Supabase labels;
+  no empty A4 logo box; «إضافة طريقة دفع» hidden from a cashier without the permission; similar-name warnings; exact purchase line totals;
+  receipt void and purchase cash box-checked; reports by business date.
+- Visual check 2026-12-03 (headless Edge, 1093×544 at zoom 1.0 and 1366×680 = zoom 0.8): every confirm row visible, no horizontal overflow.
+
 ## 7. Gotchas learned the hard way
 
 - On Windows, stopping a background `npx tsx` task leaves the Node child holding port 4317: `Get-NetTCPConnection -LocalPort 4317 | % { Stop-Process -Id $_.OwningProcess -Force }`.
 - Login tokens are in memory: restarting the API logs everyone out (by design for now).
 - Radix dialogs focus the first focusable element (the close ✕) unless you mark the target with `data-autofocus` — otherwise Enter closes the dialog.
 - Shell-generated TS files lost regex backslashes once (`/^\d{4}…/`); prefer editing files directly.
-- `audit_log` / `backups` timestamp column is `created_at` (Drizzle property `createdAt`).
+- `audit_log` / `backups` / `settings` timestamp column is `created_at` (Drizzle property `createdAt`).
+- Scripts that drive the built desktop web from a browser must send `x-herzallah-launch` when the server was started with a launch token
+  (dev server and `buildApp(db)` in tests have none).
 - Demo barcodes and generated barcodes both use the in-store EAN-13 prefix `200`; uniqueness is enforced system-wide.
 - When adding a table referenced by `cash_sessions`/parties, add it to `WIPE_ORDER` in `seed/reset.ts` **before** its parents, and to the table list in `test/schema.test.ts`.
 - Web bundle > 500 kB warning is harmless; code-split later if needed.
