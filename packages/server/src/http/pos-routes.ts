@@ -85,7 +85,7 @@ export function registerPosRoutes(r: FastifyInstance, db: Db) {
   });
   r.get('/api/sales/:id', async (req) => getSaleDetail(db, id.parse(req.params).id));
   r.post('/api/sales/:id/void', async (req) => {
-    const body = z.object({ ownerPin, reason: z.string().max(200).optional() }).parse(req.body ?? {});
+    const body = z.object({ ownerPin, reason: z.string().max(200).optional(), allowNegativeBox: z.boolean().optional() }).parse(req.body ?? {});
     voidSale(db, { invoiceId: id.parse(req.params).id, userId: req.user!.id, ...body });
     return getSaleDetail(db, id.parse(req.params).id);
   });

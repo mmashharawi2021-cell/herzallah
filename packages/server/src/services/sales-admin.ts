@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { Agorot, Currency } from '@herzallah/shared';
 import { auditLog, invoiceItemBatches, salesInvoiceItems, salesInvoices, type PriceTier } from '../db/schema';
 import { auditApprovals, authorize } from './authz';
-import { recordCash, requireOpenSession, type ResolvedPayment } from './cash';
+import { negativeBoxActions, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
 import { BusinessError, today, toDateString, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { postSale, type SaleLineInput } from './sales';
@@ -96,15 +96,26 @@ export function listSales(db: DbLike, opts: { date?: string; q?: string; limit?:
  * ledger is reversed, and the money received is refunded from the same boxes (in the original currency)
  * in today's session. Invoices with returns cannot be voided. Cashier needs the owner PIN.
  */
-export function voidSale(db: DbLike, input: { invoiceId: number; userId: number; ownerPin?: string; reason?: string }) {
+export function voidSale(
+  db: DbLike,
+  input: {
+    invoiceId: number; userId: number; ownerPin?: string; reason?: string; allowNegativeBox?: boolean;
+    /** Edit (void + reissue): the refund and the new payment net out, the boxes are not checked for the refund alone. */
+    reissue?: boolean;
+  },
+) {
   return db.transaction((tx) => {
     const inv = tx.select().from(salesInvoices).where(eq(salesInvoices.id, input.invoiceId)).get();
     if (!inv) throw new BusinessError('الفاتورة غير موجودة', 'invoice.not_found');
     if (inv.status !== 'posted') throw new BusinessError('الفاتورة ليست فاتورة مرحّلة', 'invoice.not_posted');
     const returns = tx.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM sales_returns WHERE invoice_id = ${inv.id}`).n;
     if (returns > 0) throw new BusinessError('لا يمكن إلغاء فاتورة عليها مرتجع', 'invoice.has_returns');
-    const approval = authorize(tx, { userId: input.userId, needed: ['invoice.void'], ownerPin: input.ownerPin });
     const session = requireOpenSession(tx);
+    const received = tx.all<{ methodId: number; currency: Currency; amount: number; rateMicro: number; ilsAmount: number; kind: string; reference: string | null }>(sql`
+      SELECT t.payment_method_id AS methodId, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro, t.ils_amount AS ilsAmount, m.kind, t.reference
+      FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id WHERE t.doc_type = 'sale' AND t.doc_id = ${inv.id} AND t.direction = 'in'`);
+    const box = input.reissue ? [] : negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments: received.map((r) => ({ ...r, currency: r.currency })), allowNegativeBox: input.allowNegativeBox, docType: 'sale_void' });
+    const approval = authorize(tx, { userId: input.userId, needed: ['invoice.void', ...box], ownerPin: input.ownerPin });
 
     const items = tx.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.invoiceId, inv.id)).all();
     for (const it of items) {
@@ -113,13 +124,10 @@ export function voidSale(db: DbLike, input: { invoiceId: number; userId: number;
       returnStock(tx, { productId: it.productId, baseQty: it.baseQty, cogs: it.cogs, allocations, type: 'sale_void', refType: 'sale', refId: inv.id, userId: input.userId });
     }
 
-    const date = today();
+    const date = session.businessDate;
     postLedger(tx, { partyType: 'customer', partyId: inv.customerId, date, docType: 'sale_void', docId: inv.id, credit: inv.total, description: `إلغاء فاتورة ${inv.number}`, sessionId: session.id, userId: input.userId });
     postLedger(tx, { partyType: 'customer', partyId: inv.customerId, date, docType: 'sale_void_refund', docId: inv.id, debit: inv.paid, description: `رد مدفوع فاتورة ${inv.number}`, sessionId: session.id, userId: input.userId });
 
-    const received = tx.all<{ methodId: number; currency: Currency; amount: number; rateMicro: number; ilsAmount: number; kind: string; reference: string | null }>(sql`
-      SELECT t.payment_method_id AS methodId, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro, t.ils_amount AS ilsAmount, m.kind, t.reference
-      FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id WHERE t.doc_type = 'sale' AND t.doc_id = ${inv.id} AND t.direction = 'in'`);
     recordCash(tx, {
       sessionId: session.id, direction: 'out', docType: 'sale_void', docId: inv.id, userId: input.userId,
       payments: received.map((r): ResolvedPayment => ({ ...r, kind: r.kind as 'cash' | 'electronic', reference: r.reference ?? undefined })),
@@ -141,7 +149,7 @@ export function reissueSale(
   input: { invoiceId: number; userId: number; ownerPin?: string; customerId: number; priceTier?: PriceTier; lines: SaleLineInput[]; invoiceDiscount?: Agorot; payments?: PaymentInput[]; allowNegativeStock?: boolean; notes?: string },
 ) {
   return db.transaction((tx) => {
-    const { invoice } = voidSale(tx, { invoiceId: input.invoiceId, userId: input.userId, ownerPin: input.ownerPin, reason: 'تعديل' });
+    const { invoice } = voidSale(tx, { invoiceId: input.invoiceId, userId: input.userId, ownerPin: input.ownerPin, reason: 'تعديل', reissue: true });
     const { invoiceId: _, ...sale } = input;
     return postSale(tx, { ...sale, reissue: { number: invoice.number!, version: invoice.version + 1, replacesInvoiceId: invoice.id } });
   });

@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
+import { useAskDialog } from '@/components/AskDialog';
 import { api, ApiError } from '@/lib/api';
+import { withBoxConfirm } from '@/lib/box-confirm';
 import { shekel } from '@/lib/format';
 import { clearingHtml, printDoc, voucherHtml, type PrintTemplate } from '@/lib/print';
 import type { ClearingDetail, Customer, PriceTier, ShopInfo, Supplier, VoucherDetail } from '@/lib/types';
@@ -159,23 +161,27 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   const [saved, setSaved] = useState<VoucherDetail | null>(null);
   const receipt = kind === 'customer';
   const approval = useOwnerApproval();
+  const ask = useAskDialog();
 
   const save = useMutation({
     mutationFn: async () => {
       if (pay.invalid) throw new Error('يوجد مبلغ أو سعر صرف غير صالح');
       if (pay.totalIls <= 0) throw new Error('أدخل مبلغ السند');
-      const post = (ownerPin?: string) => api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
-        body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined, ...(ownerPin ? { ownerPin } : {}) },
+      const post = (ownerPin?: string, allowNegativeBox?: true) => api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
+        body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined, ...(ownerPin ? { ownerPin } : {}), ...(allowNegativeBox ? { allowNegativeBox } : {}) },
       });
-      try {
-        return await post();
-      } catch (err) {
-        // e.g. a cashier typed an exchange rate different from the stored one
-        if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
-        const pin = await approval.request(err.actions ?? []);
-        if (!pin) return null;
-        return post(pin);
-      }
+      // a supplier payment larger than the box holds asks the owner to confirm first
+      return withBoxConfirm(ask.confirm, async (allowNegativeBox) => {
+        try {
+          return await post(undefined, allowNegativeBox);
+        } catch (err) {
+          // e.g. a cashier typed an exchange rate different from the stored one
+          if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
+          const pin = await approval.request(err.actions ?? []);
+          if (!pin) return null;
+          return post(pin, allowNegativeBox);
+        }
+      });
     },
     onSuccess: (v) => {
       if (!v) return;
@@ -202,6 +208,7 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
         <Button size="lg" disabled={save.isPending} onClick={() => save.mutate()}><HandCoins className="size-5" /> حفظ السند</Button>
       </div>
       {approval.dialog}
+      {ask.dialog}
     </Dialog>
   );
 }

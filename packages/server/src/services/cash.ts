@@ -34,6 +34,14 @@ export function getOpenSession(db: DbLike) {
   return db.select().from(cashSessions).where(eq(cashSessions.status, 'open')).get();
 }
 
+/**
+ * The accounting date of new documents: the open day's business date (a day left open past midnight keeps its
+ * date, like its expenses and its daily close), or the calendar date when no day is open.
+ */
+export function businessDate(db: DbLike): string {
+  return getOpenSession(db)?.businessDate ?? today();
+}
+
 export function requireOpenSession(db: DbLike) {
   const s = getOpenSession(db);
   if (!s) throw new BusinessError('لا يوجد يوم مفتوح. افتح اليوم أولاً.', 'session.none_open');
@@ -186,6 +194,15 @@ export function sessionBoxes(db: DbLike, sessionId: number) {
       SUM(CASE WHEN direction = 'out' THEN foreign_amount ELSE 0 END) AS outgoing
     FROM cash_transactions WHERE session_id = ${sessionId} GROUP BY payment_method_id`);
   const byMethod = new Map(totals.map((row) => [row.methodId, row]));
+  // A box that moved money in this session without a count row (e.g. re-activated after the day was opened)
+  // still belongs to the close: opening 0.
+  const listed = new Set(rows.map((r) => r.methodId));
+  const extra = totals.filter((t) => !listed.has(t.methodId));
+  if (extra.length > 0) {
+    const methods = db.select().from(paymentMethods).where(inArray(paymentMethods.id, extra.map((t) => t.methodId))).all();
+    rows.push(...methods.map((m) => ({ methodId: m.id, name: m.name, kind: m.kind, currency: m.currency, sort: m.sort, opening: 0, counted: null, variance: null })));
+    rows.sort((a, b) => a.sort - b.sort || a.methodId - b.methodId);
+  }
   return rows.map((r) => {
     const { incoming = 0, outgoing = 0 } = byMethod.get(r.methodId) ?? {};
     return { ...r, incoming, outgoing, currency: r.currency as Currency, expected: r.opening + incoming - outgoing };
@@ -208,6 +225,7 @@ export function closeSession(
       if (c === undefined || !Number.isSafeInteger(c) || c < 0) {
         throw new BusinessError(`أدخل المبلغ الفعلي في صندوق "${b.name}"`, 'session.count_missing');
       }
+      ensureSessionBox(tx, session.id, b.methodId);
       tx.update(sessionCounts)
         .set({ expectedAmount: b.expected, countedAmount: c, variance: c - b.expected })
         .where(and(eq(sessionCounts.sessionId, session.id), eq(sessionCounts.paymentMethodId, b.methodId)))
@@ -220,6 +238,13 @@ export function closeSession(
       .run();
     return { sessionId: session.id, boxes };
   });
+}
+
+/** Adds the box to a session's daily close (opening 0) if it is not there yet. */
+export function ensureSessionBox(db: DbLike, sessionId: number, methodId: number) {
+  const has = db.select({ id: sessionCounts.id }).from(sessionCounts)
+    .where(and(eq(sessionCounts.sessionId, sessionId), eq(sessionCounts.paymentMethodId, methodId))).get();
+  if (!has) db.insert(sessionCounts).values({ sessionId, paymentMethodId: methodId, openingAmount: 0 }).run();
 }
 
 /** Adds an electronic payment method (wallet / bank app) — allowed from the payment screen (spec §7.3). */

@@ -4,7 +4,7 @@ import { auditLog, exchangeRates, paymentMethods, sessionCounts, settings, users
 import { DEFAULT_PINS, DEFAULT_SETTINGS } from '../seed/defaults';
 import { hashPin, verifyPin } from './auth';
 import { GUARDED_ACTIONS } from './authz';
-import { getOpenSession } from './cash';
+import { ensureSessionBox, getOpenSession } from './cash';
 import { BusinessError, type DbLike } from './context';
 
 type SettingKey = 'shop' | 'priceTierNames' | 'permissions' | 'alerts' | 'printers' | 'backup' | 'currencies' | 'pricing';
@@ -121,6 +121,9 @@ export function updateConfiguredPaymentMethod(db: DbLike, id: number, input: { n
   if (duplicate) throw new BusinessError('طريقة الدفع موجودة مسبقاً', 'payment.method_exists');
   db.transaction((tx) => {
     tx.update(paymentMethods).set({ name: input.name.trim(), active: input.active, sort: input.sort }).where(eq(paymentMethods.id, id)).run();
+    // re-activated while a day is open: it must appear in that day's close (like a newly created box)
+    const session = getOpenSession(tx);
+    if (session && input.active && before.kind !== 'credit') ensureSessionBox(tx, session.id, id);
     tx.insert(auditLog).values({ userId, action: 'payment_method.update', entity: 'payment_method', entityId: id, before, after: input }).run();
   });
 }

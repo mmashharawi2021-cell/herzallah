@@ -1,8 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Currency } from '@herzallah/shared';
 import { auditLog, cashTransactions, clearingVouchers, expenses, paymentMethods, vouchers } from '../db/schema';
-import { recordCash, requireOpenSession, type ResolvedPayment } from './cash';
-import { BusinessError, today, type DbLike } from './context';
+import { businessDate, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
+import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 
 /**
@@ -45,7 +45,7 @@ export function voidVoucher(db: DbLike, input: { voucherId: number; userId: numb
     if (v.partyType && v.partyId) {
       // receipt credited the customer → debit it back; supplier payment debited the supplier → credit it back
       postLedger(tx, {
-        partyType: v.partyType, partyId: v.partyId, date: today(), docType: voidType, docId: v.id,
+        partyType: v.partyType, partyId: v.partyId, date: session.businessDate, docType: voidType, docId: v.id,
         ...(v.type === 'receipt' ? { debit: v.amountIls } : { credit: v.amountIls }),
         description: `إلغاء ${v.type === 'receipt' ? 'سند قبض' : 'سند صرف'} ${v.number}`, sessionId: session.id, userId: input.userId,
       });
@@ -66,7 +66,7 @@ export function voidClearing(db: DbLike, input: { clearingId: number; userId: nu
     if (!c) throw new BusinessError('سند المقاصة غير موجود', 'clearing.not_found');
     if (c.status !== 'posted') throw new BusinessError('سند المقاصة ملغى مسبقاً', 'clearing.not_posted');
     const sessionId = tx.get<{ id: number } | undefined>(sql`SELECT id FROM cash_sessions WHERE status = 'open'`)?.id ?? null;
-    const date = today();
+    const date = businessDate(tx);
     const description = `إلغاء سند مقاصة ${c.number}`;
     postLedger(tx, { partyType: 'customer', partyId: c.customerId, date, docType: 'clearing_void', docId: c.id, debit: c.amount, description, sessionId, userId: input.userId });
     postLedger(tx, { partyType: 'supplier', partyId: c.supplierId, date, docType: 'clearing_void', docId: c.id, credit: c.amount, description, sessionId, userId: input.userId });

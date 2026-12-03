@@ -129,6 +129,21 @@ describe('2.1 credit sales switched off', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------- 2.3
+describe('2.3 payment method re-activated during an open day', () => {
+  it('appears in the day close with its movements', async () => {
+    const jawwal = method('جوال باي');
+    await ok('owner', 'PATCH', `/api/settings/payment-methods/${jawwal}`, { name: 'جوال باي', active: false, sort: 6 });
+    const session = await ok('owner', 'GET', '/api/session');
+    await ok('owner', 'POST', '/api/session/close', { counts: session.boxes.map((b: { methodId: number; expected: number }) => ({ methodId: b.methodId, counted: Math.max(0, b.expected) })) });
+    await ok('owner', 'POST', '/api/session/open', {});
+    await ok('owner', 'PATCH', `/api/settings/payment-methods/${jawwal}`, { name: 'جوال باي', active: true, sort: 6 });
+    await ok('owner', 'POST', '/api/vouchers/receipt', { customerId: customer(), payments: [{ methodId: jawwal, amount: 12345 }] });
+    expect(await box(jawwal)).toBe(12345);
+    await reconcile();
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------- 2.4
 describe('2.4 huge amounts and quantities are refused cleanly (400, never 500 or unsafe integers)', () => {
   it('purchase, draft, count, receipt and clearing', async () => {
@@ -315,6 +330,80 @@ describe('2.9 cashier discounts do not stack past the limit', () => {
     const res = await sell('cashier', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 10, unitPrice: price(unit), discount: lineDiscount }], invoiceDiscount: Math.floor(sub * 5 / 100), payments: [{ methodId: cash(), amount: gross }] });
     expect(res.statusCode).toBe(403);
     expect(res.json().error.actions).toContain('discount.over_limit');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- 2.10
+describe('2.10 boxes never go negative silently', () => {
+  it('expense: owner must confirm, cashier needs the owner PIN', async () => {
+    const jawwal = (await ok('owner', 'POST', '/api/payment-methods', { name: 'محفظة فارغة' })).id as number; // empty box
+    const cat = id('SELECT id FROM expense_categories LIMIT 1');
+    const body = { categoryId: cat, payment: { methodId: jawwal, amount: 10000 } };
+    expect((await fail('owner', 'POST', '/api/expenses', body)).code).toBe('cash.box_short');
+    expect(await box(jawwal)).toBe(0);
+    const cashier = await call('cashier', 'POST', '/api/expenses', body);
+    expect(cashier.statusCode).toBe(403);
+    expect(cashier.json().error.actions).toContain('cash.negative_box');
+    await ok('cashier', 'POST', '/api/expenses', { ...body, ownerPin: DEFAULT_PINS.owner });
+    await ok('owner', 'POST', '/api/expenses', { ...body, allowNegativeBox: true });
+    expect(await box(jawwal)).toBe(-20000);
+    // within the balance: no question asked
+    await ok('cashier', 'POST', '/api/expenses', { categoryId: cat, payment: { methodId: cash(), amount: 100 } });
+    await reconcile();
+  });
+
+  it('supplier payment, cash return refund and invoice void refund', async () => {
+    const jawwal = (await ok('owner', 'POST', '/api/payment-methods', { name: 'محفظة فارغة' })).id as number;
+    expect((await fail('owner', 'POST', '/api/vouchers/payment', { supplierId: supplier(), payments: [{ methodId: jawwal, amount: 5000 }] })).code).toBe('cash.box_short');
+    await ok('owner', 'POST', '/api/vouchers/payment', { supplierId: supplier(), payments: [{ methodId: jawwal, amount: 5000 }], allowNegativeBox: true });
+    expect(await box(jawwal)).toBe(-5000);
+
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    // credit sale, then a cash refund from an empty wallet
+    const sale = (await sell('owner', { customerId: customer(), lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) }] })).json();
+    const item = (await ok('owner', 'GET', `/api/sales/${sale.id}`)).items[0].id;
+    const ret = { invoiceId: sale.id, lines: [{ invoiceItemId: item, qty: 1 }], refund: { type: 'cash', methodId: method('بال باي') } };
+    sqlite.prepare("UPDATE session_counts SET opening_amount = 0 WHERE payment_method_id = ?").run(method('بال باي'));
+    const cashierRet = await call('cashier', 'POST', '/api/returns', ret);
+    expect(cashierRet.statusCode).toBe(403);
+    expect(cashierRet.json().error.actions).toEqual(expect.arrayContaining(['sale.return', 'cash.negative_box']));
+    expect((await fail('owner', 'POST', '/api/returns', ret)).code).toBe('cash.box_short');
+    await ok('owner', 'POST', '/api/returns', { ...ret, allowNegativeBox: true });
+
+    // paid by wallet, wallet emptied by a transfer, then voided
+    const bank = method('بنك فلسطين');
+    const paid = (await sell('owner', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) }], payments: [{ methodId: bank, amount: price(unit) }] })).json();
+    await ok('owner', 'POST', '/api/box-transfers', { fromMethodId: bank, toMethodId: null, amount: await box(bank) });
+    expect((await fail('owner', 'POST', `/api/sales/${paid.id}/void`, {})).code).toBe('cash.box_short');
+    await ok('owner', 'POST', `/api/sales/${paid.id}/void`, { allowNegativeBox: true });
+    expect(await box(bank)).toBe(-price(unit));
+    await reconcile();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- 2.12
+describe('2.12 documents of a day left open past midnight', () => {
+  it('sales, receipts and expenses carry the business date; the dashboard shows that day', async () => {
+    const yesterday = addDays(today(), -1);
+    sqlite.prepare("UPDATE cash_sessions SET business_date = ? WHERE status = 'open'").run(yesterday);
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const c = customer();
+    const sale = (await sell('owner', { customerId: c, lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) }] })).json();
+    const receipt = await ok('owner', 'POST', '/api/vouchers/receipt', { customerId: c, payments: [{ methodId: cash(), amount: 100 }] });
+    await ok('owner', 'POST', '/api/expenses', { categoryId: id('SELECT id FROM expense_categories LIMIT 1'), payment: { methodId: cash(), amount: 100 } });
+    expect(one<{ d: string }>("SELECT date AS d FROM party_ledger WHERE doc_type = 'sale' AND doc_id = ?", sale.id).d).toBe(yesterday);
+    expect(receipt.date).toBe(yesterday);
+    const dash = await ok('owner', 'GET', '/api/dashboard');
+    expect(dash.date).toBe(yesterday);
+    expect(dash.salesTotal).toBeGreaterThanOrEqual(sale.total);
+    const expenses = one<{ v: number }>("SELECT SUM(amount) AS v FROM expenses WHERE date = ? AND status = 'posted'", yesterday).v;
+    expect(expenses).toBeGreaterThanOrEqual(100);
+    expect(dash.owner.expenses).toBe(expenses);
+    // every sale of the open day so far, including after midnight
+    const daySales = one<{ v: number }>("SELECT SUM(total) AS v FROM sales_invoices WHERE status = 'posted' AND session_id = (SELECT id FROM cash_sessions WHERE status = 'open')").v;
+    expect(dash.salesTotal).toBeGreaterThanOrEqual(daySales);
   });
 });
 

@@ -2,8 +2,8 @@ import { eq, sql } from 'drizzle-orm';
 import { sum, type Agorot, type Currency } from '@herzallah/shared';
 import { auditLog, clearingVouchers, customers, expenseCategories, expenses, suppliers, vouchers } from '../db/schema';
 import { auditApprovals, authorize } from './authz';
-import { fxOverrideActions, getOpenSession, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
-import { BusinessError, today, type DbLike } from './context';
+import { businessDate, fxOverrideActions, getOpenSession, negativeBoxActions, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
+import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { nextNumber } from './sequences';
 
@@ -21,7 +21,7 @@ export function postReceipt(
     const amountIls = sum(payments.map((p) => p.ilsAmount));
     if (amountIls <= 0) throw new BusinessError('مبلغ السند يجب أن يكون أكبر من صفر', 'voucher.amount');
     const approval = authorize(tx, { userId: input.userId, needed: fxOverrideActions(payments), ownerPin: input.ownerPin });
-    const date = input.date ?? today();
+    const date = input.date ?? session.businessDate;
     const number = nextNumber(tx, 'receipt');
     const id = tx
       .insert(vouchers)
@@ -43,7 +43,7 @@ export function postReceipt(
 /** سند صرف to a supplier. Debits the supplier ledger (shop owes less). */
 export function postSupplierPayment(
   db: DbLike,
-  input: { supplierId: number; payments: PaymentInput[]; userId: number; date?: string; notes?: string },
+  input: { supplierId: number; payments: PaymentInput[]; userId: number; date?: string; notes?: string; allowNegativeBox?: boolean; ownerPin?: string },
 ): { id: number; number: number; amountIls: Agorot } {
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
@@ -52,7 +52,11 @@ export function postSupplierPayment(
     }
     const payments = resolvePayments(tx, input.payments);
     const amountIls = sum(payments.map((p) => p.ilsAmount));
-    const date = input.date ?? today();
+    authorize(tx, {
+      userId: input.userId, ownerPin: input.ownerPin,
+      needed: negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'payment' }),
+    });
+    const date = input.date ?? session.businessDate;
     const number = nextNumber(tx, 'payment');
     const id = tx
       .insert(vouchers)
@@ -71,7 +75,7 @@ export function postSupplierPayment(
 /** Shop expense paid from one box (spec §8). */
 export function postExpense(
   db: DbLike,
-  input: { categoryId: number; payment: PaymentInput; userId: number; date?: string; notes?: string; ownerPin?: string },
+  input: { categoryId: number; payment: PaymentInput; userId: number; date?: string; notes?: string; ownerPin?: string; allowNegativeBox?: boolean },
 ): { id: number; number: number; amount: Agorot } {
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
@@ -79,7 +83,8 @@ export function postExpense(
       throw new BusinessError('تصنيف المصروف غير موجود', 'expense.category_invalid');
     }
     const payments = resolvePayments(tx, [input.payment]);
-    const approval = authorize(tx, { userId: input.userId, needed: ['expense.post', ...fxOverrideActions(payments)], ownerPin: input.ownerPin });
+    const box = negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'expense' });
+    const approval = authorize(tx, { userId: input.userId, needed: ['expense.post', ...fxOverrideActions(payments), ...box], ownerPin: input.ownerPin });
     const amount = payments[0]!.ilsAmount;
     if (amount <= 0) throw new BusinessError('معادل المصروف بالشيكل يجب أن يكون أكبر من صفر', 'expense.amount');
     const number = nextNumber(tx, 'expense');
@@ -113,7 +118,7 @@ export function postClearing(
     if (customer.isWalkIn) throw new BusinessError('المقاصة تكون لعميل مسجل', 'clearing.walk_in');
     const supplier = tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get();
     if (!supplier) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
-    const date = input.date ?? today();
+    const date = input.date ?? businessDate(tx);
     const number = nextNumber(tx, 'clearing');
     const sessionId = getOpenSession(tx)?.id ?? null;
     const id = tx.insert(clearingVouchers).values({

@@ -5,7 +5,7 @@ import {
 } from '../db/schema';
 import { auditApprovals, authorize, getPermissions, type GuardedAction } from './authz';
 import { fxOverrideActions, recordCash, requireOpenSession, resolvePayments, type PaymentInput, type ResolvedPayment } from './cash';
-import { BusinessError, today, type DbLike } from './context';
+import { BusinessError, type DbLike } from './context';
 import { partyBalance, postLedger } from './ledger';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
@@ -192,7 +192,7 @@ export function postSale(
       for (const a of allocations) tx.insert(invoiceItemBatches).values({ invoiceItemId: itemId, batchId: a.batchId, qtyBase: a.qtyBase }).run();
     });
 
-    const date = today();
+    const date = session.businessDate;
     postLedger(tx, {
       partyType: 'customer', partyId: customer.id, date, docType: 'sale', docId: id, debit: total,
       description: `فاتورة مبيعات ${number}`, sessionId: session.id, userId: input.userId,

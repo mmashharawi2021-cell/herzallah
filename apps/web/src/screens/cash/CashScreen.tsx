@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/field';
 import { api, ApiError } from '@/lib/api';
+import { withBoxConfirm } from '@/lib/box-confirm';
 import { currencyLabel, dateText, money, timeText } from '@/lib/format';
 import type { Currency, Dashboard, SessionBox, SessionState, ShopInfo } from '@/lib/types';
 import { buildShiftDigestText, copyShiftDigestCard, type ShiftDigestCardInput } from '@/lib/whatsapp-card';
@@ -52,6 +53,7 @@ function BoxOptions({ boxes }: { boxes: SessionBox[] }) {
 function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes: SessionBox[]; onClose: () => void }) {
   const qc = useQueryClient();
   const approval = useOwnerApproval();
+  const boxAsk = useAskDialog();
   const [method, setMethod] = useState('');
   const [destination, setDestination] = useState('');
   const [category, setCategory] = useState('');
@@ -79,15 +81,20 @@ function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes:
       const payment = { methodId: box.methodId, amount: parseForeign(amount, box.currency), rateMicro: foreign ? parseRate(rateText) : undefined };
       if (payment.amount <= 0) throw new Error('أدخل مبلغاً أكبر من صفر');
       if (isExpense) {
-        const post = (ownerPin?: string) => api('/api/expenses', { body: { categoryId: Number(category), payment, notes, ownerPin } });
-        try {
-          await post();
-        } catch (err) {
-          if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
-          const pin = await approval.request(err.actions ?? []);
-          if (!pin) return false;
-          await post(pin);
-        }
+        const post = (ownerPin?: string, allowNegativeBox?: true) => api('/api/expenses', { body: { categoryId: Number(category), payment, notes, ownerPin, allowNegativeBox } });
+        const done = await withBoxConfirm(boxAsk.confirm, async (allowNegativeBox) => {
+          try {
+            await post(undefined, allowNegativeBox);
+          } catch (err) {
+            // a cashier: above the limit or more than the box holds → owner PIN
+            if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
+            const pin = await approval.request(err.actions ?? []);
+            if (!pin) return false;
+            await post(pin, allowNegativeBox);
+          }
+          return true;
+        });
+        if (!done) return false;
       } else {
         const post = (ownerPin?: string) => api('/api/box-transfers', { body: {
           fromMethodId: operation === 'owner_deposit' ? null : box.methodId,
@@ -146,6 +153,7 @@ function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes:
       </div>
     </Dialog>
     {approval.dialog}
+    {boxAsk.dialog}
   </>;
 }
 

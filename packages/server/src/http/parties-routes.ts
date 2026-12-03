@@ -123,7 +123,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   /** سند صرف لمورد — owner. */
   r.post('/api/vouchers/payment', async (req) => {
     requireOwner(req);
-    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional() }).parse(req.body);
+    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional(), allowNegativeBox }).parse(req.body);
     const v = postSupplierPayment(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });

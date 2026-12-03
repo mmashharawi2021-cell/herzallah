@@ -6,7 +6,9 @@ import { Button } from '@/components/ui/button';
 import { Badge, Select } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
+import { useAskDialog } from '@/components/AskDialog';
 import { api, ApiError } from '@/lib/api';
+import { withBoxConfirm } from '@/lib/box-confirm';
 import { cn, dateText, shekel, TIER_LABELS, timeText } from '@/lib/format';
 import { a4Html, printInvoice, printReturn, savePdf } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
@@ -48,6 +50,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<ReturnDetail | null>(null);
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const ask = useAskDialog();
   const target = inv?.customer ?? customer;
 
   const load = async () => {
@@ -72,14 +75,14 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
     const mId = Number(methodId || refundMethods[0]?.id);
     setBusy(true);
     try {
-      const r = await withApproval(approve, (ownerPin) =>
+      const r = await withBoxConfirm(ask.confirm, (allowNegativeBox) => withApproval(approve, (ownerPin) =>
         api<{ number: number; total: number; detail: ReturnDetail }>('/api/returns', {
           body: {
-            invoiceId: free ? undefined : inv?.id, customerId: free ? target?.id : undefined, lines, ownerPin,
+            invoiceId: free ? undefined : inv?.id, customerId: free ? target?.id : undefined, lines, ownerPin, allowNegativeBox,
             refund: refund === 'account' ? { type: 'account' } : { type: 'cash', methodId: mId },
           },
         }),
-      );
+      ));
       if (!r) return;
       void qc.invalidateQueries();
       setSaved(r.detail);
@@ -106,6 +109,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()} title="مرتجع مبيعات (F6)" className="w-[min(1000px,calc(100vw-32px))]">
+      {ask.dialog}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         {!free && (
           <>
@@ -215,6 +219,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
   const { user } = useAuth();
   const qc = useQueryClient();
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
+  const ask = useAskDialog();
   const today = new Date();
   const [date, setDate] = useState(`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`);
   const [q, setQ] = useState('');
@@ -239,7 +244,8 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
   const doVoid = async (row: SaleRow) => {
     setError(undefined);
     try {
-      const r = await withApproval(approve, (ownerPin) => api(`/api/sales/${row.id}/void`, { body: { ownerPin, reason: 'إلغاء من شاشة الفواتير' } }));
+      const r = await withBoxConfirm(ask.confirm, (allowNegativeBox) =>
+        withApproval(approve, (ownerPin) => api(`/api/sales/${row.id}/void`, { body: { ownerPin, allowNegativeBox, reason: 'إلغاء من شاشة الفواتير' } })));
       if (r) void qc.invalidateQueries();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'تعذر الإلغاء');
@@ -256,6 +262,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="الفواتير السابقة (F7)" className="w-[min(1200px,calc(100vw-32px))]">
+      {ask.dialog}
       <div className="mb-3 flex gap-3">
         <div className="inline-flex shrink-0 rounded-xl border border-border p-1">
           {(['sales', 'returns'] as const).map((v) => (

@@ -1,8 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { allocate, assertAgorot, lineTotal, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
 import { productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
-import { getOpenSession, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
-import { BusinessError, today, type DbLike } from './context';
+import { businessDate, getOpenSession, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
+import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
@@ -70,7 +70,7 @@ export function postPurchase(
     if (!tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get()) {
       throw new BusinessError('المورد غير موجود', 'supplier.not_found');
     }
-    const date = input.date ?? today();
+    const date = input.date ?? businessDate(tx);
     const lines = input.lines.map((l) => {
       const unit = loadUnit(tx, l.productId, l.unitId);
       assertAgorot(l.unitCost, 'سعر الشراء');
@@ -285,7 +285,7 @@ export function postPurchaseReturn(
       total += value;
     }
     tx.update(purchaseReturns).set({ total, stockValue: total }).where(eq(purchaseReturns.id, returnId)).run();
-    const date = today();
+    const date = businessDate(tx);
     postLedger(tx, { partyType: 'supplier', partyId: input.supplierId, date, docType: 'purchase_return', docId: returnId, debit: total, description: `مرتجع مشتريات ${number}${purchase ? ` (فاتورة شراء ${purchase.number})` : ''}`, sessionId: session?.id, userId: input.userId });
     if (input.refund.type === 'cash' && total > 0) {
       const payments = resolvePayments(tx, [{ methodId: input.refund.methodId, amount: total }]);

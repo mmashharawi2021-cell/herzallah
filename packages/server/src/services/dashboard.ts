@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { formatQty, type Agorot, type Currency } from '@herzallah/shared';
 import type { PriceTier } from '../db/schema';
-import { getOpenSession, sessionBoxes } from './cash';
+import { businessDate, getOpenSession, sessionBoxes } from './cash';
 import { addDays, today, type DbLike } from './context';
 import { GUARDED_ACTIONS, type GuardedAction } from './authz';
 import { allocateFifoAging } from './reports';
@@ -59,8 +59,13 @@ function unitsOf(db: DbLike, productId: number) {
   return db.all<{ id: number; name: string; factor: number }>(sql`SELECT id, name, factor FROM product_units WHERE product_id = ${productId} AND active = 1`);
 }
 
-export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = today()): DashboardData {
-  const [from, to] = dayBounds(date);
+/**
+ * `date` defaults to the open day's business date (like expenses and every document of that day). A day left open past
+ * midnight still shows everything since its start: the window runs to the end of today.
+ */
+export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = businessDate(db)): DashboardData {
+  const from = dayBounds(date)[0];
+  const to = dayBounds(date < today() && getOpenSession(db)?.businessDate === date ? today() : date)[1];
   const alerts = alertSettings(db);
 
   const salesRows = db.all<{ tier: PriceTier; count: number; total: number; paid: number; onAccount: number }>(sql`

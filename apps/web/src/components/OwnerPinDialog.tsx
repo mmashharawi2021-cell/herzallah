@@ -18,6 +18,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'expense.post': 'تسجيل مصروف',
   'fx.rate_override': 'تغيير سعر الصرف عن السعر المعتمد',
   'stock.count_approve': 'اعتماد الجرد وتسوية المخزون',
+  'cash.negative_box': 'صرف مبلغ أكبر من رصيد الصندوق',
 };
 
 /**
