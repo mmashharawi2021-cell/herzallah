@@ -3,6 +3,7 @@ import cors from '@fastify/cors';
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { z, ZodError } from 'zod';
+import { AmountError } from '@herzallah/shared';
 import type { Db } from '../db/client';
 import { paymentMethods, sessionCounts, cashSessions, settings, users } from '../db/schema';
 import { verifyPin } from '../services/auth';
@@ -10,6 +11,7 @@ import { OwnerApprovalRequired, getActiveUser, pinThrottle, verifyOwnerPin } fro
 import { closeSession, getOpenSession, openSession, sessionBoxes } from '../services/cash';
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
+import { amount } from './validation';
 import { registerCatalogRoutes } from './catalog-routes';
 import { registerCountRoutes } from './count-routes';
 import { registerCashRoutes } from './cash-routes';
@@ -100,9 +102,21 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     if (err instanceof ZodError) {
       return reply.status(400).send({ error: { code: 'validation', message: describeZodIssue(err), issues: err.issues } });
     }
+    // agorot / quantity math that integers cannot hold (shared money.ts): the input is wrong, not the server
+    if (err instanceof AmountError) {
+      return reply.status(400).send({ error: { code: err.code, message: err.message } });
+    }
+    // Fastify's own client errors: broken or empty JSON, wrong content type, body too large
+    const statusCode = (err as { statusCode?: unknown }).statusCode;
+    if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
+      const message = statusCode === 413 ? 'حجم الطلب كبير جداً' : 'طلب غير صالح: البيانات المرسلة ناقصة أو تالفة';
+      return reply.status(statusCode === 413 ? 413 : 400).send({ error: { code: 'request.invalid', message } });
+    }
     app.log.error(err);
     return reply.status(500).send({ error: { code: 'internal', message: 'حدث خطأ غير متوقع' } });
   });
+  app.setNotFoundHandler((_req, reply) =>
+    reply.status(404).send({ error: { code: 'not_found', message: 'المسار المطلوب غير موجود' } }));
 
   const authenticate = async (req: FastifyRequest) => {
     const token = req.headers.authorization?.replace(/^Bearer /, '');
@@ -192,7 +206,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
 
     r.post('/api/session/open', async (req) => {
       const body = z
-        .object({ floats: z.array(z.object({ methodId: z.number().int(), amount: z.number().int().min(0) })).default([]) })
+        .object({ floats: z.array(z.object({ methodId: z.number().int(), amount })).default([]) })
         .parse(req.body ?? {});
       const id = openSession(db, { userId: req.user!.id, floats: body.floats });
       return { sessionId: id };
@@ -200,7 +214,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
 
     r.post('/api/session/close', async (req) => {
       const body = z
-        .object({ counts: z.array(z.object({ methodId: z.number().int(), counted: z.number().int().min(0) })), notes: z.string().max(500).optional() })
+        .object({ counts: z.array(z.object({ methodId: z.number().int(), counted: amount })), notes: z.string().max(500).optional() })
         .parse(req.body);
       const result = closeSession(db, { userId: req.user!.id, counts: body.counts, notes: body.notes });
       let backupError: string | undefined;

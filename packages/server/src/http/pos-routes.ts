@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { isoDate } from './validation';
+import { amount, isoDate, lineQty, paymentLine } from './validation';
 import type { Db } from '../db/client';
 import { getPermissions } from '../services/authz';
 import { createPaymentMethod, listExchangeRates } from '../services/cash';
@@ -18,16 +18,14 @@ const draftBody = z.object({
   id: z.number().int().nullable().optional(),
   customerId: z.number().int(),
   priceTier: tier,
-  invoiceDiscount: z.number().int().min(0).default(0),
+  invoiceDiscount: amount.default(0),
   notes: z.string().max(500).nullable().optional(),
   lines: z.array(z.object({
-    productId: z.number().int(), unitId: z.number().int(), qty: z.number().int().min(1).max(1_000_000),
-    unitPrice: z.number().int().min(0), discount: z.number().int().min(0).default(0),
+    productId: z.number().int(), unitId: z.number().int(), qty: lineQty,
+    unitPrice: amount, discount: amount.default(0),
   })).max(500),
 });
-const payments = z.array(z.object({
-  methodId: z.number().int(), amount: z.number().int().positive(), rateMicro: z.number().int().positive().optional(), reference: z.string().max(60).optional(),
-})).max(10).default([]);
+const payments = z.array(paymentLine).max(10).default([]);
 const ownerPin = z.string().min(1).max(12).optional();
 
 export function registerPosRoutes(r: FastifyInstance, db: Db) {

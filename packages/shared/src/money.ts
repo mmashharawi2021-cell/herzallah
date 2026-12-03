@@ -3,13 +3,36 @@ import { formatScaled, mulDivRound, parseScaled } from './digits';
 /** Amount in agorot (1 ₪ = 100 agorot). Always an integer. */
 export type Agorot = number;
 
+/**
+ * A money / quantity value that integer math cannot hold exactly (not an integer, or beyond 2^53).
+ * The server maps it to HTTP 400 with this Arabic message, never to a 500.
+ */
+export class AmountError extends Error {
+  readonly code = 'amount.invalid';
+  constructor(message: string) {
+    super(message);
+    this.name = 'AmountError';
+  }
+}
+
+/** Largest amount accepted on any input: 1,000,000,000.00 ₪ (far inside 2^53 agorot, with room for sums). */
+export const MAX_AGOROT = 100_000_000_000;
+/** Largest quantity typed on a document line. */
+export const MAX_QTY = 1_000_000;
+
+const tooBig = (n: number) => !Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n));
+
 export function assertAgorot(n: number, label = 'المبلغ'): Agorot {
-  if (!Number.isSafeInteger(n)) throw new Error(`${label} يجب أن يكون عدداً صحيحاً بالأغورة: ${n}`);
+  if (!Number.isSafeInteger(n)) {
+    throw new AmountError(tooBig(n) ? `${label}: الرقم كبير جداً` : `${label} يجب أن يكون عدداً صحيحاً بالأغورة: ${n}`);
+  }
   return n;
 }
 
 export function assertPositiveInt(n: number, label: string): number {
-  if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`${label} يجب أن يكون عدداً صحيحاً موجباً: ${n}`);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw new AmountError(tooBig(n) && n > 0 ? `${label}: الرقم كبير جداً` : `${label} يجب أن يكون عدداً صحيحاً موجباً: ${n}`);
+  }
   return n;
 }
 
@@ -25,8 +48,8 @@ export function formatShekel(a: Agorot): string {
 
 export function lineTotal(unitPrice: Agorot, qty: number): Agorot {
   assertAgorot(unitPrice, 'السعر');
-  if (!Number.isSafeInteger(qty)) throw new Error(`الكمية يجب أن تكون عدداً صحيحاً: ${qty}`);
-  return assertAgorot(unitPrice * qty);
+  if (!Number.isSafeInteger(qty)) throw new AmountError(`الكمية يجب أن تكون عدداً صحيحاً: ${qty}`);
+  return assertAgorot(unitPrice * qty, 'إجمالي السطر');
 }
 
 /**
@@ -73,5 +96,5 @@ export function allocate(amount: Agorot, weights: number[]): Agorot[] {
 }
 
 export function sum(values: Agorot[]): Agorot {
-  return values.reduce((acc, v) => acc + assertAgorot(v), 0);
+  return assertAgorot(values.reduce((acc, v) => acc + assertAgorot(v), 0), 'المجموع');
 }

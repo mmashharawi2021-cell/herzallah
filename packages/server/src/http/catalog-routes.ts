@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { isoDate } from './validation';
+import { MAX_QTY } from '@herzallah/shared';
+import { amount, isoDate, lineQty } from './validation';
 import type { Db } from '../db/client';
 import { BusinessError } from '../services/context';
 import { buildImportTemplate, commitImport, exportProducts, previewImport } from '../services/excel';
@@ -16,7 +17,7 @@ export function requireOwner(req: FastifyRequest) {
   if (req.user?.role !== 'owner') throw new BusinessError('هذه العملية متاحة للمالك فقط', 'auth.forbidden');
 }
 
-const money = z.number().int().min(0);
+const money = amount;
 const unitSchema = z.object({
   id: z.number().int().optional(),
   name: z.string().trim().min(1).max(40),
@@ -32,7 +33,7 @@ const productSchema = z.object({
   name: z.string().trim().min(1).max(120),
   code: z.string().trim().max(30).optional(),
   categoryId: z.number().int().nullable().optional(),
-  minStockBase: z.number().int().min(0).default(0),
+  minStockBase: z.number().int().min(0).max(100_000_000).default(0),
   trackExpiry: z.boolean().default(false),
   purchaseCost: money.nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
@@ -40,7 +41,7 @@ const productSchema = z.object({
 });
 const countLines = z.array(z.object({
   productId: z.number().int(),
-  parts: z.array(z.object({ unitId: z.number().int(), qty: z.number().int().min(0) })),
+  parts: z.array(z.object({ unitId: z.number().int(), qty: z.number().int().min(0).max(MAX_QTY) })),
   expiryDate: isoDate.nullable().optional(),
 })).min(1).max(2000);
 const fileBody = z.object({ file: z.string().min(1) }); // base64 xlsx
@@ -115,7 +116,7 @@ export function registerCatalogRoutes(r: FastifyInstance, db: Db) {
   r.post('/api/stock/damage', async (req) => {
     requireOwner(req);
     const body = z.object({
-      productId: z.number().int(), unitId: z.number().int(), qty: z.number().int().min(1),
+      productId: z.number().int(), unitId: z.number().int(), qty: lineQty,
       reason: z.enum(DAMAGE_REASONS), batchId: z.number().int().optional(), notes: z.string().max(500).optional(),
     }).parse(req.body);
     return postDamage(db, { ...body, userId: req.user!.id });

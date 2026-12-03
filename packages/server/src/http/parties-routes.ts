@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { isoDate } from './validation';
+import { amount, isoDate, lineQty, paymentLine, signedAmount } from './validation';
 import type { Db } from '../db/client';
 import { exportPurchaseDocument, exportStatement } from '../services/excel';
 import { settings } from '../db/schema';
@@ -16,20 +16,31 @@ import {
 import { requireOwner } from './catalog-routes';
 
 const id = z.object({ id: z.coerce.number().int() });
-const money = z.number().int();
+const money = signedAmount;
 const date = isoDate;
-const payments = z.array(z.object({
-  methodId: z.number().int(), amount: z.number().int().positive(), rateMicro: z.number().int().positive().optional(), reference: z.string().max(60).optional(),
-})).max(10);
+const payments = z.array(paymentLine).max(10);
+// Create: every field the form leaves empty gets its default. Update: only the fields sent change, so a request
+// such as { name, active: false } never resets the opening balance, the tier or the credit limit.
+const customerFields = {
+  name: z.string().trim().min(1).max(100), phone: z.string().max(30).nullable().optional(), address: z.string().max(200).nullable().optional(),
+  priceTier: z.enum(['retail', 'wholesale', 'super_wholesale']), creditLimit: amount,
+  openingBalance: money, openingDate: date, notes: z.string().max(500).nullable().optional(), active: z.boolean(),
+};
 const customerBody = z.object({
-  name: z.string().trim().min(1).max(100), phone: z.string().max(30).nullable().optional(), address: z.string().max(200).nullable().optional(),
-  priceTier: z.enum(['retail', 'wholesale', 'super_wholesale']).default('retail'), creditLimit: money.min(0).default(0),
-  openingBalance: money.default(0), openingDate: date.optional(), notes: z.string().max(500).nullable().optional(), active: z.boolean().optional(),
+  ...customerFields, priceTier: customerFields.priceTier.default('retail'), creditLimit: amount.default(0),
+  openingBalance: money.default(0), openingDate: date.optional(), active: z.boolean().optional(),
 });
-const supplierBody = z.object({
+const customerPatch = z.object(customerFields).partial();
+const supplierFields = {
   name: z.string().trim().min(1).max(100), phone: z.string().max(30).nullable().optional(), address: z.string().max(200).nullable().optional(),
-  openingBalance: money.default(0), openingDate: date.optional(), notes: z.string().max(500).nullable().optional(), active: z.boolean().optional(),
-});
+  openingBalance: money, openingDate: date, notes: z.string().max(500).nullable().optional(), active: z.boolean(),
+};
+const supplierBody = z.object({ ...supplierFields, openingBalance: money.default(0), openingDate: date.optional(), active: z.boolean().optional() });
+const supplierPatch = z.object(supplierFields).partial();
+const activeBody = z.object({ active: z.boolean() });
+const listQuery = z.object({ q: z.string().max(100).optional(), includeInactive: z.enum(['true', 'false']).optional().transform((v) => v === 'true') });
+/** Owner only: pay out more than the box holds (the UI asks first). A cashier needs the owner PIN instead. */
+const allowNegativeBox = z.boolean().optional();
 const period = z.object({ from: date.optional(), to: date.optional() });
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -204,7 +215,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     requireOwner(req);
     const b = z.object({
       purchaseId: z.number().int().optional(), supplierId: z.number().int(), notes: z.string().max(500).optional(),
-      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: z.number().int().positive() })).min(1),
+      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: lineQty })).min(1).max(500),
       refund: z.discriminatedUnion('type', [z.object({ type: z.literal('account') }), z.object({ type: z.literal('cash'), methodId: z.number().int() })]),
     }).parse(req.body);
     const posted = postPurchaseReturn(db, { ...b, userId: req.user!.id });

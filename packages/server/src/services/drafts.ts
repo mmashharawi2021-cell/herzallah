@@ -80,7 +80,7 @@ function writeItems(db: DbLike, invoiceId: number, lines: DraftLineInput[]) {
       invoiceId, lineNo: i + 1, productId: l.productId, unitId: l.unitId, factor: unit.factor, qty: l.qty,
       baseQty: toBaseQty(l.qty, unit.factor), unitPrice: l.unitPrice, discount, total: gross - discount, cogs: 0,
     }).run();
-    subtotal += gross - discount;
+    subtotal = assertAgorot(subtotal + gross - discount, 'إجمالي الفاتورة');
   });
   return subtotal;
 }

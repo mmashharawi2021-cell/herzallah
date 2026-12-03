@@ -1,4 +1,4 @@
-import { assertPositiveInt } from './money';
+import { AmountError, assertPositiveInt } from './money';
 
 export interface UnitDef {
   id: number;
@@ -11,7 +11,7 @@ export function toBaseQty(qty: number, factor: number): number {
   assertPositiveInt(qty, 'الكمية');
   assertPositiveInt(factor, 'معامل التحويل');
   const base = qty * factor;
-  if (!Number.isSafeInteger(base)) throw new Error('الكمية كبيرة جداً');
+  if (!Number.isSafeInteger(base)) throw new AmountError('الكمية كبيرة جداً');
   return base;
 }
 

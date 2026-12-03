@@ -11,6 +11,7 @@ import { requireOpenSession } from '../services/cash';
 import { postExpense } from '../services/finance';
 import { voidExpense } from '../services/voids';
 import { requireOwner } from './catalog-routes';
+import { positiveAmount, rateMicro } from './validation';
 
 const positive = z.number().int().positive();
 const notes = z.string().trim().max(500).optional();
@@ -27,8 +28,8 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
   });
   app.post('/api/expenses', (req) => {
     const body = z.object({
-      categoryId: positive, payment: z.object({ methodId: positive, amount: positive, rateMicro: positive.optional() }),
-      notes, ownerPin: z.string().min(1).max(12).optional(),
+      categoryId: positive, payment: z.object({ methodId: positive, amount: positiveAmount, rateMicro: rateMicro.optional() }),
+      notes, ownerPin: z.string().min(1).max(12).optional(), allowNegativeBox: z.boolean().optional(),
     }).parse(req.body);
     return postExpense(db, { ...body, userId: req.user!.id });
   });
@@ -41,7 +42,7 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
   app.post('/api/box-transfers', (req) => {
     const body = z.object({
       fromMethodId: positive.nullable(), toMethodId: positive.nullable(),
-      amount: positive, rateMicro: positive.optional(), notes, ownerPin: z.string().min(1).max(12).optional(),
+      amount: positiveAmount, rateMicro: rateMicro.optional(), notes, ownerPin: z.string().min(1).max(12).optional(),
     }).parse(req.body);
     if (body.fromMethodId === null || body.toMethodId === null) requireOwner(req);
     return postTransfer(db, { ...body, userId: req.user!.id });
