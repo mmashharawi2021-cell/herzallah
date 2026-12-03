@@ -52,10 +52,25 @@ export function renameCategory(db: DbLike, id: number, name: string) {
   db.update(categories).set({ name: clean }).where(eq(categories.id, id)).run();
 }
 
+/**
+ * Deletes an empty category. A stock count loaded from it keeps its title: cancelled counts and counts with nothing
+ * counted simply lose the link; an open or approved count that has counted lines blocks the delete.
+ */
 export function deleteCategory(db: DbLike, id: number) {
-  const used = db.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM products WHERE category_id = ${id}`).n;
-  if (used > 0) throw new BusinessError(`لا يمكن حذف تصنيف يحتوي على ${used} صنفاً`, 'category.in_use');
-  db.delete(categories).where(eq(categories.id, id)).run();
+  db.transaction((tx) => {
+    if (!tx.select({ id: categories.id }).from(categories).where(eq(categories.id, id)).get()) throw new BusinessError('التصنيف غير موجود', 'category.not_found');
+    const used = tx.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM products WHERE category_id = ${id}`).n;
+    if (used > 0) throw new BusinessError(`لا يمكن حذف تصنيف يحتوي على ${used} صنفاً`, 'category.in_use');
+    const counted = tx.get<{ n: number | null } | undefined>(sql`
+      SELECT MIN(s.number) AS n FROM stock_count_sessions s
+      WHERE s.category_id = ${id} AND s.status <> 'cancelled'
+        AND EXISTS (SELECT 1 FROM stock_count_lines l WHERE l.session_id = s.id AND l.counted_base IS NOT NULL)`)?.n;
+    if (counted) {
+      throw new BusinessError(`لا يمكن حذف التصنيف لأن الجرد رقم ${counted} عليه أصناف معدودة. ألغِ الجرد أولاً أو أبقِ التصنيف.`, 'category.in_count');
+    }
+    tx.run(sql`UPDATE stock_count_sessions SET category_id = NULL WHERE category_id = ${id}`);
+    tx.delete(categories).where(eq(categories.id, id)).run();
+  });
 }
 
 // ---------------------------------------------------------------- barcodes
@@ -255,6 +270,15 @@ export function deleteProduct(db: DbLike, productId: number, userId: number) {
     if (used > 0 || p.stockQty !== 0) {
       throw new BusinessError(`لا يمكن حذف الصنف «${p.name}» لأن عليه حركات (مشتريات أو مبيعات أو مخزون). يمكنك إيقافه بدلاً من الحذف.`, 'product.has_activity');
     }
+    // Stock counts: a line counted in an open or approved count is history and blocks the delete; lines never counted
+    // and every line of a cancelled count are cleared first.
+    const counted = tx.get<{ n: number | null } | undefined>(sql`
+      SELECT MIN(s.number) AS n FROM stock_count_lines l JOIN stock_count_sessions s ON s.id = l.session_id
+      WHERE l.product_id = ${productId} AND l.counted_base IS NOT NULL AND s.status <> 'cancelled'`)?.n;
+    if (counted) {
+      throw new BusinessError(`لا يمكن حذف الصنف «${p.name}» لأنه معدود في الجرد رقم ${counted}. ألغِ الجرد أو أوقف الصنف بدلاً من الحذف.`, 'product.in_count');
+    }
+    tx.run(sql`DELETE FROM stock_count_lines WHERE product_id = ${productId}`);
     const before = getProductDetail(tx, productId, 'owner');
     const unitIds = before.units.map((u) => u.id);
     const allUnitIds = tx.all<{ id: number }>(sql`SELECT id FROM product_units WHERE product_id = ${productId}`).map((r) => r.id);

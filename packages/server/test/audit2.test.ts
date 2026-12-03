@@ -129,6 +129,38 @@ describe('2.1 credit sales switched off', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------- 2.2
+describe('2.2 deleting a product / category that appears in a stock count', () => {
+  it('uncounted lines and cancelled counts do not block; a counted line in an open or approved count does', async () => {
+    const a = await newProduct('صنف للحذف أ');
+    const session = (await ok('owner', 'POST', '/api/stock-counts', {})).id;
+    // loaded into the count but never counted → deletable
+    expect((await call('owner', 'DELETE', `/api/products/${a}`)).statusCode).toBe(200);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM stock_count_lines WHERE product_id = ?', a).n).toBe(0);
+
+    const b = await newProduct('صنف للحذف ب');
+    await ok('owner', 'PUT', `/api/stock-counts/${session}/lines/${b}`, { countedBase: 0 });
+    const blocked = await fail('owner', 'DELETE', `/api/products/${b}`);
+    expect(blocked.code).toBe('product.in_count');
+    expect(blocked.message).toMatch(/جرد/);
+    await ok('owner', 'POST', `/api/stock-counts/${session}/cancel`, {});
+    expect((await call('owner', 'DELETE', `/api/products/${b}`)).statusCode).toBe(200);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM stock_count_sessions WHERE id = ?', session).n).toBe(1); // history kept
+  });
+
+  it('a category used by a count is deleted unless that count has counted lines', async () => {
+    const cat = (await ok('owner', 'POST', '/api/categories', { name: 'تصنيف للجرد' })).id;
+    const p = await newProduct('صنف في التصنيف', { categoryId: cat });
+    const s1 = (await ok('owner', 'POST', '/api/stock-counts', { categoryId: cat })).id;
+    await ok('owner', 'PUT', `/api/stock-counts/${s1}/lines/${p}`, { countedBase: 0 });
+    expect((await putProduct(p, { categoryId: null })).statusCode).toBe(200); // the category is now empty
+    expect((await fail('owner', 'DELETE', `/api/categories/${cat}`)).code).toBe('category.in_count');
+    await ok('owner', 'POST', `/api/stock-counts/${s1}/cancel`, {});
+    expect((await call('owner', 'DELETE', `/api/categories/${cat}`)).statusCode).toBe(200);
+    expect(one<{ c: number | null; t: string }>('SELECT category_id AS c, title AS t FROM stock_count_sessions WHERE id = ?', s1)).toMatchObject({ c: null });
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------- 2.3
 describe('2.3 payment method re-activated during an open day', () => {
   it('appears in the day close with its movements', async () => {
