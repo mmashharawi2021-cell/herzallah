@@ -228,7 +228,8 @@ export function groupSupplierOrders(rows: SupplierOrderRow[]) {
   }
   return [...groups.values()];
 }
-function reorder(db:DbLike,options:ReportOptions):ReportResult{
+/** Cashier: no supplier column (who the shop buys from is purchase data, invariant 10). */
+function reorder(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{
   const r=range(options);const days=Math.max(1,Math.floor((r.toMs-r.fromMs)/DAY));
   const raw=db.all<{id:number;code:string;name:string;stock:number;minStock:number;sold:number;supplierId:number|null;supplier:string|null}>(sql`
     SELECT p.id,p.code,p.name,p.stock_qty stock,p.min_stock_base minStock,
@@ -237,8 +238,8 @@ function reorder(db:DbLike,options:ReportOptions):ReportResult{
       (SELECT s.name FROM purchase_items pit JOIN purchase_invoices pi ON pi.id=pit.purchase_id JOIN suppliers s ON s.id=pi.supplier_id WHERE pit.product_id=p.id AND pi.status='posted' ORDER BY pi.date DESC,pi.id DESC LIMIT 1) supplier
     FROM products p LEFT JOIN sales_invoice_items x ON x.product_id=p.id LEFT JOIN sales_invoices i ON i.id=x.invoice_id
     WHERE p.active=1 AND p.min_stock_base>0 GROUP BY p.id HAVING p.stock_qty<=p.min_stock_base ORDER BY supplier,p.name`);
-  const rows=raw.map(p=>{const daily=Math.round(p.sold/days);const suggested=Math.max(0,p.minStock+daily*30-p.stock);const units=unitsOf(db,p.id);const carton=[...units].sort((a,b)=>b.factor-a.factor)[0]!;return{productId:p.id,code:p.code,name:p.name,supplierId:p.supplierId,supplier:p.supplier??'بدون مورد سابق',current:formatQty(p.stock,units),minimum:formatQty(p.minStock,units),sold:p.sold,daily,suggested,suggestedText:formatQty(suggested,units),cartons:Math.ceil(suggested/carton.factor),unitName:carton.name}});
-  return base('reorder',r,[{key:'supplier',label:'آخر مورد'},{key:'code',label:'الرمز'},{key:'name',label:'الصنف'},{key:'current',label:'المتوفر'},{key:'minimum',label:'الحد الأدنى'},qty('sold','مبيعات الفترة'),qty('daily','متوسط يومي'),{key:'suggestedText',label:'الكمية المقترحة'},{key:'cartons',label:'وحدات الطلب',type:'number'},{key:'unitName',label:'وحدة الطلب'}],rows,{note:'الاقتراح يرفع المخزون إلى الحد الأدنى مع تغطية 30 يوماً، ومجموعات الطلب تعتمد آخر مورد شراء.'})
+  const rows=raw.map(p=>{const daily=Math.round(p.sold/days);const suggested=Math.max(0,p.minStock+daily*30-p.stock);const units=unitsOf(db,p.id);const carton=[...units].sort((a,b)=>b.factor-a.factor)[0]!;return{productId:p.id,code:p.code,name:p.name,...(role==='owner'?{supplierId:p.supplierId,supplier:p.supplier??'بدون مورد سابق'}:{}),current:formatQty(p.stock,units),minimum:formatQty(p.minStock,units),sold:p.sold,daily,suggested,suggestedText:formatQty(suggested,units),cartons:Math.ceil(suggested/carton.factor),unitName:carton.name}});
+  return base('reorder',r,[...(role==='owner'?[{key:'supplier',label:'آخر مورد'}]:[]),{key:'code',label:'الرمز'},{key:'name',label:'الصنف'},{key:'current',label:'المتوفر'},{key:'minimum',label:'الحد الأدنى'},qty('sold','مبيعات الفترة'),qty('daily','متوسط يومي'),{key:'suggestedText',label:'الكمية المقترحة'},{key:'cartons',label:'وحدات الطلب',type:'number'},{key:'unitName',label:'وحدة الطلب'}],rows,{note:role==='owner'?'الاقتراح يرفع المخزون إلى الحد الأدنى مع تغطية 30 يوماً، ومجموعات الطلب تعتمد آخر مورد شراء.':'الاقتراح يرفع المخزون إلى الحد الأدنى مع تغطية 30 يوماً.'})
 }
 
 function deadStock(db: DbLike, role: ReportRole, options: ReportOptions): ReportResult {
@@ -381,7 +382,7 @@ function customerProfitability(db: DbLike, role: ReportRole, options: ReportOpti
 }
 
 export function getReport(db: DbLike, id: ReportId, role: ReportRole, options: ReportOptions = {}): ReportResult {
-  switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,role,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,role,options);case'purchases':return purchases(db,role,options);case'returns-adjustments':return returnsAdjustments(db,role,options);case'cash-movements':return cashMovements(db,role,options);case'reorder':return reorder(db,options);case'dead-stock':return deadStock(db,role,options);case'customer-profitability':return customerProfitability(db,role,options)}
+  switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,role,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,role,options);case'purchases':return purchases(db,role,options);case'returns-adjustments':return returnsAdjustments(db,role,options);case'cash-movements':return cashMovements(db,role,options);case'reorder':return reorder(db,role,options);case'dead-stock':return deadStock(db,role,options);case'customer-profitability':return customerProfitability(db,role,options)}
 }
 
 /**

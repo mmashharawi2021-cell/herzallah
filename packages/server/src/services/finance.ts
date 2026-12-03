@@ -151,11 +151,13 @@ export interface VoucherDetail {
   status: 'posted' | 'voided';
 }
 
-export function getVoucherDetail(db: DbLike, id: number): VoucherDetail {
+/** `role` = who asks: a cashier may open a receipt, never a supplier payment (supplier name and balance are owner data). */
+export function getVoucherDetail(db: DbLike, id: number, role: 'owner' | 'cashier' = 'owner'): VoucherDetail {
   const v = db.get<{ id: number; type: 'receipt' | 'payment'; number: number; date: string; createdAt: number; partyType: 'customer' | 'supplier' | null; partyId: number | null; amountIls: number; user: string; notes: string | null; status: 'posted' | 'voided' } | undefined>(sql`
     SELECT v.id, v.type, v.number, v.date, v.created_at AS createdAt, v.party_type AS partyType, v.party_id AS partyId, v.amount_ils AS amountIls, u.name AS user, v.notes, v.status
     FROM vouchers v JOIN users u ON u.id = v.user_id WHERE v.id = ${id}`);
   if (!v) throw new BusinessError('السند غير موجود', 'voucher.not_found');
+  if (role !== 'owner' && (v.type !== 'receipt' || v.partyType === 'supplier')) throw new BusinessError('سندات الصرف للمالك فقط', 'auth.forbidden');
   const party = v.partyType && v.partyId
     ? { type: v.partyType, id: v.partyId, ...db.get<{ name: string; phone: string | null }>(sql.raw(`SELECT name, phone FROM ${v.partyType === 'customer' ? 'customers' : 'suppliers'} WHERE id = ${Number(v.partyId)}`)) }
     : null;

@@ -105,7 +105,8 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     const v = postSupplierPayment(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });
-  r.get('/api/vouchers/:id', async (req) => getVoucherDetail(db, id.parse(req.params).id));
+  // a cashier opens receipts (customer side) only: supplier payments and clearings show supplier balances (invariant 10)
+  r.get('/api/vouchers/:id', async (req) => getVoucherDetail(db, id.parse(req.params).id, req.user!.role));
   /** سند مقاصة (customer → supplier, no shop box) — owner. */
   r.post('/api/vouchers/clearing', async (req) => {
     requireOwner(req);
@@ -116,7 +117,10 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     const c = postClearing(db, { ...b, userId: req.user!.id });
     return getClearingDetail(db, c.id);
   });
-  r.get('/api/vouchers/clearing/:id', async (req) => getClearingDetail(db, id.parse(req.params).id));
+  r.get('/api/vouchers/clearing/:id', async (req) => {
+    requireOwner(req);
+    return getClearingDetail(db, id.parse(req.params).id);
+  });
 
   // ---- cancelling (owner): reversing entries in today's day, the document stays with status 'voided'
   const reason = z.object({ reason: z.string().trim().max(200).optional() });
