@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { normalizePercent } from '@herzallah/shared';
 import { auditLog, settings, users } from '../db/schema';
 import { verifyPin } from './auth';
 import { BusinessError, type DbLike } from './context';
@@ -41,7 +42,12 @@ export function getPermissions(db: DbLike): Permissions {
   const row = db.select().from(settings).where(eq(settings.key, 'permissions')).get();
   const perms = { ...FALLBACK, ...((row?.value as Partial<Permissions>) ?? {}) };
   const saved = Array.isArray(perms.ownerPinRequired) ? perms.ownerPinRequired : FALLBACK.ownerPinRequired;
-  return { ...perms, ownerPinRequired: [...new Set([...saved, ...ALWAYS_GUARDED])] };
+  return {
+    ...perms,
+    // a saved 7.555 % (older installs, hand-edited settings) must never break percentOf at the till
+    cashierMaxDiscountPercent: normalizePercent(perms.cashierMaxDiscountPercent, FALLBACK.cashierMaxDiscountPercent),
+    ownerPinRequired: [...new Set([...saved, ...ALWAYS_GUARDED])],
+  };
 }
 
 // ---------------------------------------------------------------- PIN brute-force guard

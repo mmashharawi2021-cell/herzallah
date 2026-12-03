@@ -29,6 +29,16 @@ export function lineTotal(unitPrice: Agorot, qty: number): Agorot {
   return assertAgorot(unitPrice * qty);
 }
 
+/**
+ * A percentage setting made safe for `percentOf`: clamped to 0–100 and rounded half-up to 2 decimals
+ * (7.555 → 7.56). Anything that is not a finite number becomes `fallback`.
+ */
+export function normalizePercent(percent: unknown, fallback = 0): number {
+  const n = typeof percent === 'number' && Number.isFinite(percent) ? percent : fallback;
+  const clamped = Math.min(100, Math.max(0, n));
+  return Math.round(Number((clamped * 100).toPrecision(12))) / 100;
+}
+
 /** percent of amount, half-up (away from zero). percent may have up to 2 decimals (basis points). */
 export function percentOf(amount: Agorot, percent: number): Agorot {
   assertAgorot(amount);

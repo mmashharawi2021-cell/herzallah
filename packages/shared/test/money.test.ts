@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, assertAgorot, formatShekel, lineTotal, parseShekel, percentOf, sum } from '../src/money';
+import { allocate, assertAgorot, formatShekel, lineTotal, normalizePercent, parseShekel, percentOf, sum } from '../src/money';
 
 describe('money (agorot)', () => {
   it('parses shekel strings into integer agorot', () => {
@@ -60,5 +60,19 @@ describe('money (agorot)', () => {
     expect(() => assertAgorot(1.5)).toThrow();
     expect(() => assertAgorot(Number.NaN)).toThrow();
     expect(assertAgorot(15)).toBe(15);
+  });
+});
+
+describe('normalizePercent (cashier discount limit)', () => {
+  it('rounds to 2 decimals half-up and clamps to 0–100, so percentOf never throws', () => {
+    expect(normalizePercent(7.555)).toBe(7.56);
+    expect(normalizePercent(7.554)).toBe(7.55);
+    expect(normalizePercent(5)).toBe(5);
+    expect(normalizePercent(-3)).toBe(0);
+    expect(normalizePercent(250)).toBe(100);
+    expect(normalizePercent(Number.NaN, 5)).toBe(5);
+    expect(normalizePercent('7' as unknown, 5)).toBe(5);
+    expect(() => percentOf(10000, normalizePercent(7.555))).not.toThrow();
+    expect(percentOf(10000, normalizePercent(7.555))).toBe(756);
   });
 });

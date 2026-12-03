@@ -78,3 +78,23 @@ describe('supplier vouchers are owner data (critical 1)', () => {
     expect(text.join()).not.toContain('مورد');
   });
 });
+
+describe('cashier discount limit with decimals (critical 2)', () => {
+  it('a saved 7.555 % is rounded to 7.56 % and sales keep working', async () => {
+    const settings = (await call('owner', 'GET', '/api/settings')).json();
+    const saved = await call('owner', 'PUT', '/api/settings/security', { permissions: { ...settings.permissions, cashierMaxDiscountPercent: 7.555 }, alerts: settings.alerts });
+    expect(saved.statusCode).toBe(200);
+    expect((await call('cashier', 'GET', '/api/settings/permissions')).json().cashierMaxDiscountPercent).toBe(7.56);
+    // an older / hand-edited value straight in the database must not break the till either
+    sqlite.prepare("UPDATE settings SET value = json_set(value, '$.cashierMaxDiscountPercent', 7.555) WHERE key = 'permissions'").run();
+    expect((await call('cashier', 'GET', '/api/settings/permissions')).json().cashierMaxDiscountPercent).toBe(7.56);
+
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const price = one<{ p: number }>('SELECT price_retail AS p FROM product_units WHERE id = ?', unit).p;
+    const walkIn = id('SELECT id FROM customers WHERE is_walk_in = 1');
+    const draft = (await call('cashier', 'PUT', '/api/drafts', { customerId: walkIn, priceTier: 'retail', lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price }] })).json();
+    const posted = await call('cashier', 'POST', `/api/drafts/${draft.id}/post`, { payments: [{ methodId: cash(), amount: price }] });
+    expect(posted.statusCode).toBe(200);
+  });
+});

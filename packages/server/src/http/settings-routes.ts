@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { normalizePercent } from '@herzallah/shared';
 import type { Db } from '../db/client';
 import { auditLog, backups } from '../db/schema';
 import { clearDemoData } from '../seed/reset';
@@ -94,7 +95,7 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
   app.put('/api/settings/security', (req) => {
     requireOwner(req);
     const body = z.object({
-      permissions: z.object({ cashierMaxDiscountPercent: z.number().min(0).max(100), cashierCanSellOnCredit: z.boolean(), cashierCanAddPaymentMethod: z.boolean(), ownerPinRequired: z.array(z.string()).max(30) }),
+      permissions: z.object({ cashierMaxDiscountPercent: z.number().min(0).max(100).transform((p) => normalizePercent(p)), cashierCanSellOnCredit: z.boolean(), cashierCanAddPaymentMethod: z.boolean(), ownerPinRequired: z.array(z.string()).max(30) }),
       alerts: z.object({ expiryDays: z.number().int().min(1).max(730), ownerPinDailyThreshold: z.number().int().min(1).max(1000) }),
     }).parse(req.body);
     updateSecuritySettings(db, body, req.user!.id);
