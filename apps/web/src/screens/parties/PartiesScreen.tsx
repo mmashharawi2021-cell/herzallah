@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, Search } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
+import { useAskDialog } from '@/components/AskDialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/controls';
 import { Card } from '@/components/ui/card';
@@ -99,9 +100,10 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
   const saveStatement = () => st.data && savePdf(statementHtml(st.data, shop.data?.shop ?? null), `كشف-حساب-${party.name}-${from}-${to}.pdf`);
   const qc = useQueryClient();
   const [cancelling, setCancelling] = useState<number | null>(null);
+  const ask = useAskDialog();
   /** Owner: cancel a receipt / payment / clearing voucher (reversing entries, the voucher stays as «ملغى»). */
   const cancelDoc = async (r: StatementRow) => {
-    if (!r.docId || !window.confirm(`إلغاء ${r.label} رقم ${r.docNumber ?? ''}؟ سيتم تسجيل قيد عكسي في يوم اليوم.`)) return;
+    if (!r.docId || !(await ask.confirm({ title: 'إلغاء المستند', message: `إلغاء ${r.label} رقم ${r.docNumber ?? ''}؟ سيتم تسجيل قيد عكسي في يوم اليوم.`, confirmLabel: 'إلغاء المستند', danger: true }))) return;
     setError(undefined);
     setCancelling(r.id);
     try {
@@ -191,6 +193,7 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
         )}
         {st.data?.rows.length === 0 && <p className="p-6 text-center text-muted">لا توجد حركات في هذه الفترة</p>}
       </Card>
+      {ask.dialog}
     </div>
   );
 }

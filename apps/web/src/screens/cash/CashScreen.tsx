@@ -4,6 +4,7 @@ import { Check, Copy, Image as ImageIcon } from 'lucide-react';
 import { useState, type ComponentProps } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
+import { useAskDialog } from '@/components/AskDialog';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/field';
@@ -167,6 +168,7 @@ export function CashScreen() {
   const [selected, setSelected] = useState<Movement>();
   const [toast, setToast] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string>();
+  const ask = useAskDialog();
   const cancelDoc = useMutation({
     mutationFn: (m: Movement) => api(CANCELLABLE[m.type]!(m.docId!), { body: {} }),
     onSuccess: () => { setSelected(undefined); void qc.invalidateQueries(); },
@@ -309,12 +311,13 @@ export function CashScreen() {
         {cancelError && <p role="alert" className="rounded-lg bg-warn-bg p-3 text-warn">{cancelError}</p>}
         {user?.role === 'owner' && selected.docId !== null && selected.status === 'posted' && CANCELLABLE[selected.type] && (
           <div className="flex justify-end pt-2">
-            <Button variant="danger" disabled={cancelDoc.isPending} onClick={() => {
-              if (window.confirm('إلغاء هذا المستند؟ سيُسجَّل قيد عكسي في صناديق اليوم ويبقى المستند برقمه بحالة «ملغى».')) cancelDoc.mutate(selected);
+            <Button variant="danger" disabled={cancelDoc.isPending} onClick={async () => {
+              if (await ask.confirm({ title: 'إلغاء المستند', message: 'إلغاء هذا المستند؟ سيُسجَّل قيد عكسي في صناديق اليوم ويبقى المستند برقمه بحالة «ملغى».', confirmLabel: 'إلغاء المستند', danger: true })) cancelDoc.mutate(selected);
             }}>إلغاء المستند</Button>
           </div>
         )}
       </div>
     </Dialog>}
+    {ask.dialog}
   </div>;
 }

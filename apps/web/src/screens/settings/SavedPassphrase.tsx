@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { useAskDialog } from '@/components/AskDialog';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ErrorText, Field, Input } from '@/components/ui/field';
@@ -18,6 +19,7 @@ export function SavedPassphraseSection({ state }: { state: State }) {
   const [passphrase, setPassphrase] = useState('');
   const [confirm, setConfirm] = useState('');
   const [message, setMessage] = useState<string>();
+  const ask = useAskDialog();
   const done = (text: string) => { setMessage(text); setPassphrase(''); setConfirm(''); void qc.invalidateQueries({ queryKey: ['settings'] }); void qc.invalidateQueries({ queryKey: ['sync-status'] }); };
   const save = useMutation({
     mutationFn: () => {
@@ -57,8 +59,8 @@ export function SavedPassphraseSection({ state }: { state: State }) {
               <KeyRound className="size-5" /> {state.hasSavedPassphrase ? 'تحديث كلمة المرور المحفوظة' : 'حفظ كلمة المرور للنسخ التلقائي'}
             </Button>
             {state.hasSavedPassphrase && (
-              <Button variant="danger" disabled={clear.isPending} onClick={() => {
-                if (window.confirm('مسح كلمة المرور المحفوظة من هذا الجهاز؟ سيتوقف النسخ التلقائي بعد إعادة التشغيل حتى تُدخلها.')) { setMessage(undefined); clear.mutate(); }
+              <Button variant="danger" disabled={clear.isPending} onClick={async () => {
+                if (await ask.confirm({ title: 'مسح كلمة المرور المحفوظة', confirmLabel: 'مسح', danger: true, message: 'مسح كلمة المرور المحفوظة من هذا الجهاز؟ سيتوقف النسخ التلقائي بعد إعادة التشغيل حتى تُدخلها.' })) { setMessage(undefined); clear.mutate(); }
               }}><Trash2 className="size-5" /> مسح كلمة المرور المحفوظة</Button>
             )}
           </div>
@@ -66,6 +68,7 @@ export function SavedPassphraseSection({ state }: { state: State }) {
       )}
       {message && <p role="status" className="mt-3 rounded-xl bg-pay/10 px-4 py-3 font-bold text-pay">{message}</p>}
       <div className="mt-3"><ErrorText>{error}</ErrorText></div>
+      {ask.dialog}
     </Card>
   );
 }
