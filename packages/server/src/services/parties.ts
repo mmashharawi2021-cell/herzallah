@@ -82,39 +82,59 @@ function setOpeningLedger(db: DbLike, partyType: 'customer' | 'supplier', partyI
   });
 }
 
+/** Only the fields given change: a partial update (e.g. { active: false }) keeps balance, tier, limit and contact data. */
 export function updateCustomer(
   db: DbLike,
   id: number,
-  input: { name: string; phone?: string | null; address?: string | null; priceTier: PriceTier; creditLimit: Agorot; openingBalance: Agorot; openingDate?: string; notes?: string | null; active?: boolean; userId: number },
+  input: { name?: string; phone?: string | null; address?: string | null; priceTier?: PriceTier; creditLimit?: Agorot; openingBalance?: Agorot; openingDate?: string; notes?: string | null; active?: boolean; userId: number },
 ) {
   db.transaction((tx) => {
-    const c = tx.get<{ isWalkIn: number; openingBalance: number; openingDate: string | null } | undefined>(sql`SELECT is_walk_in AS isWalkIn, opening_balance AS openingBalance, opening_date AS openingDate FROM customers WHERE id = ${id}`);
+    const c = tx.select().from(customers).where(eq(customers.id, id)).get();
     if (!c) throw new BusinessError('العميل غير موجود', 'customer.not_found');
-    if (c.isWalkIn && (input.creditLimit > 0 || input.openingBalance !== 0)) throw new BusinessError('الزبون النقدي لا يملك حساباً آجلاً', 'customer.walk_in');
+    const creditLimit = input.creditLimit ?? c.creditLimit;
+    const openingBalance = input.openingBalance ?? c.openingBalance;
+    if (c.isWalkIn && (creditLimit > 0 || openingBalance !== 0)) throw new BusinessError('الزبون النقدي لا يملك حساباً آجلاً', 'customer.walk_in');
+    if (c.isWalkIn && input.active === false) throw new BusinessError('لا يمكن تعطيل الزبون النقدي', 'customer.walk_in');
     const openingDate = input.openingDate ?? c.openingDate ?? today();
+    const name = input.name?.trim() || c.name;
     tx.update(customers).set({
-      name: input.name.trim(), nameNormalized: normalizeArabic(input.name), phone: input.phone ?? null, address: input.address ?? null,
-      priceTier: input.priceTier, creditLimit: input.creditLimit, openingBalance: input.openingBalance, openingDate, notes: input.notes ?? null,
-      ...(input.active !== undefined && !c.isWalkIn ? { active: input.active } : {}),
+      name, nameNormalized: normalizeArabic(name),
+      ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
+      ...(input.address !== undefined ? { address: input.address || null } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes || null } : {}),
+      priceTier: input.priceTier ?? c.priceTier, creditLimit, openingBalance, openingDate,
+      ...(input.active !== undefined ? { active: input.active } : {}),
     }).where(eq(customers.id, id)).run();
-    if (input.openingBalance !== c.openingBalance || openingDate !== c.openingDate) setOpeningLedger(tx, 'customer', id, input.openingBalance, openingDate, input.userId);
+    if (openingBalance !== c.openingBalance || openingDate !== c.openingDate) setOpeningLedger(tx, 'customer', id, openingBalance, openingDate, input.userId);
+    if (input.active !== undefined && input.active !== c.active) {
+      tx.insert(auditLog).values({ userId: input.userId, action: input.active ? 'customer.activate' : 'customer.deactivate', entity: 'customer', entityId: id, after: { name } }).run();
+    }
   });
 }
 
 export function updateSupplier(
   db: DbLike,
   id: number,
-  input: { name: string; phone?: string | null; address?: string | null; openingBalance: Agorot; openingDate?: string; notes?: string | null; active?: boolean; userId: number },
+  input: { name?: string; phone?: string | null; address?: string | null; openingBalance?: Agorot; openingDate?: string; notes?: string | null; active?: boolean; userId: number },
 ) {
   db.transaction((tx) => {
-    const s = tx.get<{ openingBalance: number; openingDate: string | null } | undefined>(sql`SELECT opening_balance AS openingBalance, opening_date AS openingDate FROM suppliers WHERE id = ${id}`);
+    const s = tx.select().from(suppliers).where(eq(suppliers.id, id)).get();
     if (!s) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
+    const openingBalance = input.openingBalance ?? s.openingBalance;
     const openingDate = input.openingDate ?? s.openingDate ?? today();
+    const name = input.name?.trim() || s.name;
     tx.update(suppliers).set({
-      name: input.name.trim(), nameNormalized: normalizeArabic(input.name), phone: input.phone ?? null, address: input.address ?? null,
-      openingBalance: input.openingBalance, openingDate, notes: input.notes ?? null, ...(input.active !== undefined ? { active: input.active } : {}),
+      name, nameNormalized: normalizeArabic(name),
+      ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
+      ...(input.address !== undefined ? { address: input.address || null } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes || null } : {}),
+      openingBalance, openingDate,
+      ...(input.active !== undefined ? { active: input.active } : {}),
     }).where(eq(suppliers.id, id)).run();
-    if (input.openingBalance !== s.openingBalance || openingDate !== s.openingDate) setOpeningLedger(tx, 'supplier', id, input.openingBalance, openingDate, input.userId);
+    if (openingBalance !== s.openingBalance || openingDate !== s.openingDate) setOpeningLedger(tx, 'supplier', id, openingBalance, openingDate, input.userId);
+    if (input.active !== undefined && input.active !== s.active) {
+      tx.insert(auditLog).values({ userId: input.userId, action: input.active ? 'supplier.activate' : 'supplier.deactivate', entity: 'supplier', entityId: id, after: { name } }).run();
+    }
   });
 }
 

@@ -154,3 +154,50 @@ describe('2.5 malformed requests', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------- 2.6
+describe('2.6 deactivated customers and suppliers', () => {
+  it('a partial update keeps balance, tier and limit; inactive customers are listed on request, cannot buy, can still pay', async () => {
+    const c = (await ok('owner', 'POST', '/api/customers', { name: 'عميل للتعطيل', priceTier: 'wholesale', creditLimit: 50000, openingBalance: 20000 })).id;
+    await ok('owner', 'PUT', `/api/customers/${c}`, { name: 'عميل للتعطيل', active: false });
+    expect(one('SELECT price_tier AS t, credit_limit AS l, opening_balance AS o, active AS a FROM customers WHERE id = ?', c)).toEqual({ t: 'wholesale', l: 50000, o: 20000, a: 0 });
+    expect(balance('customer', c)).toBe(20000);
+    expect((await ok('owner', 'GET', '/api/customers')).map((x: { id: number }) => x.id)).not.toContain(c);
+    expect((await ok('owner', 'GET', '/api/customers?includeInactive=true')).find((x: { id: number }) => x.id === c)).toMatchObject({ active: false, balance: 20000 });
+
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const res = await sell('owner', { customerId: c, priceTier: 'wholesale', lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) }] });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('customer.inactive');
+    // old debts are still collected
+    await ok('cashier', 'POST', '/api/vouchers/receipt', { customerId: c, payments: [{ methodId: cash(), amount: 5000 }] });
+    expect(balance('customer', c)).toBe(15000);
+    // toggle endpoint
+    await ok('owner', 'POST', `/api/customers/${c}/active`, { active: true });
+    expect((await ok('owner', 'GET', '/api/customers')).map((x: { id: number }) => x.id)).toContain(c);
+    await reconcile();
+  });
+
+  it('an old invoice of a customer deactivated later can still be edited (reissued)', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const c = customer();
+    const sale = (await sell('owner', { customerId: c, lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price(unit) }] })).json();
+    await ok('owner', 'POST', `/api/customers/${c}/active`, { active: false });
+    const draft = await ok('owner', 'POST', `/api/sales/${sale.id}/edit`);
+    const posted = await call('owner', 'POST', `/api/drafts/${draft.id}/post`, { payments: [] });
+    expect(posted.statusCode, posted.body).toBe(200);
+  });
+
+  it('suppliers: partial update keeps the opening balance; includeInactive; toggle', async () => {
+    const s = (await ok('owner', 'POST', '/api/suppliers', { name: 'مورد للتعطيل', openingBalance: 30000 })).id;
+    await ok('owner', 'PUT', `/api/suppliers/${s}`, { name: 'مورد للتعطيل', active: false });
+    expect(one('SELECT opening_balance AS o, active AS a FROM suppliers WHERE id = ?', s)).toEqual({ o: 30000, a: 0 });
+    expect(balance('supplier', s)).toBe(-30000);
+    expect((await ok('owner', 'GET', '/api/suppliers')).map((x: { id: number }) => x.id)).not.toContain(s);
+    expect((await ok('owner', 'GET', '/api/suppliers?includeInactive=true')).map((x: { id: number }) => x.id)).toContain(s);
+    await ok('owner', 'POST', `/api/suppliers/${s}/active`, { active: true });
+    expect(one<{ a: number }>('SELECT active AS a FROM suppliers WHERE id = ?', s).a).toBe(1);
+  });
+});
+

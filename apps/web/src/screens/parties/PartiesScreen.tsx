@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, Search } from 'lucide-react';
+import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, RotateCcw, Search } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { useAskDialog } from '@/components/AskDialog';
@@ -16,24 +16,26 @@ import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from '
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-type Row = { id: number; name: string; phone: string | null; balance: number; priceTier?: Customer['priceTier']; creditLimit?: number; isWalkIn?: boolean };
+type Row = { id: number; name: string; phone: string | null; balance: number; priceTier?: Customer['priceTier']; creditLimit?: number; isWalkIn?: boolean; active?: boolean };
 
 /** Customers or suppliers: list with balances, and the selected party's statement + vouchers. */
 export function PartiesScreen({ kind }: { kind: PartyKind }) {
   const { user } = useAuth();
   const isOwner = user?.role === 'owner';
   const [q, setQ] = useState('');
+  const [showInactive, setShowInactive] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing'>(null);
   const base = kind === 'customer' ? '/api/customers' : '/api/suppliers';
   const list = useQuery({
-    queryKey: [kind === 'customer' ? 'customers' : 'suppliers', q],
-    queryFn: () => api<Row[]>(`${base}?q=${encodeURIComponent(q)}`),
+    queryKey: [kind === 'customer' ? 'customers' : 'suppliers', q, showInactive],
+    queryFn: () => api<Row[]>(`${base}?q=${encodeURIComponent(q)}${showInactive ? '&includeInactive=true' : ''}`),
     placeholderData: (p) => p,
   });
   const rows = (list.data ?? []).filter((r) => !r.isWalkIn);
   const party = rows.find((r) => r.id === selected) ?? null;
   const totalBalance = rows.reduce((a, r) => a + Math.max(r.balance, 0), 0);
+  const inactiveCount = rows.filter((r) => r.active === false).length;
   const label = kind === 'customer' ? 'العملاء' : 'الموردين';
 
   return (
@@ -49,12 +51,16 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
             <Input autoFocus className="ps-10" placeholder="بحث بالاسم أو الهاتف…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <div className="flex justify-between text-base"><span className="text-muted">{kind === 'customer' ? 'إجمالي الديون على العملاء' : 'إجمالي المستحق للموردين'}</span><b className="num text-danger">{shekel(totalBalance)}</b></div>
+          <label className="flex items-center gap-2 text-base">
+            <input type="checkbox" className="size-5" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
+            إظهار المعطّلين{showInactive && inactiveCount > 0 ? ` (${inactiveCount})` : ''}
+          </label>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {rows.map((r) => (
             <button key={r.id} onClick={() => setSelected(r.id)} className={cn('flex w-full items-center justify-between gap-3 border-b border-border px-4 py-3 text-start', r.id === selected ? 'bg-warn-bg' : 'hover:bg-canvas')}>
               <span>
-                <span className="block text-lg font-bold">{r.name}</span>
+                <span className="block text-lg font-bold">{r.name} {r.active === false && <Badge tone="warn">معطّل</Badge>}</span>
                 <span className="text-sm text-muted">{r.priceTier ? TIER_LABELS[r.priceTier] : ''}{r.phone ? ` · ${r.phone}` : ''}</span>
               </span>
               <span className={cn('num font-extrabold', r.balance > 0 ? 'text-danger' : 'text-muted')}>{shekel(r.balance)}</span>
@@ -66,7 +72,7 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
 
       <div className="min-h-0 overflow-y-auto">
         {party ? (
-          <PartyPanel kind={kind} party={party} isOwner={isOwner} onAction={setDialog} />
+          <PartyPanel kind={kind} party={party} isOwner={isOwner} onAction={setDialog} onHidden={() => !showInactive && setSelected(null)} />
         ) : (
           <Card className="grid h-full place-items-center text-xl text-muted">اختر {kind === 'customer' ? 'عميلاً' : 'مورداً'} لعرض كشف الحساب</Card>
         )}
@@ -88,7 +94,7 @@ function EditLoader({ kind, id, onClose, onDeleted }: { kind: PartyKind; id: num
   return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} onDeleted={onDeleted} />;
 }
 
-function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing') => void }) {
+function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing') => void; onHidden: () => void }) {
   const shop = useQuery({ queryKey: ['shop'], queryFn: () => api<ShopInfo>('/api/shop') });
   const now = new Date();
   const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
@@ -115,6 +121,27 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
       setCancelling(null);
     }
   };
+  const [toggling, setToggling] = useState(false);
+  /** Owner: «تعطيل» hides the party from lists and stops new sales to a customer; its balance and history stay. */
+  const toggleActive = async () => {
+    const deactivate = party.active !== false;
+    const who = kind === 'customer' ? 'العميل' : 'المورد';
+    const message = deactivate
+      ? `سيختفي ${who} «${party.name}» من القوائم${kind === 'customer' ? ' ولن يمكن البيع له' : ''}. يبقى رصيده وكشف حسابه${kind === 'customer' ? '، ويمكن استلام سندات قبض منه لتحصيل ديونه' : ''}.`
+      : `سيعود ${who} «${party.name}» إلى القوائم.`;
+    if (!(await ask.confirm({ title: deactivate ? `تعطيل ${who}` : `إعادة تفعيل ${who}`, message, confirmLabel: deactivate ? 'تعطيل' : 'إعادة تفعيل' }))) return;
+    setError(undefined);
+    setToggling(true);
+    try {
+      await api(`/api/${kind === 'customer' ? 'customers' : 'suppliers'}/${party.id}/active`, { body: { active: !deactivate } });
+      void qc.invalidateQueries();
+      if (deactivate) onHidden();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'تعذر حفظ التغيير');
+    } finally {
+      setToggling(false);
+    }
+  };
   const copyStatement = () => st.data && copyWhatsAppCard({shopName:shop.data?.shop?.name??'حرز الله',logo:shop.data?.shop?.logo,partyName:party.name,document:`كشف حساب من ${from} إلى ${to}`,previousBalance:st.data.openingBalance,amount:Math.abs(st.data.totalDebit-st.data.totalCredit),currentBalance:st.data.closingBalance});
 
   return (
@@ -124,6 +151,7 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
           <div>
             <h2 className="text-3xl font-extrabold">{party.name}</h2>
             <div className="mt-1 flex flex-wrap gap-2 text-base text-muted">
+              {party.active === false && <Badge tone="warn">معطّل</Badge>}
               {party.priceTier && <Badge tone="primary">{TIER_LABELS[party.priceTier]}</Badge>}
               {party.phone && <span className="num">{party.phone}</span>}
               {party.creditLimit !== undefined && <span>الحد الائتماني: <b className="num">{shekel(party.creditLimit)}</b></span>}
@@ -140,6 +168,11 @@ function PartyPanel({ kind, party, isOwner, onAction }: { kind: PartyKind; party
           )}
           {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('clearing')}><ArrowLeftRight className="size-5" /> سند مقاصة</Button>}
           {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('edit')}><Pencil className="size-5" /> تعديل البيانات</Button>}
+          {isOwner && (
+            <Button size="lg" variant="outline" disabled={toggling} onClick={() => void toggleActive()}>
+              {party.active === false ? <><RotateCcw className="size-5" /> إعادة تفعيل</> : <><Ban className="size-5" /> تعطيل</>}
+            </Button>
+          )}
         </div>
       </Card>
 

@@ -38,14 +38,16 @@ export function registerPosRoutes(r: FastifyInstance, db: Db) {
     return toggleQuickPickPin(db, productId, pinned);
   });
   r.post('/api/payment-methods', async (req) => {
-    const { name } = z.object({ name: z.string() }).parse(req.body);
+    const { name } = z.object({ name: z.string().trim().min(1).max(40) }).parse(req.body);
     if (req.user!.role !== 'owner' && !getPermissions(db).cashierCanAddPaymentMethod) {
       throw new BusinessError('إضافة طرق الدفع غير مسموحة للكاشير', 'auth.forbidden');
     }
     return createPaymentMethod(db, { name, userId: req.user!.id });
   });
 
-  r.get('/api/customers', async (req) => listCustomers(db, z.object({ q: z.string().max(100).optional() }).parse(req.query)));
+  r.get('/api/customers', async (req) => listCustomers(db, z.object({
+    q: z.string().max(100).optional(), includeInactive: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
+  }).parse(req.query)));
 
   // ---- drafts (autosave / hold / resume)
   r.get('/api/drafts/current', async (req) => getCurrentDraft(db, req.user!.id));

@@ -54,7 +54,13 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   });
   r.put('/api/customers/:id', async (req) => {
     requireOwner(req);
-    updateCustomer(db, id.parse(req.params).id, { ...customerBody.parse(req.body), userId: req.user!.id });
+    updateCustomer(db, id.parse(req.params).id, { ...customerPatch.parse(req.body), userId: req.user!.id });
+    return { ok: true };
+  });
+  /** «تعطيل / إعادة تفعيل»: an inactive customer cannot buy, but receipts for old debts are still accepted. */
+  r.post('/api/customers/:id/active', async (req) => {
+    requireOwner(req);
+    updateCustomer(db, id.parse(req.params).id, { active: activeBody.parse(req.body).active, userId: req.user!.id });
     return { ok: true };
   });
   r.delete('/api/customers/:id', async (req) => {
@@ -71,7 +77,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   // ---- suppliers (owner)
   r.get('/api/suppliers', async (req) => {
     requireOwner(req);
-    return listSuppliers(db, z.object({ q: z.string().max(100).optional() }).parse(req.query));
+    return listSuppliers(db, listQuery.parse(req.query));
   });
   r.get('/api/suppliers/:id', async (req) => {
     requireOwner(req);
@@ -84,7 +90,12 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   });
   r.put('/api/suppliers/:id', async (req) => {
     requireOwner(req);
-    updateSupplier(db, id.parse(req.params).id, { ...supplierBody.parse(req.body), userId: req.user!.id });
+    updateSupplier(db, id.parse(req.params).id, { ...supplierPatch.parse(req.body), userId: req.user!.id });
+    return { ok: true };
+  });
+  r.post('/api/suppliers/:id/active', async (req) => {
+    requireOwner(req);
+    updateSupplier(db, id.parse(req.params).id, { active: activeBody.parse(req.body).active, userId: req.user!.id });
     return { ok: true };
   });
   r.delete('/api/suppliers/:id', async (req) => {
