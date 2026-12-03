@@ -3,6 +3,7 @@ import { assertAgorot, formatQty, matchesAll, normalizeArabic, toAsciiDigits, ty
 import { auditLog, batches, categories, productUnits, products, settings, unitBarcodes } from '../db/schema';
 import { BusinessError, addDays, today, type DbLike } from './context';
 import { nextNumber } from './sequences';
+import { topUpBatches } from './stock';
 
 export interface UnitInput {
   /** Existing unit id when editing; omit for a new unit. */
@@ -189,6 +190,11 @@ export function updateProduct(db: DbLike, productId: number, input: ProductInput
       })
       .where(eq(products.id, productId))
       .run();
+    // Expiry tracking switched on: the stock already on the shelf becomes one batch without expiry (so FEFO and the
+    // batches add up to the stock); switched off: the batches no longer hold anything.
+    const track = input.trackExpiry ?? false;
+    if (track && !before.trackExpiry) topUpBatches(tx, productId, Number.MAX_SAFE_INTEGER, 'adjustment', null);
+    if (!track && before.trackExpiry) tx.update(batches).set({ qtyRemaining: 0 }).where(eq(batches.productId, productId)).run();
 
     const keep = new Set(input.units.filter((u) => u.id).map((u) => u.id!));
     for (const old of before.units.filter((u) => !keep.has(u.id))) {

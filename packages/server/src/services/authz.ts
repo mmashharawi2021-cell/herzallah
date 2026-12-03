@@ -18,11 +18,12 @@ export const GUARDED_ACTIONS = {
   'expense.post': 'تسجيل مصروف',
   'fx.rate_override': 'تغيير سعر الصرف عن السعر المعتمد',
   'stock.count_approve': 'اعتماد الجرد وتسوية المخزون',
+  'cash.negative_box': 'صرف مبلغ أكبر من رصيد الصندوق',
 } as const;
 export type GuardedAction = keyof typeof GUARDED_ACTIONS;
 
 /** Always behind the owner PIN for a cashier, whatever the saved permissions say (older installs lack them). */
-const ALWAYS_GUARDED: GuardedAction[] = ['price.below_cost', 'fx.rate_override', 'stock.count_approve'];
+const ALWAYS_GUARDED: GuardedAction[] = ['price.below_cost', 'fx.rate_override', 'stock.count_approve', 'cash.negative_box'];
 
 export interface Permissions {
   cashierMaxDiscountPercent: number;

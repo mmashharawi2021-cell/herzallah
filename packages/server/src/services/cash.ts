@@ -1,6 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { RATE_SCALE, toIls, type Agorot, type Currency } from '@herzallah/shared';
-import { cashSessions, cashTransactions, exchangeRates, paymentMethods, sessionCounts, users } from '../db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { formatForeign, RATE_SCALE, toIls, type Agorot, type Currency } from '@herzallah/shared';
+import { auditLog, cashSessions, cashTransactions, exchangeRates, paymentMethods, sessionCounts, settings, users } from '../db/schema';
+import { getActiveUser } from './authz';
 import { BusinessError, today, type DbLike } from './context';
 
 export interface PaymentInput {
@@ -129,6 +130,45 @@ export function boxBalance(db: DbLike, sessionId: number, methodId: number): num
     SELECT SUM(CASE WHEN direction = 'in' THEN foreign_amount ELSE -foreign_amount END) AS v
     FROM cash_transactions WHERE session_id = ${sessionId} AND payment_method_id = ${methodId}`);
   return opening + (moved.v ?? 0);
+}
+
+/**
+ * Money about to leave boxes (refunds, expenses, supplier payments): a box never goes below zero silently.
+ * A cashier gets `['cash.negative_box']` to add to `authorize` (the owner PIN approves it, audited); an owner must
+ * confirm explicitly with `allowNegativeBox` (otherwise `cash.box_short`), and that override is written to audit_log.
+ */
+export function negativeBoxActions(
+  db: DbLike,
+  input: {
+    sessionId: number; userId: number; docType: string; allowNegativeBox?: boolean;
+    payments: Pick<ResolvedPayment, 'methodId' | 'amount' | 'currency'>[];
+  },
+): 'cash.negative_box'[] {
+  const out = new Map<number, { amount: number; currency: Currency }>();
+  for (const p of input.payments) {
+    const o = out.get(p.methodId) ?? { amount: 0, currency: p.currency };
+    o.amount += p.amount;
+    out.set(p.methodId, o);
+  }
+  const short = [...out]
+    .map(([methodId, o]) => ({ methodId, ...o, balance: boxBalance(db, input.sessionId, methodId) }))
+    .filter((b) => b.amount > b.balance);
+  if (short.length === 0) return [];
+  if (getActiveUser(db, input.userId).role !== 'owner') return ['cash.negative_box'];
+  if (!input.allowNegativeBox) {
+    const text = short.map((b) => {
+      const name = db.select({ name: paymentMethods.name }).from(paymentMethods).where(eq(paymentMethods.id, b.methodId)).get()?.name ?? '';
+      return `«${name}» فيه ${formatForeign(b.balance, b.currency)} والمطلوب ${formatForeign(b.amount, b.currency)}`;
+    }).join('، ');
+    throw new BusinessError(`رصيد الصندوق غير كافٍ: ${text}. سيصبح رصيده سالباً.`, 'cash.box_short');
+  }
+  for (const b of short) {
+    db.insert(auditLog).values({
+      userId: input.userId, sessionId: input.sessionId, action: 'cash.negative_box', entity: 'payment_method', entityId: b.methodId,
+      after: { docType: input.docType, amount: b.amount, balanceBefore: b.balance, currency: b.currency },
+    }).run();
+  }
+  return [];
 }
 
 /** All boxes of a session with their expected balance (box currency minor units). */

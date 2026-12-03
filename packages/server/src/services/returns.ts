@@ -1,9 +1,9 @@
 import { eq, sql } from 'drizzle-orm';
-import { mulDivRound, toBaseQty, type Agorot } from '@herzallah/shared';
+import { allocate, lineTotal as lineTotalOf, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
 import { customers, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
 import { auditApprovals, authorize } from './authz';
-import { recordCash, requireOpenSession, resolvePayments } from './cash';
-import { BusinessError, today, type DbLike } from './context';
+import { negativeBoxActions, recordCash, requireOpenSession, resolvePayments } from './cash';
+import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
@@ -33,23 +33,28 @@ export function postSalesReturn(
   db: DbLike,
   input: {
     invoiceId?: number; customerId?: number; lines: ReturnLineInput[]; refund: { type: 'cash'; methodId: number } | { type: 'account' };
-    userId: number; ownerPin?: string; notes?: string;
+    userId: number; ownerPin?: string; notes?: string; allowNegativeBox?: boolean;
   },
 ): { id: number; number: number; total: Agorot } {
   if (input.lines.length === 0) throw new BusinessError('المرتجع فارغ', 'return.empty');
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
-    const approval = authorize(tx, { userId: input.userId, needed: ['sale.return'], ownerPin: input.ownerPin });
     const inv = input.invoiceId ? tx.select().from(salesInvoices).where(eq(salesInvoices.id, input.invoiceId)).get() : undefined;
     if (input.invoiceId && (!inv || inv.status !== 'posted')) throw new BusinessError('الفاتورة غير موجودة أو ملغاة', 'return.invoice');
     const customerId = inv?.customerId ?? input.customerId;
     const customer = customerId ? tx.select().from(customers).where(eq(customers.id, customerId)).get() : undefined;
     if (!customer) throw new BusinessError('حدد العميل', 'return.customer');
-    if (!inv) {
-      const role = tx.get<{ role: string }>(sql`SELECT role FROM users WHERE id = ${input.userId}`).role;
-      if (role !== 'owner' && !approval.approvedBy) throw new BusinessError('المرتجع بدون فاتورة للمالك فقط', 'return.free_owner_only');
-    }
     if (input.refund.type === 'account' && customer.isWalkIn) throw new BusinessError('الزبون النقدي لا يملك حساباً؛ اختر رداً نقدياً', 'return.walk_in_account');
+
+    // Net of every invoice line after its share of the invoice discount, spread with `allocate` so the nets add up to
+    // the invoice total exactly: returning everything never refunds more than was paid (no extra agora).
+    const nets = new Map<number, number>();
+    if (inv) {
+      const all = tx.select({ id: salesInvoiceItems.id, total: salesInvoiceItems.total }).from(salesInvoiceItems)
+        .where(eq(salesInvoiceItems.invoiceId, inv.id)).orderBy(salesInvoiceItems.lineNo).all();
+      const shares = inv.invoiceDiscount > 0 && inv.subtotal > 0 ? allocate(inv.invoiceDiscount, all.map((i) => i.total)) : all.map(() => 0);
+      all.forEach((i, k) => nets.set(i.id, i.total - shares[k]!));
+    }
 
     const number = nextNumber(tx, 'sale_return');
     const returnId = tx.insert(salesReturns).values({
@@ -78,13 +83,13 @@ export function postSalesReturn(
         if (baseQty > it.baseQty - prev.q) {
           throw new BusinessError(`الكمية المرتجعة أكبر من المتبقي في السطر ${it.lineNo} (المتبقي ${Math.floor((it.baseQty - prev.q) / factor)})`, 'return.too_much');
         }
+        // Cumulative shares: this return gets share(returned so far + now) − share(returned so far), so partial returns
+        // add up to the line exactly; the return that completes the line takes what is left after earlier refunds.
+        const net = nets.get(it.id) ?? it.total;
         const isLast = baseQty === it.baseQty - prev.q;
-        // refund: line total share minus the invoice-discount share; the last return takes the exact remainder
-        const lineShare = mulDivRound(it.total, baseQty, it.baseQty);
-        const net = (t: number) => t - (inv.subtotal > 0 ? mulDivRound(inv.invoiceDiscount, t, inv.subtotal) : 0);
-        const fullNet = net(it.total);
-        lineTotal = isLast ? fullNet - prev.t : net(lineShare);
-        cogs = isLast ? it.cogs - prev.c : mulDivRound(it.cogs, baseQty, it.baseQty);
+        const upTo = (value: number, q: number) => mulDivRound(value, q, it.baseQty);
+        lineTotal = isLast ? net - prev.t : upTo(net, prev.q + baseQty) - upTo(net, prev.q);
+        cogs = isLast ? it.cogs - prev.c : upTo(it.cogs, prev.q + baseQty) - upTo(it.cogs, prev.q);
         unitPrice = it.unitPrice;
         invoiceItemId = it.id;
         // batches: restore into the batches this line consumed, minus what earlier returns already restored
@@ -107,7 +112,7 @@ export function postSalesReturn(
         factor = unit.factor;
         baseQty = toBaseQty(line.qty, factor);
         unitPrice = tierPrice(unit, customer.priceTier);
-        lineTotal = unitPrice * line.qty;
+        lineTotal = lineTotalOf(unitPrice, line.qty);
         const p = tx.get<{ q: number; v: number; lc: number; lq: number }>(sql`SELECT stock_qty AS q, stock_value AS v, last_cost_agorot AS lc, last_cost_base_qty AS lq FROM products WHERE id = ${productId}`);
         // Never purchased and no purchase cost entered: restocking at zero value would dilute the average cost and
         // overstate later profit, so it is refused (a damaged return does not restock and is allowed).
@@ -122,18 +127,26 @@ export function postSalesReturn(
         returnId, invoiceItemId, productId, unitId, factor, qty: line.qty, baseQty, unitPrice, total: lineTotal, cogs, toDamaged: !!line.toDamaged,
       }).returning({ id: salesReturnItems.id }).get().id;
       if (!line.toDamaged) {
-        returnStock(tx, { productId, baseQty, cogs, allocations, type: 'sale_return', refType: 'sale_return', refId: returnId, userId: input.userId });
-        for (const a of allocations) tx.insert(returnItemBatches).values({ returnItemId: itemId, batchId: a.batchId, qtyBase: a.qtyBase }).run();
+        // returnStock puts any part without a known batch (free return, oversold sale) into a new batch
+        const restored = returnStock(tx, { productId, baseQty, cogs, allocations, type: 'sale_return', refType: 'sale_return', refId: returnId, userId: input.userId });
+        for (const a of restored) tx.insert(returnItemBatches).values({ returnItemId: itemId, batchId: a.batchId, qtyBase: a.qtyBase }).run();
       }
-      total += lineTotal;
+      total = sum([total, lineTotal]);
     }
     tx.update(salesReturns).set({ total }).where(eq(salesReturns.id, returnId)).run();
 
-    const date = today();
+    const payments = input.refund.type === 'cash' && total > 0 ? resolvePayments(tx, [{ methodId: input.refund.methodId, amount: total }]) : [];
+    if (payments[0] && payments[0].currency !== 'ILS') throw new BusinessError('رد المرتجع يكون بالشيكل', 'return.refund_currency');
+    const box = negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'sale_return' });
+    const approval = authorize(tx, { userId: input.userId, needed: ['sale.return', ...box], ownerPin: input.ownerPin });
+    if (!inv) {
+      const role = tx.get<{ role: string }>(sql`SELECT role FROM users WHERE id = ${input.userId}`).role;
+      if (role !== 'owner' && !approval.approvedBy) throw new BusinessError('المرتجع بدون فاتورة للمالك فقط', 'return.free_owner_only');
+    }
+
+    const date = session.businessDate;
     postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'sale_return', docId: returnId, credit: total, description: `مرتجع مبيعات ${number}${inv ? ` (فاتورة ${inv.number})` : ''}`, sessionId: session.id, userId: input.userId });
-    if (input.refund.type === 'cash' && total > 0) {
-      const payments = resolvePayments(tx, [{ methodId: input.refund.methodId, amount: total }]);
-      if (payments[0]!.currency !== 'ILS') throw new BusinessError('رد المرتجع يكون بالشيكل', 'return.refund_currency');
+    if (payments.length > 0) {
       postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'return_refund', docId: returnId, debit: total, description: `رد مبلغ مرتجع ${number}`, sessionId: session.id, userId: input.userId });
       recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'sale_return', docId: returnId, userId: input.userId, payments });
     }

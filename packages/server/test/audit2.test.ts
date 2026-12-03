@@ -223,6 +223,87 @@ describe('2.6 deactivated customers and suppliers', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------- 2.7
+describe('2.7 sales return with an invoice discount', () => {
+  it('returning everything refunds exactly the invoice total (all at once or line by line)', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    for (const mode of ['together', 'one-by-one'] as const) {
+      const c = customer();
+      const startBalance = balance('customer', c);
+      const startBox = await box(cash());
+      const lines = [1, 2, 3].map(() => ({ productId: p.id, unitId: unit, qty: 1, unitPrice: 100 }));
+      const sale = (await sell('owner', { customerId: c, lines, invoiceDiscount: 100, payments: [{ methodId: cash(), amount: 200 }] })).json();
+      expect(sale.total).toBe(200);
+      const items = (await ok('owner', 'GET', `/api/sales/${sale.id}`)).items as { id: number }[];
+      const batches = mode === 'together' ? [items] : items.map((i) => [i]);
+      let refunded = 0;
+      for (const b of batches) {
+        const r = await ok('owner', 'POST', '/api/returns', { invoiceId: sale.id, lines: b.map((i) => ({ invoiceItemId: i.id, qty: 1 })), refund: { type: 'cash', methodId: cash() } });
+        refunded += r.total;
+      }
+      expect(refunded).toBe(200);
+      expect(balance('customer', c)).toBe(startBalance);
+      expect(await box(cash())).toBe(startBox);
+    }
+    await reconcile();
+  });
+
+  it('partial quantities of one discounted line never refund more than its net', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    // 3 × 5.00 with 1.00 invoice discount = 14.00
+    const sale = (await sell('owner', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 3, unitPrice: 500 }], invoiceDiscount: 100, payments: [{ methodId: cash(), amount: 1400 }] })).json();
+    const item = (await ok('owner', 'GET', `/api/sales/${sale.id}`)).items[0].id;
+    let refunded = 0;
+    for (let i = 0; i < 3; i++) refunded += (await ok('owner', 'POST', '/api/returns', { invoiceId: sale.id, lines: [{ invoiceItemId: item, qty: 1 }], refund: { type: 'cash', methodId: cash() } })).total;
+    expect(refunded).toBe(1400);
+    await reconcile();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- 2.8
+describe('2.8 expiry batches always match stock', () => {
+  const tracked = () => one<{ id: number; qty: number }>('SELECT id, stock_qty AS qty FROM products WHERE track_expiry = 1 AND active = 1 AND stock_qty >= 5 ORDER BY id LIMIT 1');
+
+  it('a free return (no invoice) adds a batch for the returned goods', async () => {
+    const p = tracked();
+    const unit = baseUnit(p.id);
+    await ok('owner', 'POST', '/api/returns', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 2 }], refund: { type: 'cash', methodId: cash() } });
+    expect(stockQty(p.id)).toBe(p.qty + 2);
+    expect(batchSum(p.id)).toBe(p.qty + 2);
+    await reconcile();
+  });
+
+  it('returning a sale that went negative restores the batchless part too', async () => {
+    const pid = await newProduct('صنف بصلاحية', { trackExpiry: true });
+    const unit = baseUnit(pid);
+    const expiry = addDays(today(), 200);
+    await ok('owner', 'POST', '/api/purchases', { supplierId: supplier(), lines: [{ productId: pid, unitId: unit, qty: 2, unitCost: 500, expiryDate: expiry }] });
+    const sale = (await sell('owner', { customerId: walkIn(), lines: [{ productId: pid, unitId: unit, qty: 5, unitPrice: 1000 }], payments: [{ methodId: cash(), amount: 5000 }], allowNegativeStock: true })).json();
+    await ok('owner', 'POST', '/api/purchases', { supplierId: supplier(), lines: [{ productId: pid, unitId: unit, qty: 10, unitCost: 500, expiryDate: expiry }] });
+    const item = (await ok('owner', 'GET', `/api/sales/${sale.id}`)).items[0].id;
+    await ok('owner', 'POST', '/api/returns', { invoiceId: sale.id, lines: [{ invoiceItemId: item, qty: 5 }], refund: { type: 'cash', methodId: cash() } });
+    expect(stockQty(pid)).toBe(12);
+    expect(batchSum(pid)).toBe(12);
+    await reconcile();
+  });
+
+  it('switching expiry tracking on puts current stock into a batch; off clears the batches', async () => {
+    const p = one<{ id: number; qty: number }>('SELECT id, stock_qty AS qty FROM products WHERE track_expiry = 0 AND active = 1 AND stock_qty > 3 ORDER BY id LIMIT 1');
+    const unit = baseUnit(p.id);
+    expect((await putProduct(p.id, { trackExpiry: true })).statusCode).toBe(200);
+    expect(batchSum(p.id)).toBe(p.qty);
+    await ok('owner', 'POST', '/api/purchases', { supplierId: supplier(), lines: [{ productId: p.id, unitId: unit, qty: 2, unitCost: 100, expiryDate: addDays(today(), 30) }] });
+    await sell('owner', { customerId: walkIn(), lines: [{ productId: p.id, unitId: unit, qty: 3, unitPrice: price(unit) }], payments: [{ methodId: cash(), amount: 3 * price(unit) }] });
+    expect(batchSum(p.id)).toBe(p.qty - 1);
+    expect(stockQty(p.id)).toBe(p.qty - 1);
+    await reconcile();
+    expect((await putProduct(p.id, { trackExpiry: false })).statusCode).toBe(200);
+    expect(batchSum(p.id)).toBe(0);
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------- 2.9
 describe('2.9 cashier discounts do not stack past the limit', () => {
   it('5 % on the line + 5 % on the invoice needs the owner PIN', async () => {

@@ -140,7 +140,11 @@ export function issueStock(
   return { cogs, allocations };
 }
 
-/** Goods returning to the shelf at their original cogs, restoring the original batches (spec §19.2). */
+/**
+ * Goods returning to the shelf at their original cogs, restoring the original batches (spec §19.2). For an
+ * expiry-tracked product, the part with no known batch (a free return, units sold while stock was negative) goes into
+ * a new batch without expiry, so batches always add up to the stock. Returns the batches actually restored.
+ */
 export function returnStock(
   db: DbLike,
   input: {
@@ -153,7 +157,7 @@ export function returnStock(
     refId: number | null;
     userId: number;
   },
-): void {
+): BatchAllocation[] {
   const p = loadProduct(db, input.productId);
   const state = applyReturnIn({ qty: p.stockQty, value: p.stockValue }, input.baseQty, input.cogs);
   recordMovement(db, {
@@ -164,6 +168,25 @@ export function returnStock(
   for (const a of input.allocations) {
     db.update(batches).set({ qtyRemaining: sql`${batches.qtyRemaining} + ${a.qtyBase}` }).where(eq(batches.id, a.batchId)).run();
   }
+  if (!p.trackExpiry) return input.allocations;
+  const restored = input.allocations.reduce((a, x) => a + x.qtyBase, 0);
+  const extra = topUpBatches(db, p.id, input.baseQty - restored, 'adjustment', input.refId);
+  return extra ? [...input.allocations, extra] : input.allocations;
+}
+
+/**
+ * Expiry-tracked products: when the batches hold less than the stock on the shelf, the missing units (at most `limit`)
+ * go into a new batch with unknown expiry (sold last under FEFO). Returns the new batch, if any.
+ */
+export function topUpBatches(db: DbLike, productId: number, limit: number, sourceType: string, sourceId: number | null): BatchAllocation | null {
+  const p = loadProduct(db, productId);
+  const held = db.get<{ v: number | null }>(sql`SELECT SUM(qty_remaining) AS v FROM batches WHERE product_id = ${productId}`).v ?? 0;
+  const missing = Math.min(limit, Math.max(0, p.stockQty) - held);
+  if (missing <= 0) return null;
+  const batchId = db.insert(batches).values({
+    productId, expiryDate: null, qtyReceived: missing, qtyRemaining: missing, sourceType, sourceId,
+  }).returning({ id: batches.id }).get().id;
+  return { batchId, qtyBase: missing };
 }
 
 /** Takes `baseQty` from expiry batches: the given batch first (if it holds enough), otherwise FEFO. */
