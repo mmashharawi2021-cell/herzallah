@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { allocate, formatQty } from '@herzallah/shared';
+import { allocate, formatQty, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { sql } from 'drizzle-orm';
 import { BusinessError, addDays, today, type DbLike } from './context';
 
@@ -384,13 +384,57 @@ export function getReport(db: DbLike, id: ReportId, role: ReportRole, options: R
   switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,role,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,role,options);case'purchases':return purchases(db,role,options);case'returns-adjustments':return returnsAdjustments(db,role,options);case'cash-movements':return cashMovements(db,role,options);case'reorder':return reorder(db,options);case'dead-stock':return deadStock(db,role,options);case'customer-profitability':return customerProfitability(db,role,options)}
 }
 
+/**
+ * A report as an RTL Excel sheet: title + period, frozen filterable header, money as real ₪ numbers, dates and times
+ * as real Excel dates (not raw milliseconds), and the report's summary totals below the rows (counts stay counts).
+ */
 export async function exportReportExcel(report: ReportResult) {
-  const wb=new ExcelJS.Workbook();wb.creator='حرز الله';const ws=wb.addWorksheet(report.title,{views:[{rightToLeft:true}]});
-  ws.mergeCells(1,1,1,Math.max(1,report.columns.length));const title=ws.getCell(1,1);title.value=report.title;title.font={bold:true,size:18,color:{argb:'FF0F3D5E'}};title.alignment={horizontal:'center'};
-  ws.mergeCells(2,1,2,Math.max(1,report.columns.length));ws.getCell(2,1).value=`الفترة: ${report.from} — ${report.to}`;ws.getCell(2,1).alignment={horizontal:'center'};
-  ws.addRow(report.columns.map(c=>c.label));const header=ws.getRow(3);header.font={bold:true,color:{argb:'FFFFFFFF'}};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF0F3D5E'}};
-  for(const row of report.rows)ws.addRow(report.columns.map(c=>c.type==='money'&&typeof row[c.key]==='number'?Number(row[c.key])/100:row[c.key]??''));
-  report.columns.forEach((c,index)=>{const column=ws.getColumn(index+1);column.width=Math.min(40,Math.max(14,c.label.length+4,...report.rows.map(r=>String(r[c.key]??'').length+2)));if(c.type==='money')column.numFmt='#,##0.00 "₪"';column.alignment={horizontal:c.type==='money'||c.type==='number'||c.type==='qty'?'right':'right'}});
-  ws.autoFilter={from:{row:3,column:1},to:{row:3,column:report.columns.length}};ws.views=[{rightToLeft:true,state:'frozen',ySplit:3}];
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'حرز الله';
+  const ws = wb.addWorksheet(report.title.slice(0, 31), { views: [{ rightToLeft: true }] });
+  const width = Math.max(2, report.columns.length);
+  const MONEY = '#,##0.00 "₪"';
+  ws.mergeCells(1, 1, 1, width);
+  const title = ws.getCell(1, 1);
+  title.value = report.title;
+  title.font = { bold: true, size: 18, color: { argb: 'FF0F3D5E' } };
+  title.alignment = { horizontal: 'center' };
+  ws.mergeCells(2, 1, 2, width);
+  ws.getCell(2, 1).value = `الفترة: ${report.from} — ${report.to}${report.note ? ` · ${report.note}` : ''}`;
+  ws.getCell(2, 1).alignment = { horizontal: 'center', wrapText: true };
+  ws.addRow(report.columns.map((c) => c.label));
+  const header = ws.getRow(3);
+  header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F3D5E' } };
+  const cellValue = (c: ReportColumn, v: ReportCell | undefined): ExcelJS.CellValue => {
+    if (v === null || v === undefined || v === '') return '';
+    if (c.type === 'money' && typeof v === 'number') return v / 100;
+    if (c.type === 'datetime' && typeof v === 'number') return new Date(v);
+    if (c.type === 'date' && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      const [y, m, d] = v.split('-').map(Number) as [number, number, number];
+      return new Date(Date.UTC(y, m - 1, d));
+    }
+    return v;
+  };
+  for (const row of report.rows) ws.addRow(report.columns.map((c) => cellValue(c, row[c.key])));
+  report.columns.forEach((c, index) => {
+    const column = ws.getColumn(index + 1);
+    const longest = Math.max(c.label.length + 4, ...report.rows.map((r) => String(r[c.key] ?? '').length + 2));
+    column.width = Math.min(40, Math.max(c.type === 'datetime' ? 18 : 14, longest));
+    if (c.type === 'money') column.numFmt = MONEY;
+    if (c.type === 'date') column.numFmt = 'dd/mm/yyyy';
+    if (c.type === 'datetime') column.numFmt = 'dd/mm/yyyy hh:mm';
+    column.alignment = { horizontal: 'right' };
+  });
+  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: report.columns.length } };
+  ws.views = [{ rightToLeft: true, state: 'frozen', ySplit: 3 }];
+  if (report.summary && Object.keys(report.summary).length) {
+    ws.addRow([]);
+    for (const [key, value] of Object.entries(report.summary)) {
+      const row = ws.addRow([summaryLabel(key), isCountSummary(key) ? value : value / 100]);
+      row.font = { bold: true };
+      if (!isCountSummary(key)) row.getCell(2).numFmt = MONEY;
+    }
+  }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
