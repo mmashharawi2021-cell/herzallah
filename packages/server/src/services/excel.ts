@@ -401,6 +401,41 @@ export async function exportPurchaseDocument(
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+/** A count (جرد) as an RTL Excel sheet: every line with system / counted / difference and status; values for the owner. */
+export async function exportCountSession(view: import('./stock-counts').CountSessionView, role: 'owner' | 'cashier'): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(`جرد ${view.number}`, { views: [{ rightToLeft: true }] });
+  const owner = role === 'owner';
+  const STATUS: Record<string, string> = { uncounted: 'لم يُجرد', matched: 'مطابق', short: 'عجز', surplus: 'زيادة' };
+  const cols = ['الرمز', 'الصنف', 'التصنيف', 'كمية النظام', 'الكمية الفعلية', 'الفرق', 'الحالة', 'ملاحظة', ...(owner ? ['قيمة الفرق'] : [])];
+  ws.mergeCells(1, 1, 1, cols.length);
+  ws.getCell('A1').value = `${view.title} — رقم ${view.number} (${view.status === 'posted' ? 'معتمد' : view.status === 'cancelled' ? 'ملغى' : 'مفتوح'})`;
+  ws.getCell('A1').font = { bold: true, size: 14, color: { argb: NAVY }, name: 'Cairo' };
+  ws.getRow(3).values = cols;
+  styleHeaderRow(ws.getRow(3));
+  ws.columns = [{ width: 12 }, { width: 40 }, { width: 18 }, { width: 22 }, { width: 22 }, { width: 22 }, { width: 12 }, { width: 26 }, ...(owner ? [{ width: 16 }] : [])];
+  for (const l of view.lines) {
+    const row = ws.addRow([l.code, l.name, l.category ?? '', l.systemText, l.countedText ?? '', l.diffText ?? '', STATUS[l.status],
+      l.moved ? 'تحرك المخزون بعد العدّ' : '', ...(owner ? [(l.valueDiff ?? 0) / 100] : [])]);
+    if (owner) row.getCell(cols.length).numFmt = '#,##0.00 "₪"';
+  }
+  ws.views = [{ rightToLeft: true, state: 'frozen', ySplit: 3 }];
+  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: cols.length } };
+  ws.addRow([]);
+  const s = view.summary;
+  for (const [label, value] of [['عدد الأصناف', s.lines], ['تم جردها', s.counted], ['لم تُجرد', s.uncounted], ['مطابقة', s.matched], ['عجز', s.short], ['زيادة', s.surplus]] as const) {
+    ws.addRow(['', label, value]).font = { bold: true };
+  }
+  if (owner) {
+    for (const [label, value] of [['قيمة العجز', s.shortValue ?? 0], ['قيمة الزيادة', s.surplusValue ?? 0], ['صافي الفرق', s.netValue ?? 0]] as const) {
+      const row = ws.addRow(['', label, value / 100]);
+      row.font = { bold: true };
+      row.getCell(3).numFmt = '#,##0.00 "₪"';
+    }
+  }
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 function styleHeaderRow(row: ExcelJS.Row) {
   row.height = 26;
   row.eachCell((c) => {

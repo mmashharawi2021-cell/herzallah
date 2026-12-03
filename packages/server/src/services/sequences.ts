@@ -14,7 +14,8 @@ export type DocType =
   | 'customer'
   | 'product'
   | 'barcode'
-  | 'clearing';
+  | 'clearing'
+  | 'stock_count';
 
 /** Returns the next number of an independent per-document sequence (starts at 1). */
 export function nextNumber(db: DbLike, docType: DocType): number {

@@ -11,6 +11,7 @@ import { closeSession, getOpenSession, openSession, sessionBoxes } from '../serv
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
 import { registerCatalogRoutes } from './catalog-routes';
+import { registerCountRoutes } from './count-routes';
 import { registerCashRoutes } from './cash-routes';
 import { registerPartiesRoutes } from './parties-routes';
 import { registerPosRoutes } from './pos-routes';
@@ -212,6 +213,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     r.get('/api/dashboard', async (req) => getDashboard(db, req.user!.role));
 
     registerCatalogRoutes(r, db);
+    registerCountRoutes(r, db);
     registerPosRoutes(r, db);
     registerPartiesRoutes(r, db);
     registerCashRoutes(r, db);

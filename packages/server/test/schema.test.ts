@@ -44,7 +44,7 @@ describe('database', () => {
         'party_ledger', 'payment_methods', 'product_units', 'products', 'purchase_invoices', 'purchase_items',
         'purchase_return_items', 'purchase_returns', 'return_item_batches', 'sales_invoice_items', 'sales_invoices',
         'sales_return_items', 'sales_returns', 'session_counts', 'settings', 'stock_adjustment_items',
-        'stock_adjustments', 'stock_movements', 'suppliers', 'unit_barcodes', 'users', 'vouchers',
+        'stock_adjustments', 'stock_count_lines', 'stock_count_sessions', 'stock_movements', 'suppliers', 'unit_barcodes', 'users', 'vouchers',
       ].sort(),
     );
   });

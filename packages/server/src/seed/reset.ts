@@ -9,7 +9,7 @@ const WIPE_ORDER = [
   'invoice_item_batches', 'return_item_batches', 'sales_return_items', 'sales_returns',
   'sales_invoice_items', 'sales_invoices',
   'purchase_return_items', 'purchase_returns', 'purchase_items', 'purchase_invoices',
-  'stock_adjustment_items', 'stock_adjustments', 'stock_movements', 'batches',
+  'stock_count_lines', 'stock_count_sessions', 'stock_adjustment_items', 'stock_adjustments', 'stock_movements', 'batches',
   'unit_barcodes', 'product_units', 'products', 'categories',
   'clearing_vouchers', 'cash_transactions', 'box_transfers', 'session_counts', 'expenses', 'vouchers', 'cash_sessions',
   'party_ledger', 'suppliers', 'audit_log', 'exchange_rates',

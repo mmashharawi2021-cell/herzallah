@@ -83,12 +83,12 @@ function countedBase(db: DbLike, line: CountLineInput): number {
 }
 
 /** Value of a surplus found in a count: at current average cost, or last purchase cost if no stock. */
-function surplusValue(p: typeof products.$inferSelect, delta: number): Agorot {
+export function surplusValue(p: typeof products.$inferSelect, delta: number): Agorot {
   if (p.stockQty > 0) return mulDivRound(delta, p.stockValue, p.stockQty);
   return mulDivRound(delta, p.lastCostAgorot, p.lastCostBaseQty);
 }
 
-function shortageValue(p: typeof products.$inferSelect, delta: number): Agorot {
+export function shortageValue(p: typeof products.$inferSelect, delta: number): Agorot {
   if (p.stockQty <= 0) return 0;
   return -delta === p.stockQty ? -p.stockValue : -mulDivRound(-delta, p.stockValue, p.stockQty);
 }
