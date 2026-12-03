@@ -80,6 +80,10 @@ export const stockCountLines = sqliteTable(
     systemBase: integer('system_base').notNull(),
     countedAt: integer('counted_at', { mode: 'number' }),
     countedBy: integer('counted_by').references(() => users.id),
+    /** Frozen at approval (posted sessions show these, never today's stock / cost): stock just before the adjustment … */
+    approvalBase: integer('approval_base'),
+    /** … and the value booked for this line (agorot, signed; 0 when nothing changed). */
+    valueDiff: integer('value_diff'),
   },
   (t) => [
     uniqueIndex('stock_count_line_uq').on(t.sessionId, t.productId),

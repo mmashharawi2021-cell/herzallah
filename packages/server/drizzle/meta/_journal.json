@@ -36,6 +36,13 @@
       "when": 1796297567522,
       "tag": "0004_stock_count_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796320059996,
+      "tag": "0005_stock_count_frozen",
+      "breakpoints": true
     }
   ]
 }

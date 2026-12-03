@@ -5,6 +5,7 @@ import type { Db } from '../db/client';
 import { BusinessError } from '../services/context';
 import { buildImportTemplate, commitImport, exportProducts, previewImport } from '../services/excel';
 import { DAMAGE_REASONS, postDamage, postStockCount, previewCount } from '../services/inventory';
+import { assertNoOpenCount } from '../services/stock-counts';
 import {
   createProduct, deleteCategory, ensureCategory, findByBarcode, generateBarcode, getProductDetail, listCategories, listProducts,
   productMovements, renameCategory, setProductActive, updateProduct, deleteProduct,
@@ -126,6 +127,7 @@ export function registerCatalogRoutes(r: FastifyInstance, db: Db) {
   r.post('/api/stock/count', async (req) => {
     requireOwner(req);
     const body = z.object({ lines: countLines, notes: z.string().max(500).optional() }).parse(req.body);
+    assertNoOpenCount(db); // a direct count while a count session is open would book the same shortage twice
     return postStockCount(db, { ...body, userId: req.user!.id });
   });
 

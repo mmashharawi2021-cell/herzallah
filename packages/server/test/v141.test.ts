@@ -98,3 +98,54 @@ describe('cashier discount limit with decimals (critical 2)', () => {
     expect(posted.statusCode).toBe(200);
   });
 });
+
+describe('stock counts: one open count, results frozen at approval (critical 4)', () => {
+  it('refuses a second open count and a direct count while one is open', async () => {
+    const first = (await call('owner', 'POST', '/api/stock-counts', {})).json();
+    const second = await call('cashier', 'POST', '/api/stock-counts', {});
+    expect(second.json().error.code).toBe('count.open_exists');
+    expect(second.json().error.message).toContain(String(first.number));
+    const p = plainProduct();
+    const direct = await call('owner', 'POST', '/api/stock/count', { lines: [{ productId: p.id, parts: [{ unitId: baseUnit(p.id), qty: p.qty - 2 }] }] });
+    expect(direct.json().error.code).toBe('count.open_exists');
+    expect(one<{ q: number }>('SELECT stock_qty AS q FROM products WHERE id = ?', p.id).q).toBe(p.qty);
+    await call('owner', 'POST', `/api/stock-counts/${first.id}/cancel`, {});
+    expect((await call('cashier', 'POST', '/api/stock-counts', {})).statusCode).toBe(200);
+  });
+
+  it('a posted count keeps the booked value and is not flagged «moved» by later purchases', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const count = (await call('owner', 'POST', '/api/stock-counts', {})).json().id;
+    await call('owner', 'PUT', `/api/stock-counts/${count}/lines/${p.id}`, { countedBase: p.qty - 3 });
+    const approved = (await call('owner', 'POST', `/api/stock-counts/${count}/approve`, {})).json();
+    const booked = one<{ v: number }>('SELECT SUM(value_delta) AS v FROM stock_adjustment_items WHERE adjustment_id = (SELECT adjustment_id FROM stock_count_sessions WHERE id = ?)', count).v;
+    expect(approved.valueDelta).toBe(booked);
+
+    // after approval: a purchase at a very different cost changes stock and average cost
+    const bought = await call('owner', 'POST', '/api/purchases', { supplierId: supplier(), lines: [{ productId: p.id, unitId: unit, qty: 7, unitCost: 99999 }] });
+    expect(bought.statusCode).toBe(200);
+
+    const view = (await call('owner', 'GET', `/api/stock-counts/${count}`)).json();
+    const line = view.lines.find((l: { productId: number }) => l.productId === p.id);
+    expect(line).toMatchObject({ moved: false, currentBase: p.qty, diff: -3, valueDiff: booked });
+    expect(view.summary).toMatchObject({ moved: 0, netValue: booked });
+    const listed = (await call('owner', 'GET', '/api/stock-counts')).json().find((s: { id: number }) => s.id === count);
+    expect(listed.valueDelta).toBe(view.summary.netValue);
+  });
+
+  it('a sale between counting and approval is still flagged on the posted count', async () => {
+    const p = plainProduct();
+    const unit = baseUnit(p.id);
+    const count = (await call('cashier', 'POST', '/api/stock-counts', {})).json().id;
+    await call('cashier', 'PUT', `/api/stock-counts/${count}/lines/${p.id}`, { countedBase: p.qty });
+    const price = one<{ p: number }>('SELECT price_retail AS p FROM product_units WHERE id = ?', unit).p;
+    const walkIn = id('SELECT id FROM customers WHERE is_walk_in = 1');
+    const draft = (await call('cashier', 'PUT', '/api/drafts', { customerId: walkIn, priceTier: 'retail', lines: [{ productId: p.id, unitId: unit, qty: 1, unitPrice: price }] })).json();
+    await call('cashier', 'POST', `/api/drafts/${draft.id}/post`, { payments: [{ methodId: cash(), amount: price }] });
+    await call('owner', 'POST', `/api/stock-counts/${count}/approve`, {});
+    const line = (await call('owner', 'GET', `/api/stock-counts/${count}`)).json().lines.find((l: { productId: number }) => l.productId === p.id);
+    expect(line).toMatchObject({ moved: true, currentBase: p.qty - 1, valueDiff: 0 });
+    expect(one<{ q: number }>('SELECT stock_qty AS q FROM products WHERE id = ?', p.id).q).toBe(p.qty - 1);
+  });
+});

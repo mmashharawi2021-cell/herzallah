@@ -253,14 +253,16 @@ describe('stock count (جرد) sessions', () => {
     const [a] = picks();
     const empty = (await call('owner', 'POST', '/api/stock-counts', {})).json().id;
     expect((await call('owner', 'POST', `/api/stock-counts/${empty}/approve`, {})).json().error.code).toBe('count.empty');
+    expect((await call('owner', 'POST', `/api/stock-counts/${empty}/cancel`, {})).statusCode).toBe(200); // one open count at a time
 
-    const ownerCount = (await call('owner', 'POST', '/api/stock-counts', {})).json().id;
-    expect((await call('cashier', 'POST', `/api/stock-counts/${ownerCount}/cancel`, {})).json().error.code).toBe('auth.forbidden');
     const mine = (await call('cashier', 'POST', '/api/stock-counts', {})).json().id;
     await call('cashier', 'PUT', `/api/stock-counts/${mine}/lines/${a!.productId}`, { countedBase: 1 });
     expect((await call('cashier', 'POST', `/api/stock-counts/${mine}/cancel`, {})).statusCode).toBe(200);
     expect(stock(a!.productId).q).toBe(a!.qty);
     expect((await call('cashier', 'GET', `/api/stock-counts/${mine}`)).json().status).toBe('cancelled');
+
+    const ownerCount = (await call('owner', 'POST', '/api/stock-counts', {})).json().id;
+    expect((await call('cashier', 'POST', `/api/stock-counts/${ownerCount}/cancel`, {})).json().error.code).toBe('auth.forbidden');
 
     await call('owner', 'PUT', `/api/stock-counts/${ownerCount}/lines/${a!.productId}`, { countedBase: a!.qty + 5 });
     const ExcelJS = (await import('exceljs')).default;

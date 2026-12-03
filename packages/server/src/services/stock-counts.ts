@@ -58,9 +58,19 @@ function requireOpen(db: DbLike, id: number) {
   return s;
 }
 
+/**
+ * Only one open count at a time: two open counts (or an open count and a direct count) would each book the same
+ * shortage, because both measure counted − snapshot against the same stock.
+ */
+export function assertNoOpenCount(db: DbLike) {
+  const open = db.select({ number: stockCountSessions.number }).from(stockCountSessions).where(eq(stockCountSessions.status, 'open')).get();
+  if (open) throw new BusinessError(`يوجد جرد مفتوح رقم ${open.number}. أكمله واعتمده أو ألغِه أولاً.`, 'count.open_exists');
+}
+
 /** New count: every active product, or one category, with its current system quantity. */
 export function createCountSession(db: DbLike, input: { userId: number; categoryId?: number | null; notes?: string }) {
   return db.transaction((tx) => {
+    assertNoOpenCount(tx);
     let title = 'جرد كل الأصناف';
     if (input.categoryId) {
       const c = tx.select().from(categories).where(eq(categories.id, input.categoryId)).get();
@@ -83,16 +93,19 @@ export function createCountSession(db: DbLike, input: { userId: number; category
 function lineRows(db: DbLike, sessionId: number) {
   return db.all<{
     productId: number; code: string; name: string; nameNormalized: string; category: string | null; countedBase: number | null; systemBase: number;
-    countedAt: number | null; countedBy: string | null;
+    countedAt: number | null; countedBy: string | null; approvalBase: number | null; valueDiff: number | null;
   }>(sql`
     SELECT l.product_id AS productId, p.code, p.name, p.name_normalized AS nameNormalized, c.name AS category, l.counted_base AS countedBase,
-      l.system_base AS systemBase, l.counted_at AS countedAt, u.name AS countedBy
+      l.system_base AS systemBase, l.counted_at AS countedAt, u.name AS countedBy,
+      l.approval_base AS approvalBase, l.value_diff AS valueDiff
     FROM stock_count_lines l JOIN products p ON p.id = l.product_id LEFT JOIN categories c ON c.id = p.category_id
     LEFT JOIN users u ON u.id = l.counted_by
     WHERE l.session_id = ${sessionId} ORDER BY c.name, p.name`);
 }
 
 function buildLines(db: DbLike, sessionId: number, role: 'owner' | 'cashier', productIds?: number[]): (CountLineView & { search: string })[] {
+  // a posted count shows what was frozen at approval, never today's stock or cost
+  const posted = loadSession(db, sessionId).status === 'posted';
   const rows = lineRows(db, sessionId).filter((r) => !productIds || productIds.includes(r.productId));
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.productId);
@@ -108,13 +121,13 @@ function buildLines(db: DbLike, sessionId: number, role: 'owner' | 'cashier', pr
     const status: CountLineStatus = diff === null ? 'uncounted' : diff === 0 ? 'matched' : diff < 0 ? 'short' : 'surplus';
     const view: CountLineView & { search: string } = {
       productId: r.productId, code: r.code, name: r.name, category: r.category, units: us,
-      systemBase: r.systemBase, currentBase: p.stockQty, countedBase: r.countedBase, diff, status,
-      moved: r.countedBase !== null && p.stockQty !== r.systemBase,
+      systemBase: r.systemBase, currentBase: posted ? r.approvalBase ?? r.systemBase : p.stockQty, countedBase: r.countedBase, diff, status,
+      moved: r.countedBase !== null && (posted ? r.approvalBase !== null && r.approvalBase !== r.systemBase : p.stockQty !== r.systemBase),
       systemText: formatQty(r.systemBase, us), countedText: r.countedBase === null ? null : formatQty(r.countedBase, us),
       diffText: diff === null ? null : formatQty(diff, us), countedAt: r.countedAt, countedBy: r.countedBy,
       search: `${r.nameNormalized} ${r.code} ${codes.filter((c) => us.some((u) => u.id === c.unitId)).map((c) => c.barcode).join(' ')}`,
     };
-    if (role === 'owner') view.valueDiff = !diff ? 0 : diff > 0 ? surplusValue(p, diff) : shortageValue(p, diff);
+    if (role === 'owner') view.valueDiff = posted ? r.valueDiff ?? 0 : !diff ? 0 : diff > 0 ? surplusValue(p, diff) : shortageValue(p, diff);
     return view;
   });
 }
@@ -239,6 +252,7 @@ export function approveCountSession(db: DbLike, input: { id: number; userId: num
     let clamped = 0;
     for (const l of counted) {
       const p = tx.select().from(products).where(eq(products.id, l.productId)).get()!;
+      tx.update(stockCountLines).set({ approvalBase: p.stockQty, valueDiff: 0 }).where(eq(stockCountLines.id, l.id)).run();
       const target = p.stockQty + (l.countedBase! - l.systemBase);
       if (target < 0) clamped += 1;
       const finalQty = Math.max(0, target);
@@ -251,6 +265,10 @@ export function approveCountSession(db: DbLike, input: { id: number; userId: num
     if (lines.length) {
       const posted = postStockCount(tx, { lines, userId: input.userId, notes: input.notes?.trim() || `جرد رقم ${s.number}: ${s.title}` });
       adjustment = { id: posted.id, number: posted.number, valueDelta: posted.valueDelta };
+      for (const pl of posted.lines) {
+        tx.update(stockCountLines).set({ valueDiff: pl.valueDelta ?? 0 })
+          .where(and(eq(stockCountLines.sessionId, s.id), eq(stockCountLines.productId, pl.productId))).run();
+      }
       if (approval.approvedBy) tx.update(stockAdjustments).set({ approvedByUserId: approval.approvedBy }).where(eq(stockAdjustments.id, posted.id)).run();
     }
     const now = Date.now();
