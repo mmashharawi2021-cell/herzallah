@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, BookOpen, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
@@ -36,11 +36,22 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
   const [closing, setClosing] = useState(false);
   const [about, setAbout] = useState(false);
   const [guide, setGuide] = useState(false);
+  // --header-h: the sticky header's live height, so in-page sticky bars (e.g. the purchase add-item row) sit right under it
+  const headerRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty('--header-h', `${Math.round(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const navItems = NAV.filter((n) => !('ownerOnly' in n) || user?.role === 'owner');
 
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-30 flex items-center gap-2 bg-bar px-3 py-2 text-white shadow-md">
+      <header ref={headerRef} className="sticky top-0 z-30 flex items-center gap-2 bg-bar px-3 py-2 text-white shadow-md">
         <div className="me-1 flex min-w-0 max-w-[14rem] shrink-0 items-center gap-2">
           <span className="text-2xl">🧼</span>
           <div className="min-w-0 leading-tight">

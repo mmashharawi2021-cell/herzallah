@@ -271,7 +271,8 @@ function PurchaseForm() {
       </Card>
 
       <Card>
-        <div className="flex flex-wrap items-center gap-3 p-4">
+        {/* add-item row floats under the header while scrolling down a long invoice (no need to go back up) */}
+        <div className="sticky top-[var(--header-h,60px)] z-20 flex flex-wrap items-center gap-3 rounded-t-2xl border-b border-border bg-surface p-4 shadow-[0_10px_14px_-14px_rgb(0_0_0/0.45)] short:p-2.5">
           <div className="min-w-[300px] flex-1">
             <ProductPicker onPick={(p) => void add(p)} placeholder="أضف صنفاً: اسم أو كود أو امسح الباركود…" />
           </div>
