@@ -30,6 +30,8 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     invoiceFooter: 'شكراً لزيارتكم — البضاعة المباعة تُستبدل خلال 3 أيام مع الفاتورة',
   },
   priceTierNames: { retail: 'مفرق', wholesale: 'جملة', super_wholesale: 'جملة الجملة' },
+  /** Default profit per tier (basis points) used by the product form to suggest selling prices from the cost. */
+  pricing: { retailBp: 2500, wholesaleBp: 1500, superWholesaleBp: 1000 },
   permissions: {
     cashierMaxDiscountPercent: 5,
     cashierCanSellOnCredit: true,

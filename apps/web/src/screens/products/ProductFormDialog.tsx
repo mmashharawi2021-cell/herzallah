@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Barcode, Plus, Save, Trash2, Wand2, X } from 'lucide-react';
 import { useState } from 'react';
-import { formatShekel, parseShekel } from '@herzallah/shared';
+import { derivePriceDrafts, formatShekel, parseShekel, type PriceField, type PricingMargins } from '@herzallah/shared';
 import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
@@ -21,8 +21,11 @@ interface UnitDraft {
   superWholesale: string;
   barcodes: string[];
   pending: string;
-  costOverridden?: boolean;
+  /** Fields the owner typed in this unit: never recalculated. The others follow the typed unit or the cost × profit %. */
+  manual: Record<PriceField, boolean>;
 }
+
+const noneManual = (): Record<PriceField, boolean> => ({ cost: false, retail: false, wholesale: false, superWholesale: false });
 
 const PRESETS = [
   { name: 'كرتونة', factor: 6 },
@@ -44,7 +47,7 @@ const blankUnit = (name = '', factor = '', cost = ''): UnitDraft => ({
   superWholesale: '',
   barcodes: [],
   pending: '',
-  costOverridden: false,
+  manual: noneManual(),
 });
 
 function parsePrice(t: string): number | null {
@@ -56,6 +59,8 @@ function parsePrice(t: string): number | null {
   }
 }
 
+const derive = (units: UnitDraft[], margins: PricingMargins | null) => derivePriceDrafts(units, margins);
+
 /** Add / edit product. No <form>: Enter never submits, so a barcode scanner (which ends with Enter) is safe. */
 export function ProductFormDialog({ product, onClose, onSaved }: { product?: ProductDetail; onClose: () => void; onSaved: (id: number) => void }) {
   const qc = useQueryClient();
@@ -64,7 +69,8 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
   const [code, setCode] = useState(product?.code ?? '');
   const [categoryId, setCategoryId] = useState<string>(product?.categoryId ? String(product.categoryId) : '');
   const [minStock, setMinStock] = useState(String(product?.minStockBase ?? 0));
-  const [trackExpiry, setTrackExpiry] = useState(product?.trackExpiry ?? true);
+  // a new product has no expiry date by default (most cleaning products); tick it only when needed
+  const [trackExpiry, setTrackExpiry] = useState(product?.trackExpiry ?? false);
 
   const initialBaseCost = product?.lastCostAgorot && product?.lastCostBaseQty
     ? Math.round(product.lastCostAgorot / product.lastCostBaseQty)
@@ -85,79 +91,32 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
             superWholesale: priceText(u.priceSuperWholesale),
             barcodes: u.barcodes,
             pending: '',
-            costOverridden: false,
+            // a saved product keeps its prices: they count as typed; only the base unit's cost is "typed"
+            manual: { cost: u.factor === 1 && !!unitCost, retail: true, wholesale: true, superWholesale: true },
           };
         })
       : [blankUnit('حبة', '1')],
   );
   const [error, setError] = useState<string>();
 
+  // profit % per tier from Settings (owner); without it nothing is suggested from the cost
+  const pricing = useQuery({ queryKey: ['pricing-settings'], queryFn: () => api<PricingMargins>('/api/settings/pricing'), retry: false });
+  const margins = pricing.data ?? null;
+  const update = (fn: (us: UnitDraft[]) => UnitDraft[]) => setUnits((us) => derive(fn(us), margins));
   const patch = (key: string, p: Partial<UnitDraft>) => setUnits((us) => us.map((u) => (u.key === key ? { ...u, ...p } : u)));
-
-  const handleCostChange = (key: string, newCost: string) => {
-    const target = units.find((u) => u.key === key);
-    if (!target) return;
-
-    if (target.factor === '1') {
-      const baseCostNum = parsePrice(newCost);
-      setUnits((us) =>
-        us.map((u) => {
-          if (u.key === key) return { ...u, cost: newCost };
-          if (!u.costOverridden && baseCostNum !== null) {
-            const f = Number(u.factor);
-            if (f > 1) return { ...u, cost: priceText(baseCostNum * f) };
-          }
-          return u;
-        }),
-      );
-    } else {
-      patch(key, { cost: newCost, costOverridden: true });
-    }
-  };
-
-  const handleFactorChange = (key: string, newFactor: string) => {
-    const base = units.find((u) => u.factor === '1');
-    const baseCostNum = base ? parsePrice(base.cost) : null;
-    const f = Number(newFactor);
-    setUnits((us) =>
-      us.map((u) => {
-        if (u.key !== key) return u;
-        const updated = { ...u, factor: newFactor };
-        if (!u.costOverridden && baseCostNum !== null && Number.isSafeInteger(f) && f > 0) {
-          updated.cost = priceText(baseCostNum * f);
-        }
-        return updated;
-      }),
-    );
-  };
-
-  const addPresetUnit = (pName: string, pFactor: number) => {
-    const base = units.find((u) => u.factor === '1');
-    const baseCostNum = base ? parsePrice(base.cost) : null;
-    const initialCost = baseCostNum !== null ? priceText(baseCostNum * pFactor) : '';
-    const baseRetail = base ? parsePrice(base.retail) : null;
-    const initialRetail = baseRetail !== null ? priceText(baseRetail * pFactor) : '';
-    const baseWholesale = base ? parsePrice(base.wholesale) : null;
-    const initialWholesale = baseWholesale !== null ? priceText(baseWholesale * pFactor) : '';
-    const baseSuper = base ? parsePrice(base.superWholesale) : null;
-    const initialSuper = baseSuper !== null ? priceText(baseSuper * pFactor) : '';
-
-    setUnits((us) => [
-      ...us,
-      {
-        key: `n${++seq}`,
-        name: pName,
-        factor: String(pFactor),
-        cost: initialCost,
-        retail: initialRetail,
-        wholesale: initialWholesale,
-        superWholesale: initialSuper,
-        barcodes: [],
-        pending: '',
-        costOverridden: false,
-      },
-    ]);
-  };
+  /** A typed money field: kept as typed; the same field of the other units and the suggested prices follow. */
+  const setField = (key: string, field: PriceField, value: string) =>
+    update((us) => us.map((u) => (u.key === key ? { ...u, [field]: value, manual: { ...u.manual, [field]: value.trim() !== '' } } : u)));
+  const handleFactorChange = (key: string, newFactor: string) =>
+    update((us) => us.map((u) => (u.key === key ? { ...u, factor: newFactor } : u)));
+  const addPresetUnit = (pName: string, pFactor: number) => update((us) => [...us, blankUnit(pName, String(pFactor))]);
+  const removeUnit = (key: string) => update((us) => us.filter((u) => u.key !== key));
+  // suggestions follow a change of the profit % (e.g. loaded after the form opened)
+  const [appliedMargins, setAppliedMargins] = useState<PricingMargins | null>(null);
+  if (margins && margins !== appliedMargins) {
+    setAppliedMargins(margins);
+    setUnits((us) => derive(us, margins));
+  }
 
   const addBarcode = (u: UnitDraft, code = u.pending.trim()) => {
     if (!code) return;
@@ -187,11 +146,9 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
     const baseUnitItem = units.find((u) => u.factor === '1');
     // The server keeps one purchase cost per base unit. A cost typed on a pack unit (e.g. the carton)
     // used to be dropped; now it is converted to the per-piece cost (half-up) and saved.
-    const packWithCost = units.find((u) => u.factor !== '1' && u.costOverridden && u.cost.trim() && parsePrice(u.cost) !== null);
     if (units.some((u) => u.cost.trim() && parsePrice(u.cost) === null)) throw new Error('سعر الشراء غير صالح (رقم بالشيكل، خانتان عشريتان كحد أقصى)');
-    const basePurchaseCost = packWithCost
-      ? Math.round(parsePrice(packWithCost.cost)! / Number(packWithCost.factor))
-      : baseUnitItem?.cost.trim() ? parsePrice(baseUnitItem.cost) : null;
+    // the piece cost is always filled (typed, or derived half-up from a typed pack cost) — the server keeps it per piece
+    const basePurchaseCost = baseUnitItem?.cost.trim() ? parsePrice(baseUnitItem.cost) : null;
 
     return {
       name: name.trim(),
@@ -315,43 +272,43 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
                   </td>
                   <td className="w-28 px-2 py-2">
                     <Input
-                      className={cn('h-11 text-right num', u.cost && parsePrice(u.cost) === null && 'border-danger')}
+                      className={cn('h-11 text-right num', !u.manual.cost && 'text-muted', u.cost && parsePrice(u.cost) === null && 'border-danger')}
                       dir="ltr"
                       inputMode="decimal"
                       placeholder="0.00"
                       value={u.cost}
-                      onChange={(e) => handleCostChange(u.key, e.target.value)}
+                      onChange={(e) => setField(u.key, 'cost', e.target.value)}
                     />
                   </td>
                   <td className="w-28 px-2 py-2">
                     <Input
-                      className={cn('h-11 text-right num', u.retail && parsePrice(u.retail) === null && 'border-danger')}
+                      className={cn('h-11 text-right num', !u.manual.retail && 'text-muted', u.retail && parsePrice(u.retail) === null && 'border-danger')}
                       dir="ltr"
                       inputMode="decimal"
                       value={u.retail}
-                      onChange={(e) => patch(u.key, { retail: e.target.value })}
+                      onChange={(e) => setField(u.key, 'retail', e.target.value)}
                     />
                   </td>
                   <td className="w-28 px-2 py-2">
                     <Input
-                      className={cn('h-11 text-right num', u.wholesale && parsePrice(u.wholesale) === null && 'border-danger')}
+                      className={cn('h-11 text-right num', !u.manual.wholesale && 'text-muted', u.wholesale && parsePrice(u.wholesale) === null && 'border-danger')}
                       dir="ltr"
                       inputMode="decimal"
                       value={u.wholesale}
                       placeholder={u.retail.trim() || undefined}
                       title="فارغ = نفس سعر المفرق"
-                      onChange={(e) => patch(u.key, { wholesale: e.target.value })}
+                      onChange={(e) => setField(u.key, 'wholesale', e.target.value)}
                     />
                   </td>
                   <td className="w-28 px-2 py-2">
                     <Input
-                      className={cn('h-11 text-right num', u.superWholesale && parsePrice(u.superWholesale) === null && 'border-danger')}
+                      className={cn('h-11 text-right num', !u.manual.superWholesale && 'text-muted', u.superWholesale && parsePrice(u.superWholesale) === null && 'border-danger')}
                       dir="ltr"
                       inputMode="decimal"
                       value={u.superWholesale}
                       placeholder={u.retail.trim() || undefined}
                       title="فارغ = نفس سعر المفرق"
-                      onChange={(e) => patch(u.key, { superWholesale: e.target.value })}
+                      onChange={(e) => setField(u.key, 'superWholesale', e.target.value)}
                     />
                   </td>
                   <td className="px-2 py-2">
@@ -391,7 +348,7 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
                   </td>
                   <td className="px-2 py-2">
                     {!isBase && (
-                      <Button type="button" variant="ghost" size="icon" className="text-danger" aria-label="حذف الوحدة" onClick={() => setUnits((us) => us.filter((x) => x.key !== u.key))}>
+                      <Button type="button" variant="ghost" size="icon" className="text-danger" aria-label="حذف الوحدة" onClick={() => removeUnit(u.key)}>
                         <Trash2 className="size-5" />
                       </Button>
                     )}
@@ -401,6 +358,10 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
             })}
           </tbody>
         </table>
+        <p className="px-1 pt-2 text-sm text-muted">
+          الأرقام الرمادية محسوبة تلقائياً: اكتب سعر الحبة أو الكرتونة وتُحسب الوحدات الأخرى بعدد الحبات.
+          {margins && <> الأسعار غير المكتوبة تُقترح من سعر الشراء بنسب الربح: مفرق <span className="num">{margins.retailBp / 100}%</span> · جملة <span className="num">{margins.wholesaleBp / 100}%</span> · خاص <span className="num">{margins.superWholesaleBp / 100}%</span> (تُعدَّل من الإعدادات).</>}
+        </p>
       </div>
       <p className="mt-2 text-sm text-muted">
         «سعر الشراء» هنا يُحفظ كآخر سعر شراء ويُقترح في فواتير الشراء القادمة. أما «متوسط التكلفة» في قائمة الأصناف فيُحسب تلقائياً من فواتير الشراء الفعلية ولا يتغير من هنا.
@@ -412,7 +373,7 @@ export function ProductFormDialog({ product, onClose, onSaved }: { product?: Pro
             <Plus className="size-4" /> {p.name} ({p.factor})
           </Button>
         ))}
-        <Button type="button" variant="outline" onClick={() => setUnits((us) => [...us, blankUnit()])}>
+        <Button type="button" variant="outline" onClick={() => update((us) => [...us, blankUnit()])}>
           <Plus className="size-4" /> وحدة أخرى
         </Button>
       </div>

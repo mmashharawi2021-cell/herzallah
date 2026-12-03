@@ -7,3 +7,4 @@ export * from './search';
 export * from './tafqeet';
 export * from './smart-invoice';
 export * from './ui-zoom';
+export * from './pricing';

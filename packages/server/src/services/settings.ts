@@ -1,4 +1,5 @@
 import { and, eq, ne, sql } from 'drizzle-orm';
+import { DEFAULT_PRICING, type PricingMargins } from '@herzallah/shared';
 import { auditLog, exchangeRates, paymentMethods, sessionCounts, settings, users } from '../db/schema';
 import { DEFAULT_PINS, DEFAULT_SETTINGS } from '../seed/defaults';
 import { hashPin, verifyPin } from './auth';
@@ -6,7 +7,7 @@ import { GUARDED_ACTIONS } from './authz';
 import { getOpenSession } from './cash';
 import { BusinessError, type DbLike } from './context';
 
-type SettingKey = 'shop' | 'priceTierNames' | 'permissions' | 'alerts' | 'printers' | 'backup' | 'currencies';
+type SettingKey = 'shop' | 'priceTierNames' | 'permissions' | 'alerts' | 'printers' | 'backup' | 'currencies' | 'pricing';
 
 function valueOf<T>(db: DbLike, key: SettingKey, fallback: T): T {
   return (db.select().from(settings).where(eq(settings.key, key)).get()?.value as T | undefined) ?? fallback;
@@ -27,6 +28,7 @@ export function getSettingsDashboard(db: DbLike) {
     priceTierNames: valueOf(db, 'priceTierNames', DEFAULT_SETTINGS.priceTierNames),
     permissions: valueOf(db, 'permissions', DEFAULT_SETTINGS.permissions),
     alerts: valueOf(db, 'alerts', DEFAULT_SETTINGS.alerts),
+    pricing: getPricingSettings(db),
     printers: valueOf(db, 'printers', DEFAULT_SETTINGS.printers),
     currencies: valueOf(db, 'currencies', { ILS: true, USD: true, JOD: true }),
     backup: {
@@ -39,6 +41,16 @@ export function getSettingsDashboard(db: DbLike) {
     exchangeRates: db.select().from(exchangeRates).all(),
     guardedActions: GUARDED_ACTIONS,
   };
+}
+
+/** «نسب الربح الافتراضية»: profit per tier in basis points, used to suggest selling prices from the purchase cost. */
+export function getPricingSettings(db: DbLike): PricingMargins {
+  return { ...DEFAULT_PRICING, ...(valueOf(db, 'pricing', DEFAULT_PRICING) as Partial<PricingMargins>) };
+}
+
+export function updatePricingSettings(db: DbLike, input: PricingMargins, userId: number) {
+  saveSetting(db, 'pricing', input, userId);
+  return getPricingSettings(db);
 }
 
 export function updateProfileSettings(db: DbLike, input: {

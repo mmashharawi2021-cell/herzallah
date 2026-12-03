@@ -9,7 +9,7 @@ import type { AutoBackupScheduler } from '../services/auto-backup';
 import type { BackupManager } from '../services/backup';
 import { BusinessError } from '../services/context';
 import {
-  createConfiguredPaymentMethod, createUser, getSettingsDashboard, updateConfiguredPaymentMethod,
+  createConfiguredPaymentMethod, createUser, getPricingSettings, getSettingsDashboard, updateConfiguredPaymentMethod, updatePricingSettings,
   updateCurrencySettings, updateProfileSettings, updateSecuritySettings, updateUser,
 } from '../services/settings';
 import { requireOwner } from './catalog-routes';
@@ -80,6 +80,15 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     }).parse(req.body);
     updateProfileSettings(db, body, req.user!.id);
     return { ok: true };
+  });
+
+  /** Profit % per tier (basis points) — read by the product form (owner-only, like every catalog write). */
+  app.get('/api/settings/pricing', (req) => { requireOwner(req); return getPricingSettings(db); });
+  app.put('/api/settings/pricing', (req) => {
+    requireOwner(req);
+    const bp = z.number().int().min(0).max(100_000); // 0 – 1000 %
+    const body = z.object({ retailBp: bp, wholesaleBp: bp, superWholesaleBp: bp }).parse(req.body);
+    return updatePricingSettings(db, body, req.user!.id);
   });
 
   app.put('/api/settings/security', (req) => {
