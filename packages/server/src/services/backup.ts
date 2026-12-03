@@ -8,7 +8,27 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { backups, settings } from '../db/schema';
 import type { Db } from '../db/client';
 import { BusinessError } from './context';
-import type { PassphraseStore } from './passphrase-store';
+import type { PassphraseStore, SecretStore } from './passphrase-store';
+
+/**
+ * A copy of the database never carries the Supabase key (3.3): VACUUM INTO snapshots go to USB folders, the cloud and
+ * pre-update folders. Removes `supabase.key` from the copy's `backup` setting. Returns true when one was removed.
+ */
+export function stripSecretsFromCopy(file: string): boolean {
+  const copy = new Database(file);
+  try {
+    copy.pragma('secure_delete = ON'); // the old value is zeroed, not left behind in a free page
+    const raw = copy.prepare("SELECT value FROM settings WHERE key = 'backup'").pluck().get() as string | undefined;
+    if (!raw) return false;
+    const value = JSON.parse(raw) as { supabase?: { key?: string | null } };
+    if (!value?.supabase?.key) return false;
+    value.supabase.key = null;
+    copy.prepare("UPDATE settings SET value = ? WHERE key = 'backup'").run(JSON.stringify(value));
+    return true;
+  } finally {
+    copy.close();
+  }
+}
 
 const MAGIC = Buffer.from('HZBK001\0');
 const SALT_BYTES = 16;
@@ -112,19 +132,61 @@ export class BackupManager {
 
   constructor(readonly db: Db, readonly sqlite: Database.Database, readonly dbFile: string) {}
 
+  private storedConfig() {
+    return this.db.select().from(settings).where(eq(settings.key, 'backup')).get()?.value as Partial<BackupConfig> | undefined;
+  }
+
   getConfig(): BackupConfig {
-    const value = this.db.select().from(settings).where(eq(settings.key, 'backup')).get()?.value as Partial<BackupConfig> | undefined;
+    const value = this.storedConfig();
+    // the key lives in the OS-encrypted store on the desktop; SQLite holds it only where that store does not exist
+    const key = (this.keyStoreReady() ? this.keyStore!.load() : null) ?? value?.supabase?.key ?? null;
     return {
       localFolder: value?.localFolder ?? null,
       keep: KEEP_LOCAL,
-      supabase: { url: value?.supabase?.url ?? null, key: value?.supabase?.key ?? null, bucket: value?.supabase?.bucket ?? 'backups', enabled: value?.supabase?.enabled ?? false },
+      supabase: { url: value?.supabase?.url ?? null, key, bucket: value?.supabase?.bucket ?? 'backups', enabled: value?.supabase?.enabled ?? false },
     };
   }
 
   setConfig(config: BackupConfig, passphrase?: string) {
     if (passphrase) this.unlock(passphrase);
+    let stored = config;
+    if (this.keyStoreReady()) {
+      if (config.supabase.key && config.supabase.key !== this.keyStore!.load()) this.keyStore!.save(config.supabase.key);
+      stored = { ...config, supabase: { ...config.supabase, key: null } };
+    }
+    this.writeConfig(stored);
+  }
+
+  private writeConfig(config: BackupConfig) {
     this.db.insert(settings).values({ key: 'backup', value: { ...config, keep: KEEP_LOCAL } })
       .onConflictDoUpdate({ target: settings.key, set: { value: { ...config, keep: KEEP_LOCAL }, updatedAt: Date.now() } }).run();
+  }
+
+  private keyStore: SecretStore | null = null;
+  private keyStoreReady() { return !!this.keyStore?.available(); }
+
+  /**
+   * Desktop start: the Supabase key is kept with safeStorage (DPAPI) like the passphrase. A key saved in SQLite by an
+   * older version (or brought back by a restore) is moved into the store, removed from the database, and scrubbed
+   * from the local backup files this database knows about. Without OS encryption nothing changes.
+   */
+  attachKeyStore(store: SecretStore) {
+    this.keyStore = store;
+    if (!store.available()) return;
+    const value = this.storedConfig();
+    const legacy = value?.supabase?.key;
+    if (!legacy) return;
+    if (!store.load()) store.save(legacy);
+    this.writeConfig({ ...this.getConfig(), supabase: { ...this.getConfig().supabase, key: null } });
+    for (const row of this.db.select().from(backups).where(eq(backups.kind, 'local')).all()) {
+      if (row.status !== 'ok' || !row.path || !fs.existsSync(row.path)) continue;
+      try { stripSecretsFromCopy(row.path); } catch { /* a locked or foreign file: leave it as it is */ }
+    }
+  }
+
+  /** Booleans only — the key itself never leaves the server. */
+  cloudKeyState() {
+    return { keyConfigured: !!this.getConfig().supabase.key, keyInSecureStorage: this.keyStoreReady() };
   }
 
   unlock(passphrase: string) {
@@ -186,6 +248,7 @@ export class BackupManager {
     const file = path.join(folder, 'latest-auto.db');
     fs.rmSync(file, { force: true });
     this.sqlite.prepare('VACUUM INTO ?').run(file);
+    stripSecretsFromCopy(file);
     sqliteIsValid(file);
     const encrypted = encryptBackup(fs.readFileSync(file), this.passphrase);
     await this.assertPrivateBucket(config);
@@ -246,6 +309,7 @@ export class BackupManager {
     let id: number | undefined;
     try {
       this.sqlite.prepare('VACUUM INTO ?').run(file);
+      stripSecretsFromCopy(file);
       sqliteIsValid(file);
       id = this.db.insert(backups).values({ kind: 'local', status: 'ok', path: file, sizeBytes: fs.statSync(file).size })
         .returning({ id: backups.id }).get().id;
@@ -268,6 +332,7 @@ export class BackupManager {
     const file = path.join(folder, `pre-update-v${safeVersion}-${timestamp()}.db`);
     try {
       this.sqlite.prepare('VACUUM INTO ?').run(file);
+      stripSecretsFromCopy(file);
       sqliteIsValid(file);
       const id = this.db.insert(backups).values({ kind: 'local', status: 'ok', path: file, sizeBytes: fs.statSync(file).size })
         .returning({ id: backups.id }).get().id;

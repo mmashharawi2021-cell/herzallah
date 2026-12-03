@@ -1,13 +1,13 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { z, ZodError } from 'zod';
 import { AmountError } from '@herzallah/shared';
 import type { Db } from '../db/client';
 import { paymentMethods, sessionCounts, cashSessions, settings, users } from '../db/schema';
 import { verifyPin } from '../services/auth';
-import { OwnerApprovalRequired, getActiveUser, pinThrottle, verifyOwnerPin } from '../services/authz';
+import { OWNER_PIN_KEY, OwnerApprovalRequired, getActiveUser, pinThrottle, userPinKey, verifyOwnerPin } from '../services/authz';
 import { closeSession, getOpenSession, openSession, sessionBoxes } from '../services/cash';
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
@@ -73,15 +73,52 @@ function changesData(method: string, route: string | undefined, status: number) 
   return !['/api/purchases/draft', '/api/stock/count/preview', '/api/products/import/preview', '/api/barcodes/generate'].includes(route);
 }
 
-export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: BackupManager; autoBackup?: AutoBackupScheduler } = {}): FastifyInstance {
+/** Header carrying the per-launch secret that the desktop app hands to its own window (preload). */
+export const LAUNCH_HEADER = 'x-herzallah-launch';
+
+export interface BuildAppOptions {
+  logger?: boolean;
+  backupManager?: BackupManager;
+  autoBackup?: AutoBackupScheduler;
+  /**
+   * Desktop: a random secret created at every start and given only to the app window (via preload). When set,
+   * every /api request must carry it in `x-herzallah-launch`, and only then is the window's file:// origin
+   * (`Origin: null`) accepted by CORS. Without it (browser dev, tests) `null` / file:// origins are refused.
+   */
+  launchToken?: string;
+}
+
+function sameSecret(a: string | undefined, b: string) {
+  if (typeof a !== 'string') return false;
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+export function buildApp(db: Db, opts: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 25 * 1024 * 1024 });
+  const launchToken = opts.launchToken;
   void app.register(cors, {
     origin(origin, callback) {
-      const allowed = !origin || origin === 'null' || origin.startsWith('file://') || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-      callback(null, allowed);
+      const local = !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      // a sandboxed iframe or any local .html file also sends `null`: trusted only together with the launch secret
+      const desktop = !!launchToken && (origin === 'null' || !!origin?.startsWith('file://'));
+      callback(null, local || desktop);
     },
   });
+  if (launchToken) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (req.method === 'OPTIONS' || !req.url.startsWith('/api/')) return;
+      if (!sameSecret(req.headers[LAUNCH_HEADER] as string | undefined, launchToken)) {
+        return reply.status(403).send({ error: { code: 'auth.launch', message: 'هذا الطلب لم يصدر من نافذة البرنامج' } });
+      }
+    });
+  }
   const tokens = new Map<string, { userId: number; expires: number }>();
+  /** Signs a user out everywhere (deactivated, or PIN changed); `keep` = the token of the request doing it. */
+  const revokeUserTokens = (userId: number, keep?: string) => {
+    for (const [token, t] of tokens) if (t.userId === userId && token !== keep) tokens.delete(token);
+  };
   if (opts.autoBackup) {
     const scheduler = opts.autoBackup;
     // after the reply is sent: never adds latency to the request
@@ -96,7 +133,8 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
       return reply.status(403).send({ error: { code: err.code, message: err.message, actions: err.actions } });
     }
     if (err instanceof BusinessError) {
-      const status = err.code === 'auth.required' ? 401 : err.code === 'auth.forbidden' ? 403 : 400;
+      // a deactivated user is signed out at once (the web logs out on 401)
+      const status = err.code === 'auth.required' || err.code === 'auth.user_invalid' ? 401 : err.code === 'auth.forbidden' ? 403 : 400;
       return reply.status(status).send({ error: { code: err.code, message: err.message } });
     }
     if (err instanceof ZodError) {
@@ -125,7 +163,13 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
       if (token) tokens.delete(token);
       throw new BusinessError('انتهت الجلسة، سجّل الدخول من جديد', 'auth.required');
     }
-    const u = getActiveUser(db, t.userId);
+    let u;
+    try {
+      u = getActiveUser(db, t.userId);
+    } catch (error) {
+      tokens.delete(token!); // deactivated since login: this token is dead for good
+      throw error;
+    }
     req.user = { id: u.id, name: u.name, role: u.role };
   };
 
@@ -145,9 +189,10 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
 
   app.post('/api/auth/login', async (req) => {
     const body = z.object({ userId: z.number().int(), pin: z.string().min(1).max(12) }).parse(req.body);
-    const key = `login:${body.userId}`;
-    throttle.check(key);
     const u = db.select().from(users).where(eq(users.id, body.userId)).get();
+    // an owner login shares the owner-PIN counter with every approval (3.1): one budget of guesses, not two
+    const key = u?.role === 'owner' ? OWNER_PIN_KEY : userPinKey(body.userId);
+    throttle.check(key);
     if (!u || !u.active || !verifyPin(body.pin, u.pinHash)) {
       throttle.fail(key);
       throw new BusinessError('رمز الدخول غير صحيح', 'auth.bad_pin');
@@ -232,7 +277,7 @@ export function buildApp(db: Db, opts: { logger?: boolean; backupManager?: Backu
     registerPartiesRoutes(r, db);
     registerCashRoutes(r, db);
     registerReportRoutes(r, db);
-    registerSettingsRoutes(r, db, opts.backupManager, opts.autoBackup);
+    registerSettingsRoutes(r, db, opts.backupManager, opts.autoBackup, revokeUserTokens);
   });
 
   return app;

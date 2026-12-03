@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 
+// The per-launch API secret (3.2), asked once from the main process; null outside the app window.
+const launchToken = ipcRenderer.sendSync('app:launch-token') as string | null;
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  launchToken,
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   getUiZoom: () => ipcRenderer.invoke('ui:get-zoom'),
   setUiZoom: (preference: 'auto' | 0.9 | 1 | 1.1) => ipcRenderer.invoke('ui:set-zoom', preference),

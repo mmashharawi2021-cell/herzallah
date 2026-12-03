@@ -11,9 +11,13 @@ import { api } from './api';
  */
 export type PrintTemplate = 'thermal' | 'a4';
 
-const esc = (s: string | null | undefined) =>
+/** HTML-escapes text placed in a print template (shop name, products, notes…). */
+export const esc = (s: string | null | undefined) =>
   (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const n = (a: number) => formatShekel(a);
+/** The shop logo on A4 documents, only when one was uploaded (a data:image URL); nothing at all otherwise. */
+const logoHtml = (shop: ShopInfo['shop']) =>
+  shop?.logo && /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(shop.logo) ? `<img class="logo" src="${esc(shop.logo)}" alt="">` : '';
 
 const BASE_CSS = `
   @page { margin: 0; }
@@ -75,7 +79,7 @@ export function a4Html(inv: SaleDetail, shop: ShopInfo['shop']): string {
     .a4 { font-size: 13px; }
     .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f3d5e; padding-bottom: 8px; }
     .hdr h3 { margin: 0; color: #0f3d5e; font-size: 22px; }
-    .logo { width: 60px; height: 60px; border: 2px dashed #0f3d5e; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #0f3d5e; }
+    .logo { width: 60px; height: 60px; object-fit: contain; border-radius: 8px; }
     .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 10px 0; background: #f1f5f9; padding: 8px; border-radius: 6px; }
     th { background: #0f3d5e; color: #fff; padding: 6px; text-align: right; }
     td { border-bottom: 1px solid #ddd; padding: 6px; }
@@ -86,7 +90,7 @@ export function a4Html(inv: SaleDetail, shop: ShopInfo['shop']): string {
   </style></head><body><div class="a4">
     <div class="hdr">
       <div><h3>${esc(shop?.name ?? 'حرز الله')} — ${esc(shop?.subtitle ?? 'عالم النظافة')}</h3><div>${esc([shop?.activity, shop?.address, shop?.phone].filter(Boolean).join(' · '))}</div></div>
-      <div class="logo">شعار</div>
+      ${logoHtml(shop)}
     </div>
     <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">${title}${inv.status === 'voided' ? ' — ملغاة' : ''}</div>
     <div class="meta">
@@ -257,7 +261,7 @@ const A4_CSS = `${BASE_CSS}
   .a4 { font-size: 13px; }
   .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f3d5e; padding-bottom: 8px; }
   .hdr h3 { margin: 0; color: #0f3d5e; font-size: 22px; }
-  .logo { width: 60px; height: 60px; border: 2px dashed #0f3d5e; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #0f3d5e; }
+  .logo { width: 60px; height: 60px; object-fit: contain; border-radius: 8px; }
   .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin: 10px 0; background: #f1f5f9; padding: 8px; border-radius: 6px; }
   th { background: #0f3d5e; color: #fff; padding: 6px; text-align: right; }
   td { border-bottom: 1px solid #ddd; padding: 6px; }
@@ -294,7 +298,7 @@ function a4Frame(shop: ShopInfo['shop'], title: string, body: string, signatures
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${A4_CSS}</style></head><body><div class="a4">
     <div class="hdr">
       <div><h3>${esc(shop?.name ?? 'حرز الله')} — ${esc(shop?.subtitle ?? 'عالم النظافة')}</h3><div>${esc([shop?.activity, shop?.address, shop?.phone].filter(Boolean).join(' · '))}</div></div>
-      <div class="logo">شعار</div>
+      ${logoHtml(shop)}
     </div>
     <div class="c" style="font-size:18px;font-weight:800;margin-top:8px">${esc(title)}</div>
     ${body}

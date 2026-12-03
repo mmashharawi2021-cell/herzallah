@@ -10,6 +10,8 @@ declare global {
   };
   interface Window {
     electronAPI?: {
+      /** Desktop only: per-launch secret the local API requires on every request (header x-herzallah-launch). */
+      launchToken?: string | null;
       getAppVersion?(): Promise<string>;
       /** Desktop only: «حجم الواجهة» on this computer (auto = fit the screen, never below 80 %). */
       getUiZoom?(): Promise<{ preference: 'auto' | 0.9 | 1 | 1.1; factor: number }>;

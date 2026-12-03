@@ -144,8 +144,10 @@ describe('owner PIN brute-force guard on every ownerPin path', () => {
     expect((await call('cashier', 'POST', '/api/auth/verify-owner', { pin: DEFAULT_PINS.owner })).json().error.code).toBe('auth.locked');
     expect(one<{ status: string }>('SELECT status FROM sales_invoices WHERE id = ?', invoice).status).toBe('posted');
 
-    // per user: the owner is not locked out of their own approvals
-    expect((await call('owner', 'POST', '/api/auth/verify-owner', { pin: DEFAULT_PINS.owner })).statusCode).toBe(200);
+    // one counter per target (audit 3.1): the owner PIN itself is locked, whoever types it; other accounts are not
+    expect((await call('owner', 'POST', '/api/auth/verify-owner', { pin: DEFAULT_PINS.owner })).json().error.code).toBe('auth.locked');
+    const cashierId = one<{ id: number }>("SELECT id FROM users WHERE role = 'cashier'").id;
+    expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { userId: cashierId, pin: DEFAULT_PINS.cashier } })).statusCode).toBe(200);
 
     // after the lock window the right PIN works again
     const now = Date.now();

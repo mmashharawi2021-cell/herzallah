@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/field';
 import { Select } from '@/components/ui/controls';
-import { printHtml } from '@/lib/print';
+import { esc, printHtml } from '@/lib/print';
 import { generateBarcodeSvg } from '@/lib/barcode';
 import { shekel } from '@/lib/format';
 import type { Category, ProductRow, ShopInfo } from '@/lib/types';
@@ -115,12 +115,12 @@ export function ShelfLabelsDialog({
           const barcodeSvg = generateBarcodeSvg(item.barcode, 36);
           return `
             <div class="shelf-label">
-              <div class="shop-title">${shopName}</div>
-              <div class="item-name">${item.productName}</div>
-              <div class="unit-badge">${item.unitName}</div>
+              <div class="shop-title">${esc(shopName)}</div>
+              <div class="item-name">${esc(item.productName)}</div>
+              <div class="unit-badge">${esc(item.unitName)}</div>
               <div class="barcode-box">
                 <div class="barcode-svg">${barcodeSvg}</div>
-                <div class="barcode-text">${item.barcode}</div>
+                <div class="barcode-text">${esc(item.barcode)}</div>
               </div>
               <div class="price-box">
                 <span class="price-val">${shekel(item.priceRetail)}</span>

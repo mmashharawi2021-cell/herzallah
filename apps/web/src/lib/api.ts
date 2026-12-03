@@ -1,6 +1,9 @@
 /** Thin fetch client for the local Fastify API. In Electron (file://) it talks to 127.0.0.1 directly. */
 const BASE = typeof location !== 'undefined' && location.protocol === 'file:' ? 'http://127.0.0.1:4317' : '';
 const TOKEN_KEY = 'herzallah.token';
+/** Desktop: the per-launch secret from preload; the local API refuses requests without it. */
+const LAUNCH = typeof window !== 'undefined' ? window.electronAPI?.launchToken ?? null : null;
+const launchHeader = (): Record<string, string> => (LAUNCH ? { 'x-herzallah-launch': LAUNCH } : {});
 
 export class ApiError extends Error {
   constructor(
@@ -48,6 +51,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
       headers: {
         ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...launchHeader(),
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
@@ -68,7 +72,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
 
 /** Downloads a protected file (e.g. Excel) and saves it with the given name. */
 export async function downloadFile(path: string, filename: string) {
-  const res = await fetch(BASE + path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  const res = await fetch(BASE + path, { headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...launchHeader() } });
   if (!res.ok) {
     const e = (await res.json().catch(() => null))?.error ?? {};
     throw new ApiError(res.status, e.code ?? 'unknown', e.message ?? 'تعذر التنزيل');

@@ -22,8 +22,16 @@ export interface PassphraseStore {
   clear(): void;
 }
 
-/** A file in Electron's userData holding only the safeStorage-encrypted bytes. Written atomically. */
+/** Same contract for any secret kept outside SQLite (the Supabase key since 3.3). */
+export type SecretStore = PassphraseStore;
+
+/** The cloud-backup passphrase: at least 8 characters (shorter saved values are ignored). */
 export function createSafeStoragePassphraseStore(file: string, safeStorage: SafeStorageLike): PassphraseStore {
+  return createSafeStorageSecretStore(file, safeStorage, 8);
+}
+
+/** A file in Electron's userData holding only the safeStorage-encrypted bytes. Written atomically. */
+export function createSafeStorageSecretStore(file: string, safeStorage: SafeStorageLike, minLength = 1): SecretStore {
   const available = () => {
     try { return safeStorage.isEncryptionAvailable(); } catch { return false; }
   };
@@ -34,7 +42,7 @@ export function createSafeStoragePassphraseStore(file: string, safeStorage: Safe
       if (!available() || !fs.existsSync(file)) return null;
       try {
         const value = safeStorage.decryptString(fs.readFileSync(file));
-        return value.length >= 8 ? value : null;
+        return value.length >= minLength ? value : null;
       } catch {
         return null; // unreadable: fall back to typing it once per session, never crash the start
       }

@@ -1,13 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, screen, shell, type WebContentsPrintOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, screen, session, shell, type WebContentsPrintOptions } from 'electron';
 import { autoUpdater, type NsisUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSafeStoragePassphraseStore, openDb, seedDemo, startServer } from '@herzallah/server';
+import { createSafeStoragePassphraseStore, createSafeStorageSecretStore, openDb, seedDemo, startServer } from '@herzallah/server';
 import { isUiZoomPreference, uiZoomFor, type UiZoomPreference } from '@herzallah/shared';
 
 let mainWindow: BrowserWindow | null = null;
 let localServer: Awaited<ReturnType<typeof startServer>> | null = null;
+/**
+ * Per-launch secret (3.2): the local API answers only requests that carry it, and only the app window gets it
+ * (preload asks once, synchronously). A web page, a sandboxed iframe or a local .html file (`Origin: null`) cannot.
+ */
+const launchToken = randomBytes(32).toString('hex');
 let updateState: { status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; releaseNotes?: string; percent?: number; error?: string } = { status: 'idle' };
 
 function cleanReleaseNotes(raw?: string) {
@@ -151,7 +157,18 @@ function applyZoom(win: BrowserWindow | null) {
   win.webContents.setZoomFactor(zoomFactorFor(win));
 }
 
+/** Defence in depth: the app needs no camera, microphone, location, notifications…; only clipboard writes (WhatsApp card, copy buttons). */
+function lockPermissions() {
+  const allowed = new Set(['clipboard-sanitized-write']);
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
+}
+
 function registerIpc() {
+  ipcMain.on('app:launch-token', (event) => {
+    // only our own window (its preload) receives the secret
+    event.returnValue = mainWindow && event.sender === mainWindow.webContents ? launchToken : null;
+  });
   ipcMain.handle('ui:get-zoom', () => ({ preference: readZoomPreference(), factor: mainWindow ? zoomFactorFor(mainWindow) : 1 }));
   ipcMain.handle('ui:set-zoom', (_event, preference: unknown) => {
     if (!isUiZoomPreference(preference)) throw new Error('حجم الواجهة غير صالح');
@@ -245,7 +262,10 @@ async function createWindow() {
   // handed to the in-process server in memory only, so the automatic backup runs right after every restart.
   // Without OS encryption the store reports unavailable and the passphrase is typed once per session as before.
   const passphraseStore = createSafeStoragePassphraseStore(path.join(app.getPath('userData'), 'backup-passphrase.bin'), safeStorage);
-  localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged, passphraseStore });
+  // The Supabase key (3.3) is kept the same way; an older key saved in SQLite is moved here at start.
+  const cloudKeyStore = createSafeStorageSecretStore(path.join(app.getPath('userData'), 'supabase-key.bin'), safeStorage);
+  localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged, passphraseStore, cloudKeyStore, launchToken });
+  lockPermissions();
   registerIpc();
   // Sized from the real screen: a 1366 × 768 laptop at 125 % leaves only ~1093 × 575 DIPs, smaller than the old
   // fixed 1100 × 700 minimum, which pushed the window (and the POS pay buttons) off the screen.

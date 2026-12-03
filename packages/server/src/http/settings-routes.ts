@@ -23,7 +23,10 @@ function requireBackup(manager: BackupManager | undefined) {
   return manager;
 }
 
-export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManager?: BackupManager, autoBackup?: AutoBackupScheduler) {
+export function registerSettingsRoutes(
+  app: FastifyInstance, db: Db, backupManager?: BackupManager, autoBackup?: AutoBackupScheduler,
+  revokeUserTokens: (userId: number, keep?: string) => void = () => {},
+) {
   // ---- automatic cloud backup: status for everyone (the header icon), details and restore for the owner
   app.get('/api/backup/sync-status', (req) => {
     if (!autoBackup) return { status: 'unconfigured', lastLocalAt: null, lastCloudAt: null };
@@ -52,7 +55,9 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     const dashboard = getSettingsDashboard(db);
     // only booleans about the saved passphrase — the passphrase itself never leaves the server
     const saved = backupManager?.savedPassphraseState() ?? { secureStorageAvailable: false, hasSavedPassphrase: false };
-    return { ...dashboard, backup: { ...dashboard.backup, ...saved } };
+    const key = backupManager?.cloudKeyState();
+    const supabase = key ? { ...dashboard.backup.supabase, ...key } : dashboard.backup.supabase;
+    return { ...dashboard, backup: { ...dashboard.backup, supabase, ...saved } };
   });
   /** Owner: remember the encryption passphrase on this computer (Electron safeStorage) for the automatic backup. */
   app.put('/api/settings/backup/saved-passphrase', (req) => {
@@ -111,6 +116,8 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db, backupManag
     const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
     const body = z.object({ name: z.string().trim().min(1).max(80).optional(), active: z.boolean().optional(), pin: pin.optional() }).parse(req.body);
     updateUser(db, id, body, req.user!.id);
+    // deactivated or new PIN: every open session of that user ends now (the owner changing their own PIN stays signed in here)
+    if (body.active === false || body.pin) revokeUserTokens(id, req.headers.authorization?.replace(/^Bearer /, ''));
     return { ok: true };
   });
 
