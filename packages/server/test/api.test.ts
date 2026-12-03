@@ -108,6 +108,7 @@ describe('API', () => {
     expect(d.owner.smartBriefing.criticalExpiry).toMatchObject({ count: expect.any(Number), items: expect.any(Array) });
     expect(d.owner.smartBriefing.criticalExpiry.items[0]).toMatchObject({ name: expect.any(String), daysLeft: expect.any(Number) });
     expect(d.owner.smartBriefing.fastLowStock).toHaveLength(3);
+    expect(d.owner.smartBriefing.fastLowStock[0]).toMatchObject({ sold30: expect.any(Number), sold30Text: expect.any(String), qtyText: expect.any(String) });
     expect(d.owner.smartBriefing.overdueReceivables[0]).toMatchObject({ name: 'سوبرماركت الأمل', overdue: expect.any(Number) });
     expect(d.lowStock.map((p: { name: string }) => p.name)).toContain('معطر ملابس داوني 1 لتر');
     expect(d.expiring[0]).toMatchObject({ name: 'كلور كلوركس 4 لتر', daysLeft: 20 });

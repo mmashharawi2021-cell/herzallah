@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { allocate, formatQty, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { sql } from 'drizzle-orm';
+import { getTierNames } from './settings';
 import { BusinessError, addDays, today, type DbLike } from './context';
 
 export const REPORT_IDS = [
@@ -30,8 +31,19 @@ const TITLES: Record<ReportId, string> = {
   'cash-movements': 'حركة الصندوق اليومية', reorder: 'اقتراح طلبية',
   'dead-stock': 'الأصناف الراكدة', 'customer-profitability': 'تحليل ربحية العملاء',
 };
-const TIER: Record<string, string> = { retail: 'مفرق', wholesale: 'جملة', super_wholesale: 'جملة الجملة' };
+/** Tier names as saved in Settings (3.9), read per report. */
+const tierName = (db: DbLike, tier: string) => (getTierNames(db) as Record<string, string>)[tier] ?? tier;
 const DAY = 86_400_000;
+
+/**
+ * The business date a sale / return / cash row belongs to: the day (cash session) it was posted in, so a sale made
+ * after midnight on a day left open counts on that day, as in the dashboard and the ledger (phase-2 decision 2.12).
+ * Falls back to the local calendar date for a row without a session. SQL text over a table alias.
+ */
+const bizDate = (alias: string, timeCol: string) =>
+  `COALESCE((SELECT business_date FROM cash_sessions WHERE id=${alias}.session_id), date(datetime(${alias}.${timeCol}/1000,'unixepoch','localtime')))`;
+/** `alias` row inside the report's business-day range (dates are validated yyyy-mm-dd by range()). */
+const inDays = (alias: string, timeCol: string, r: { from: string; to: string }) => `${bizDate(alias, timeCol)} BETWEEN '${r.from}' AND '${r.to}'`;
 
 function range(options: ReportOptions) {
   const to = options.to ?? today();
@@ -64,18 +76,18 @@ function profitLoss(db: DbLike, role: ReportRole, options: ReportOptions): Repor
   if (role !== 'owner') throw new BusinessError('تقرير الأرباح والخسائر متاح للمالك فقط', 'auth.forbidden');
   const r = range(options);
   const monthly = options.group === 'monthly';
-  const period = monthly ? "substr(date(datetime(i.posted_at/1000,'unixepoch','localtime')),1,7)" : "date(datetime(i.posted_at/1000,'unixepoch','localtime'))";
+  const period = monthly ? `substr(${bizDate('i', 'posted_at')},1,7)` : bizDate('i', 'posted_at');
   const sales = db.all<{ period: string; tier: string; sales: number; cogs: number }>(sql.raw(`
     SELECT ${period} period, i.price_tier tier, SUM(i.total) sales, SUM(x.cogs) cogs
     FROM sales_invoices i JOIN (SELECT invoice_id, SUM(cogs) cogs FROM sales_invoice_items GROUP BY invoice_id) x ON x.invoice_id=i.id
-    WHERE i.status='posted' AND i.posted_at>=${r.fromMs} AND i.posted_at<${r.toMs}
+    WHERE i.status='posted' AND ${inDays('i', 'posted_at', r)}
     GROUP BY period, tier ORDER BY period, tier`));
-  const returnPeriod = monthly ? "substr(date(datetime(r.created_at/1000,'unixepoch','localtime')),1,7)" : "date(datetime(r.created_at/1000,'unixepoch','localtime'))";
+  const returnPeriod = monthly ? `substr(${bizDate('r', 'created_at')},1,7)` : bizDate('r', 'created_at');
   const returns = db.all<{ period: string; tier: string; returns: number; restocked: number }>(sql.raw(`
     SELECT ${returnPeriod} period, COALESCE(i.price_tier,'retail') tier, SUM(ri.total) returns,
       SUM(CASE WHEN ri.to_damaged=0 THEN ri.cogs ELSE 0 END) restocked
     FROM sales_return_items ri JOIN sales_returns r ON r.id=ri.return_id LEFT JOIN sales_invoices i ON i.id=r.invoice_id
-    WHERE r.created_at>=${r.fromMs} AND r.created_at<${r.toMs} GROUP BY period, tier`));
+    WHERE ${inDays('r', 'created_at', r)} GROUP BY period, tier`));
   const keys = new Set([...sales, ...returns].map((x) => `${x.period}|${x.tier}`));
   const rows = [...keys].sort().map((key) => {
     const [p, tier] = key.split('|') as [string, string];
@@ -83,7 +95,7 @@ function profitLoss(db: DbLike, role: ReportRole, options: ReportOptions): Repor
     const ret = returns.find((x) => x.period === p && x.tier === tier);
     const revenue = (s?.sales ?? 0) - (ret?.returns ?? 0);
     const netCogs = (s?.cogs ?? 0) - (ret?.restocked ?? 0);
-    return { period: p, tier: TIER[tier] ?? tier, sales: s?.sales ?? 0, returns: ret?.returns ?? 0, revenue, cogs: netCogs, grossProfit: revenue - netCogs };
+    return { period: p, tier: tierName(db, tier), sales: s?.sales ?? 0, returns: ret?.returns ?? 0, revenue, cogs: netCogs, grossProfit: revenue - netCogs };
   });
   const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) v FROM expenses WHERE status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0;
   const adjustments = -(db.get<{ v: number | null }>(sql`SELECT SUM(value) v FROM stock_movements WHERE type IN ('damage','count','cost_variance') AND created_at>=${r.fromMs} AND created_at<${r.toMs}`).v ?? 0);
@@ -164,7 +176,7 @@ function topPerformance(db: DbLike, role: ReportRole, options: ReportOptions): R
   const lines = db.all<{ invoiceId: number; productId: number; name: string; quantity: number; total: number; cogs: number; invoiceDiscount: number }>(sql`
     SELECT i.id invoiceId,x.product_id productId,p.name,x.base_qty quantity,x.total,x.cogs,i.invoice_discount invoiceDiscount
     FROM sales_invoice_items x JOIN sales_invoices i ON i.id=x.invoice_id JOIN products p ON p.id=x.product_id
-    WHERE i.status='posted' AND i.posted_at>=${r.fromMs} AND i.posted_at<${r.toMs} ORDER BY i.id,x.line_no`);
+    WHERE i.status='posted' AND ${sql.raw(inDays('i', 'posted_at', r))} ORDER BY i.id,x.line_no`);
   const productMap = new Map<number, { kind: string; name: string; quantity: number; sales: number; profit: number }>();
   for (const invoiceId of new Set(lines.map((line) => line.invoiceId))) {
     const invoiceLines = lines.filter((line) => line.invoiceId === invoiceId);
@@ -182,7 +194,7 @@ function topPerformance(db: DbLike, role: ReportRole, options: ReportOptions): R
   const products = [...productMap.values()].sort((a, b) => b.sales - a.sales);
   const customers = db.all<{ kind: string; name: string; quantity: number; sales: number; profit: number }>(sql`
     SELECT 'عميل' kind,c.name,COUNT(*) quantity,SUM(i.total) sales,SUM(i.total-(SELECT COALESCE(SUM(cogs),0) FROM sales_invoice_items WHERE invoice_id=i.id)) profit
-    FROM sales_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status='posted' AND i.posted_at>=${r.fromMs} AND i.posted_at<${r.toMs}
+    FROM sales_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.status='posted' AND ${sql.raw(inDays('i', 'posted_at', r))}
     GROUP BY c.id ORDER BY sales DESC`);
   const classify = (items: typeof products) => items.map((x, index) => ({
     ...x, movement: index < Math.min(5, items.length) ? 'الأكثر حركة' : index >= Math.max(5, items.length - 5) ? 'الأقل حركة' : 'متوسط الحركة',
@@ -209,7 +221,7 @@ function closeVariances(db: DbLike, options: ReportOptions): ReportResult {
   const r=range(options); const rows=db.all<Record<string,ReportCell>>(sql`SELECT s.business_date date,m.name box,m.currency,c.expected_amount expected,c.counted_amount counted,c.variance,u.name closedBy FROM session_counts c JOIN cash_sessions s ON s.id=c.session_id JOIN payment_methods m ON m.id=c.payment_method_id LEFT JOIN users u ON u.id=s.closed_by WHERE s.status='closed' AND s.business_date>=${r.from} AND s.business_date<=${r.to} ORDER BY s.business_date DESC,m.sort`);
   return base('close-variances',r,[{key:'date',label:'التاريخ',type:'date'},{key:'box',label:'الصندوق'},{key:'currency',label:'العملة'},qty('expected','المتوقع'),qty('counted','الفعلي'),qty('variance','الفرق'),{key:'closedBy',label:'أغلقه'}],rows);
 }
-function paymentMethodsReport(db:DbLike,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT p.name method,t.currency,SUM(t.foreign_amount) amount,SUM(t.ils_amount) ilsAmount,COUNT(DISTINCT t.doc_id) salesCount FROM cash_transactions t JOIN payment_methods p ON p.id=t.payment_method_id JOIN sales_invoices i ON t.doc_type='sale' AND i.id=t.doc_id AND i.status='posted' WHERE t.direction='in' AND t.created_at>=${r.fromMs} AND t.created_at<${r.toMs} GROUP BY p.id,t.currency ORDER BY p.sort`);return base('payment-methods',r,[{key:'method',label:'طريقة الدفع'},{key:'currency',label:'العملة'},qty('amount','المبلغ بالعملة'),money('ilsAmount','المعادل بالشيكل'),{key:'salesCount',label:'عدد الفواتير',type:'number'}],rows)}
+function paymentMethodsReport(db:DbLike,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT p.name method,t.currency,SUM(t.foreign_amount) amount,SUM(t.ils_amount) ilsAmount,COUNT(DISTINCT t.doc_id) salesCount FROM cash_transactions t JOIN payment_methods p ON p.id=t.payment_method_id JOIN sales_invoices i ON t.doc_type='sale' AND i.id=t.doc_id AND i.status='posted' WHERE t.direction='in' AND ${sql.raw(inDays('t', 'created_at', r))} GROUP BY p.id,t.currency ORDER BY p.sort`);return base('payment-methods',r,[{key:'method',label:'طريقة الدفع'},{key:'currency',label:'العملة'},qty('amount','المبلغ بالعملة'),money('ilsAmount','المعادل بالشيكل'),{key:'salesCount',label:'عدد الفواتير',type:'number'}],rows)}
 function itemMovement(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT m.created_at createdAt,p.code,p.name,m.type,CASE WHEN m.qty_base>0 THEN m.qty_base ELSE 0 END qtyIn,CASE WHEN m.qty_base<0 THEN -m.qty_base ELSE 0 END qtyOut,m.qty_after balance,m.value,m.value_after valueAfter FROM stock_movements m JOIN products p ON p.id=m.product_id WHERE m.created_at>=${r.fromMs} AND m.created_at<${r.toMs} AND (${options.productId??null} IS NULL OR p.id=${options.productId??null}) ORDER BY p.name,m.id`);const columns:ReportColumn[]=[{key:'createdAt',label:'الوقت',type:'datetime'},{key:'code',label:'الرمز'},{key:'name',label:'الصنف'},{key:'type',label:'الحركة'},qty('qtyIn','وارد'),qty('qtyOut','منصرف'),qty('balance','الرصيد')];if(role==='owner')columns.push(money('value','القيمة'),money('valueAfter','القيمة بعد الحركة'));else rows.forEach(x=>{delete x.value;delete x.valueAfter});return base('item-movement',r,columns,rows)}
 function partyStatement(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{const r=range(options);const type=options.partyType;const id=options.partyId;if(type==='supplier')ownerOnly(role,'كشف حساب المورد');if(type&&id){const table=type==='customer'?'customers':'suppliers';const party=db.get<{name:string}>(sql.raw(`SELECT name FROM ${table} WHERE id=${id}`));if(!party)throw new BusinessError('الحساب غير موجود','party.not_found');let balance=db.get<{v:number|null}>(sql`SELECT SUM(debit-credit) v FROM party_ledger WHERE party_type=${type} AND party_id=${id} AND date<${r.from}`).v??0;if(type==='supplier')balance=-balance;const entries=db.all<{date:string;docType:string;description:string|null;debit:number;credit:number}>(sql`SELECT date,doc_type docType,description,debit,credit FROM party_ledger WHERE party_type=${type} AND party_id=${id} AND date>=${r.from} AND date<=${r.to} ORDER BY date,id`);const rows=entries.map(x=>{balance+=type==='customer'?x.debit-x.credit:x.credit-x.debit;return{date:x.date,party:party.name,document:x.docType,description:x.description,debit:x.debit,credit:x.credit,balance}});return base('party-statement',r,[{key:'date',label:'التاريخ',type:'date'},{key:'party',label:'الحساب'},{key:'document',label:'المستند'},{key:'description',label:'البيان'},money('debit','مدين'),money('credit','دائن'),money('balance','الرصيد')],rows)}const rows=db.all<Record<string,ReportCell>>(sql`SELECT 'customer' partyType,id,name FROM customers WHERE active=1 AND is_walk_in=0 UNION ALL SELECT 'supplier',id,name FROM suppliers WHERE active=1 AND ${role === 'owner' ? 1 : 0}=1 ORDER BY name`);return base('party-statement',r,[{key:'partyType',label:'النوع'},{key:'id',label:'الرقم',type:'number'},{key:'name',label:'الحساب'}],rows,{note:'اختر نوع الحساب والحساب لعرض كشفه خلال الفترة.'})}
 function purchases(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{ownerOnly(role,'تقرير المشتريات');const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT i.date,s.name supplier,COUNT(*) invoices,SUM(i.total) total,SUM(i.paid) paid,SUM(i.total-i.paid) onAccount FROM purchase_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.status='posted' AND i.date>=${r.from} AND i.date<=${r.to} GROUP BY i.date,s.id ORDER BY i.date DESC,s.name`);return base('purchases',r,[{key:'date',label:'التاريخ',type:'date'},{key:'supplier',label:'المورد'},{key:'invoices',label:'الفواتير',type:'number'},money('total','المشتريات'),money('paid','المدفوع'),money('onAccount','الآجل')],rows)}
@@ -233,7 +245,7 @@ function reorder(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{
   const r=range(options);const days=Math.max(1,Math.floor((r.toMs-r.fromMs)/DAY));
   const raw=db.all<{id:number;code:string;name:string;stock:number;minStock:number;sold:number;supplierId:number|null;supplier:string|null}>(sql`
     SELECT p.id,p.code,p.name,p.stock_qty stock,p.min_stock_base minStock,
-      COALESCE(SUM(CASE WHEN i.status='posted' AND i.posted_at>=${r.fromMs} AND i.posted_at<${r.toMs} THEN x.base_qty ELSE 0 END),0) sold,
+      COALESCE(SUM(CASE WHEN i.status='posted' AND ${sql.raw(inDays('i', 'posted_at', r))} THEN x.base_qty ELSE 0 END),0) sold,
       (SELECT pi.supplier_id FROM purchase_items pit JOIN purchase_invoices pi ON pi.id=pit.purchase_id WHERE pit.product_id=p.id AND pi.status='posted' ORDER BY pi.date DESC,pi.id DESC LIMIT 1) supplierId,
       (SELECT s.name FROM purchase_items pit JOIN purchase_invoices pi ON pi.id=pit.purchase_id JOIN suppliers s ON s.id=pi.supplier_id WHERE pit.product_id=p.id AND pi.status='posted' ORDER BY pi.date DESC,pi.id DESC LIMIT 1) supplier
     FROM products p LEFT JOIN sales_invoice_items x ON x.product_id=p.id LEFT JOIN sales_invoices i ON i.id=x.invoice_id
@@ -314,7 +326,7 @@ function customerProfitability(db: DbLike, role: ReportRole, options: ReportOpti
       COUNT(DISTINCT i.id) invoiceCount,
       COALESCE(SUM(x.cogs), 0) totalCogs
     FROM customers c
-    JOIN sales_invoices i ON i.customer_id = c.id AND i.status = 'posted' AND i.posted_at >= ${r.fromMs} AND i.posted_at < ${r.toMs}
+    JOIN sales_invoices i ON i.customer_id = c.id AND i.status = 'posted' AND ${sql.raw(inDays('i', 'posted_at', r))}
     JOIN (SELECT invoice_id, SUM(cogs) cogs FROM sales_invoice_items GROUP BY invoice_id) x ON x.invoice_id = i.id
     WHERE c.is_walk_in = 0
     GROUP BY c.id
@@ -328,7 +340,7 @@ function customerProfitability(db: DbLike, role: ReportRole, options: ReportOpti
       COALESCE(SUM(CASE WHEN ri.to_damaged = 0 THEN ri.cogs ELSE 0 END), 0) restockedCogs
     FROM sales_returns r
     JOIN sales_return_items ri ON ri.return_id = r.id
-    WHERE r.created_at >= ${r.fromMs} AND r.created_at < ${r.toMs} AND r.customer_id IS NOT NULL
+    WHERE ${sql.raw(inDays('r', 'created_at', r))} AND r.customer_id IS NOT NULL
     GROUP BY r.customer_id
   `);
 
@@ -341,7 +353,7 @@ function customerProfitability(db: DbLike, role: ReportRole, options: ReportOpti
     const bal = db.get<{ v: number | null }>(sql`SELECT SUM(debit - credit) v FROM party_ledger WHERE party_type='customer' AND party_id=${s.id}`).v ?? 0;
     return {
       name: s.name,
-      tier: TIER[s.tier] ?? s.tier,
+      tier: tierName(db, s.tier),
       invoiceCount: s.invoiceCount,
       sales: s.totalSales,
       revenue,

@@ -11,6 +11,7 @@ import { OWNER_PIN_KEY, OwnerApprovalRequired, getActiveUser, pinThrottle, userP
 import { closeSession, getOpenSession, openSession, sessionBoxes } from '../services/cash';
 import { BusinessError, today } from '../services/context';
 import { getDashboard } from '../services/dashboard';
+import { getTierNames } from '../services/settings';
 import { amount } from './validation';
 import { registerCatalogRoutes } from './catalog-routes';
 import { registerCountRoutes } from './count-routes';
@@ -180,7 +181,7 @@ export function buildApp(db: Db, opts: BuildAppOptions = {}): FastifyInstance {
     const row = db.select().from(settings).where(eq(settings.key, 'shop')).get();
     const theme = db.select().from(settings).where(eq(settings.key, 'theme')).get();
     const printers = db.select().from(settings).where(eq(settings.key, 'printers')).get();
-    return { shop: row?.value ?? null, theme: theme?.value ?? 'light', printers: printers?.value ?? { thermal: null, a4: null } };
+    return { shop: row?.value ?? null, theme: theme?.value ?? 'light', printers: printers?.value ?? { thermal: null, a4: null }, priceTierNames: getTierNames(db) };
   });
 
   app.get('/api/auth/users', async () =>

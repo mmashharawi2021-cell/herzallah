@@ -254,3 +254,82 @@ describe('3.4 sessions: deactivated users and PIN changes', () => {
     expect((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { authorization: `Bearer ${second}` } })).statusCode).toBe(401);
   });
 });
+
+// ------------------------------------------------------------------------------------------------ 3.9 / 3.10 (server side)
+describe('3.9 saved price-tier names reach the shop info and the reports', () => {
+  it('/api/shop returns the saved names; the profit report labels tiers with them', async () => {
+    sqlite.prepare("UPDATE settings SET value = ? WHERE key = 'priceTierNames'")
+      .run(JSON.stringify({ retail: 'قطاعي', wholesale: 'جملة', super_wholesale: 'سعر خاص' }));
+    const shop = (await app.inject({ method: 'GET', url: '/api/shop' })).json();
+    expect(shop.priceTierNames).toEqual({ retail: 'قطاعي', wholesale: 'جملة', super_wholesale: 'سعر خاص' });
+    const from = '2000-01-01';
+    const to = '2100-01-01';
+    const report = (await call('owner', 'GET', `/api/reports/profit-loss?from=${from}&to=${to}`)).json();
+    const tiers = new Set(report.rows.map((r: { tier: string }) => r.tier));
+    expect(tiers.has('قطاعي')).toBe(true);
+    expect(tiers.has('مفرق')).toBe(false);
+  });
+});
+
+describe('3.10 stock count differences read «عجز / زيادة»', () => {
+  it('diffText says short or surplus with the quantity, never a minus sign', async () => {
+    const p = one<{ id: number; q: number }>('SELECT id, stock_qty AS q FROM products WHERE active = 1 AND stock_qty > 3 ORDER BY id LIMIT 1');
+    const count = (await call('owner', 'POST', '/api/stock-counts', {})).json().id as number;
+    const line = async () => (await call('owner', 'GET', `/api/stock-counts/${count}`)).json().lines.find((l: { productId: number }) => l.productId === p.id);
+    await call('owner', 'PUT', `/api/stock-counts/${count}/lines/${p.id}`, { countedBase: p.q - 2 });
+    expect((await line()).diffText).toMatch(/^عجز \d/);
+    await call('owner', 'PUT', `/api/stock-counts/${count}/lines/${p.id}`, { countedBase: p.q + 1 });
+    expect((await line()).diffText).toMatch(/^زيادة \d/);
+    await call('owner', 'PUT', `/api/stock-counts/${count}/lines/${p.id}`, { countedBase: p.q });
+    expect((await line()).diffText).toBe('مطابق');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ notes carried from phase 2
+describe('phase-2 notes: box checks on a receipt void and on cash paid for a purchase', () => {
+  const box = async (methodId: number) =>
+    ((await call('owner', 'GET', '/api/session')).json().boxes as { methodId: number; expected: number }[]).find((b) => b.methodId === methodId)?.expected;
+
+  it('voiding a receipt whose money already left the box needs the owner to confirm', async () => {
+    const wallet = (await call('owner', 'POST', '/api/payment-methods', { name: 'محفظة اختبار' })).json().id as number;
+    const customer = one<{ id: number }>('SELECT id FROM customers WHERE is_walk_in = 0 ORDER BY id LIMIT 1').id;
+    const receipt = (await call('owner', 'POST', '/api/vouchers/receipt', { customerId: customer, payments: [{ methodId: wallet, amount: 5000 }] })).json();
+    const category = one<{ id: number }>('SELECT id FROM expense_categories LIMIT 1').id;
+    expect((await call('owner', 'POST', '/api/expenses', { categoryId: category, payment: { methodId: wallet, amount: 4000 } })).statusCode).toBe(200);
+    expect(await box(wallet)).toBe(1000);
+    const refused = await call('owner', 'POST', `/api/vouchers/${receipt.id}/void`, {});
+    expect(refused.json().error.code).toBe('cash.box_short');
+    expect(one<{ s: string }>('SELECT status AS s FROM vouchers WHERE id = ?', receipt.id).s).toBe('posted');
+    expect((await call('owner', 'POST', `/api/vouchers/${receipt.id}/void`, { allowNegativeBox: true })).statusCode).toBe(200);
+    expect(await box(wallet)).toBe(-4000);
+    expect(one<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'cash.negative_box' AND entity_id = ?", wallet).n).toBe(1);
+  });
+
+  it('a purchase paid from a box that does not hold the cash needs the owner to confirm', async () => {
+    const wallet = (await call('owner', 'POST', '/api/payment-methods', { name: 'محفظة شراء' })).json().id as number;
+    const supplier = one<{ id: number }>('SELECT id FROM suppliers ORDER BY id LIMIT 1').id;
+    const p = one<{ id: number; unitId: number }>('SELECT p.id, u.id AS unitId FROM products p JOIN product_units u ON u.product_id = p.id AND u.factor = 1 WHERE p.track_expiry = 0 AND p.active = 1 ORDER BY p.id LIMIT 1');
+    const body = { supplierId: supplier, lines: [{ productId: p.id, unitId: p.unitId, qty: 2, unitCost: 1000 }], payments: [{ methodId: wallet, amount: 2000 }] };
+    const before = one<{ n: number }>('SELECT COUNT(*) AS n FROM purchase_invoices').n;
+    expect((await call('owner', 'POST', '/api/purchases', body)).json().error.code).toBe('cash.box_short');
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM purchase_invoices').n).toBe(before);
+    expect((await call('owner', 'POST', '/api/purchases', { ...body, allowNegativeBox: true })).statusCode).toBe(200);
+    expect(await box(wallet)).toBe(-2000);
+  });
+});
+
+describe('phase-2 note: date-range reports follow the business date of the day', () => {
+  it('a sale made after midnight on a day left open counts on that day', async () => {
+    const inv = one<{ id: number; session: number }>("SELECT id, session_id AS session FROM sales_invoices WHERE status = 'posted' ORDER BY id LIMIT 1");
+    const afterMidnight = new Date(2020, 0, 3, 0, 30).getTime(); // 00:30 on 3 Jan, local time
+    sqlite.prepare("UPDATE cash_sessions SET business_date = '2020-01-02' WHERE id = ?").run(inv.session);
+    sqlite.prepare('UPDATE sales_invoices SET posted_at = ? WHERE session_id = ?').run(afterMidnight, inv.session);
+    const total = one<{ t: number }>("SELECT SUM(total) AS t FROM sales_invoices WHERE status = 'posted' AND session_id = ?", inv.session).t;
+    const sales = async (day: string) => (await call('owner', 'GET', `/api/reports/profit-loss?from=${day}&to=${day}`)).json().rows
+      .reduce((a: number, r: { sales: number }) => a + r.sales, 0);
+    expect(await sales('2020-01-02')).toBe(total);
+    expect(await sales('2020-01-03')).toBe(0);
+    const perDay = (await call('owner', 'GET', '/api/reports/profit-loss?from=2020-01-01&to=2020-01-05')).json().rows;
+    expect(perDay.every((r: { period: string }) => r.period === '2020-01-02')).toBe(true);
+  });
+});

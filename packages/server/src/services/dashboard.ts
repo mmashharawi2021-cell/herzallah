@@ -49,7 +49,8 @@ export interface DashboardData {
     };
     smartBriefing: {
       criticalExpiry: { count: number; items: { name: string; daysLeft: number; qtyText: string }[] };
-      fastLowStock: { productId: number; name: string; sold30: number; qtyText: string }[];
+      /** sold30 in base units; sold30Text the same in cartons + pieces (3.8: «4 وحدة» was unclear) */
+      fastLowStock: { productId: number; name: string; sold30: number; sold30Text: string; qtyText: string }[];
       overdueReceivables: { customerId: number; name: string; overdue: Agorot; total: Agorot }[];
     };
   };
@@ -149,7 +150,10 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = busin
     FROM products p LEFT JOIN sales_invoice_items x ON x.product_id=p.id
     LEFT JOIN sales_invoices i ON i.id=x.invoice_id AND i.status='posted' AND i.posted_at>=${dayBounds(addDays(date, -30))[0]} AND i.posted_at<${to}
     WHERE p.active=1 AND p.min_stock_base>0 AND p.stock_qty<=p.min_stock_base
-    GROUP BY p.id ORDER BY sold30 DESC,p.name LIMIT 3`).map((item) => ({ ...item, qtyText: formatQty(item.stockQty, unitsOf(db, item.productId)) }));
+    GROUP BY p.id ORDER BY sold30 DESC,p.name LIMIT 3`).map(({ stockQty, ...item }) => {
+      const units = unitsOf(db, item.productId);
+      return { ...item, sold30Text: formatQty(item.sold30, units), qtyText: formatQty(stockQty, units) };
+    });
   const overdueReceivables = db.all<{ customerId: number; name: string }>(sql`SELECT id customerId,name FROM customers WHERE active=1 AND is_walk_in=0`).flatMap((customer) => {
     const entries = db.all<{ date: string; debit: number; credit: number }>(sql`SELECT date,debit,credit FROM party_ledger WHERE party_type='customer' AND party_id=${customer.customerId} AND date<=${date} ORDER BY date,id`);
     const aging = allocateFifoAging(entries, date);

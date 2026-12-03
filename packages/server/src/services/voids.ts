@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Currency } from '@herzallah/shared';
 import { auditLog, cashTransactions, clearingVouchers, expenses, paymentMethods, vouchers } from '../db/schema';
-import { businessDate, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
+import { businessDate, negativeBoxActions, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 
@@ -12,7 +12,7 @@ import { postLedger } from './ledger';
  */
 
 /** The document's own cash rows, replayed in the opposite direction at the original currency and rate. */
-function reverseCash(db: DbLike, input: { docType: string; docId: number; voidType: string; sessionId: number; userId: number }) {
+function reverseCash(db: DbLike, input: { docType: string; docId: number; voidType: string; sessionId: number; userId: number; allowNegativeBox?: boolean }) {
   const rows = db.select({
     methodId: cashTransactions.paymentMethodId, direction: cashTransactions.direction, currency: cashTransactions.currency,
     amount: cashTransactions.foreignAmount, rateMicro: cashTransactions.exchangeRateMicro, ilsAmount: cashTransactions.ilsAmount,
@@ -25,6 +25,8 @@ function reverseCash(db: DbLike, input: { docType: string; docId: number; voidTy
       kind: r.kind as 'cash' | 'electronic', reference: r.reference ?? undefined,
     }));
     if (payments.length) {
+      // money that came in (a receipt) goes back out: the box must hold it, or the owner confirms (cash.box_short)
+      if (direction === 'in') negativeBoxActions(db, { sessionId: input.sessionId, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: input.voidType });
       recordCash(db, { sessionId: input.sessionId, direction: direction === 'in' ? 'out' : 'in', docType: input.voidType, docId: input.docId, userId: input.userId, payments });
     }
   }
@@ -34,14 +36,14 @@ function reverseCash(db: DbLike, input: { docType: string; docId: number; voidTy
 const reasonText = (reason?: string) => reason?.trim() || null;
 
 /** إلغاء سند قبض / سند صرف: the party balance and the boxes return to what they were before the voucher. */
-export function voidVoucher(db: DbLike, input: { voucherId: number; userId: number; reason?: string }) {
+export function voidVoucher(db: DbLike, input: { voucherId: number; userId: number; reason?: string; allowNegativeBox?: boolean }) {
   return db.transaction((tx) => {
     const v = tx.select().from(vouchers).where(eq(vouchers.id, input.voucherId)).get();
     if (!v) throw new BusinessError('السند غير موجود', 'voucher.not_found');
     if (v.status !== 'posted') throw new BusinessError('السند ملغى مسبقاً', 'voucher.not_posted');
     const session = requireOpenSession(tx);
     const voidType = `${v.type}_void`;
-    reverseCash(tx, { docType: v.type, docId: v.id, voidType, sessionId: session.id, userId: input.userId });
+    reverseCash(tx, { docType: v.type, docId: v.id, voidType, sessionId: session.id, userId: input.userId, allowNegativeBox: input.allowNegativeBox });
     if (v.partyType && v.partyId) {
       // receipt credited the customer → debit it back; supplier payment debited the supplier → credit it back
       postLedger(tx, {

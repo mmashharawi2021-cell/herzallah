@@ -21,6 +21,16 @@ function saveSetting(db: DbLike, key: SettingKey, value: unknown, userId: number
   });
 }
 
+export type TierNames = { retail: string; wholesale: string; super_wholesale: string };
+
+/** The price-tier names the owner saved in Settings (defaults for any missing/empty one) — used by every screen, print and report (3.9). */
+export function getTierNames(db: DbLike): TierNames {
+  const saved = valueOf<Partial<TierNames>>(db, 'priceTierNames', {});
+  const defaults = DEFAULT_SETTINGS.priceTierNames as TierNames;
+  const pick = (k: keyof TierNames) => (typeof saved?.[k] === 'string' && saved[k]!.trim() ? saved[k]!.trim() : defaults[k]);
+  return { retail: pick('retail'), wholesale: pick('wholesale'), super_wholesale: pick('super_wholesale') };
+}
+
 export function getSettingsDashboard(db: DbLike) {
   const backup = valueOf(db, 'backup', DEFAULT_SETTINGS.backup) as { localFolder?: string | null; keep?: number; supabase?: { url?: string | null; key?: string | null; bucket?: string; enabled?: boolean } };
   return {

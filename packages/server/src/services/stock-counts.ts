@@ -124,7 +124,8 @@ function buildLines(db: DbLike, sessionId: number, role: 'owner' | 'cashier', pr
       systemBase: r.systemBase, currentBase: posted ? r.approvalBase ?? r.systemBase : p.stockQty, countedBase: r.countedBase, diff, status,
       moved: r.countedBase !== null && (posted ? r.approvalBase !== null && r.approvalBase !== r.systemBase : p.stockQty !== r.systemBase),
       systemText: formatQty(r.systemBase, us), countedText: r.countedBase === null ? null : formatQty(r.countedBase, us),
-      diffText: diff === null ? null : formatQty(diff, us), countedAt: r.countedAt, countedBy: r.countedBy,
+      // «عجز 3 كرتونة + 9 حبة» / «زيادة …» instead of "-(3 كرتونة + 9 حبة)", which read badly in RTL (3.10)
+      diffText: diff === null ? null : diff === 0 ? 'مطابق' : `${diff < 0 ? 'عجز' : 'زيادة'} ${formatQty(Math.abs(diff), us)}`, countedAt: r.countedAt, countedBy: r.countedBy,
       search: `${r.nameNormalized} ${r.code} ${codes.filter((c) => us.some((u) => u.id === c.unitId)).map((c) => c.barcode).join(' ')}`,
     };
     if (role === 'owner') view.valueDiff = posted ? r.valueDiff ?? 0 : !diff ? 0 : diff > 0 ? surplusValue(p, diff) : shortageValue(p, diff);

@@ -437,7 +437,9 @@ describe('4. day, vouchers, expenses, transfers, clearing — and cancelling the
     const v = one<{ id: number }>("SELECT id FROM vouchers WHERE type = 'receipt' AND status = 'posted' LIMIT 1");
     expect(await errCode('owner', 'POST', `/api/vouchers/${v.id}/void`, {})).toBe('session.none_open');
     await ok('owner', 'POST', '/api/session/open', {});
-    await ok('owner', 'POST', `/api/vouchers/${v.id}/void`, {});
+    // the new day's box is empty: taking the receipt's money back out needs the owner's explicit confirmation (phase-3 note)
+    expect(await errCode('owner', 'POST', `/api/vouchers/${v.id}/void`, {})).toBe('cash.box_short');
+    await ok('owner', 'POST', `/api/vouchers/${v.id}/void`, { allowNegativeBox: true });
   });
 });
 

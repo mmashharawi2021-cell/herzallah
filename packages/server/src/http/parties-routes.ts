@@ -148,7 +148,8 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
   const reason = z.object({ reason: z.string().trim().max(200).optional() });
   r.post('/api/vouchers/:id/void', async (req) => {
     requireOwner(req);
-    const v = voidVoucher(db, { voucherId: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    const body = reason.extend({ allowNegativeBox }).parse(req.body ?? {});
+    const v = voidVoucher(db, { voucherId: id.parse(req.params).id, userId: req.user!.id, ...body });
     return getVoucherDetail(db, v.id);
   });
   r.post('/api/vouchers/clearing/:id/void', async (req) => {
@@ -193,7 +194,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     requireOwner(req);
     const b = z.object({
       supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
-      notes: z.string().max(500).optional(), payments: payments.default([]),
+      notes: z.string().max(500).optional(), payments: payments.default([]), allowNegativeBox,
       lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().positive().max(1_000_000), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
     }).parse(req.body);
     const res = postPurchase(db, { ...b, userId: req.user!.id });

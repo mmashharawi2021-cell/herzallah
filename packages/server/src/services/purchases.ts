@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { allocate, assertAgorot, lineTotal, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
 import { productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
-import { businessDate, getOpenSession, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
+import { businessDate, getOpenSession, negativeBoxActions, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { loadUnit } from './products';
@@ -61,6 +61,8 @@ export function postPurchase(
   input: {
     supplierId: number; supplierInvoiceNo?: string; date?: string; lines: PurchaseLineInput[];
     discount?: Agorot; payments?: PaymentInput[]; userId: number; notes?: string;
+    /** Owner confirmed paying more than the box holds (phase-2 note: purchases were not box-checked). */
+    allowNegativeBox?: boolean;
   },
 ): { id: number; number: number; total: Agorot; paid: Agorot; costChanges: CostChange[] } {
   if (input.lines.length === 0) throw new BusinessError('فاتورة الشراء فارغة', 'purchase.empty');
@@ -90,6 +92,8 @@ export function postPurchase(
     const paid = sum(payments.map((p) => p.ilsAmount));
     if (paid > total) throw new BusinessError('المدفوع أكبر من إجمالي فاتورة الشراء', 'purchase.overpaid');
     const session = payments.length > 0 ? requireOpenSession(tx) : undefined;
+    // purchases are owner-only: more cash than the box holds needs the explicit confirmation (cash.box_short), audited
+    if (session) negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'purchase' });
 
     const number = nextNumber(tx, 'purchase');
     const id = tx
