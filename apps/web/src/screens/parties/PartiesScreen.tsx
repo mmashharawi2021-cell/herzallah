@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DateInput } from '@/components/ui/date-input';
-import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, RotateCcw, Search } from 'lucide-react';
+import { ArrowLeftRight, Ban, FileSpreadsheet, FileText, HandCoins, Pencil, Plus, Printer, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { useAskDialog } from '@/components/AskDialog';
@@ -15,6 +15,7 @@ import { printDoc, savePdf, statementHtml } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, ShopInfo, Statement, StatementRow, Supplier } from '@/lib/types';
 import { fetchShop } from '@/lib/shop';
+import { CustomerDeleteDialog } from './CustomerDeleteDialog';
 import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -28,7 +29,8 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   const [q, setQ] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
-  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing'>(null);
+  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing' | 'delete'>(null);
+  const [notice, setNotice] = useState<string>();
   const base = kind === 'customer' ? '/api/customers' : '/api/suppliers';
   const list = useQuery({
     queryKey: [kind === 'customer' ? 'customers' : 'suppliers', q, showInactive],
@@ -73,7 +75,12 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
         </div>
       </Card>
 
-      <div className="min-h-0 overflow-y-auto">
+      <div className="min-h-0 space-y-3 overflow-y-auto">
+        {notice && (
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-base font-bold text-primary">
+            {notice}<button className="ms-auto text-muted" aria-label="إخفاء" onClick={() => setNotice(undefined)}><X className="size-5" /></button>
+          </div>
+        )}
         {party ? (
           <PartyPanel kind={kind} party={party} isOwner={isOwner} onAction={setDialog} onHidden={() => !showInactive && setSelected(null)} />
         ) : (
@@ -83,6 +90,9 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
 
       {dialog === 'new' && <PartyFormDialog kind={kind} onClose={() => setDialog(null)} onSaved={(id) => { setDialog(null); setSelected(id); }} />}
       {dialog === 'edit' && party && <EditLoader kind={kind} id={party.id} onClose={() => setDialog(null)} onDeleted={() => { setDialog(null); setSelected(null); }} />}
+      {dialog === 'delete' && party && kind === 'customer' && (
+        <CustomerDeleteDialog customerId={party.id} onClose={() => setDialog(null)} onDeleted={(m) => { setDialog(null); setSelected(null); setNotice(m); }} />
+      )}
       {dialog === 'voucher' && party && <VoucherDialog kind={kind} party={party} onClose={() => setDialog(null)} />}
       {dialog === 'clearing' && party && (
         <ClearingDialog customerId={kind === 'customer' ? party.id : undefined} supplierId={kind === 'supplier' ? party.id : undefined} onClose={() => setDialog(null)} />
@@ -97,7 +107,7 @@ function EditLoader({ kind, id, onClose, onDeleted }: { kind: PartyKind; id: num
   return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} onDeleted={onDeleted} />;
 }
 
-function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing') => void; onHidden: () => void }) {
+function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing' | 'delete') => void; onHidden: () => void }) {
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const now = new Date();
   const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
@@ -177,6 +187,9 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
             <Button size="lg" variant="outline" disabled={toggling} onClick={() => void toggleActive()}>
               {party.active === false ? <><RotateCcw className="size-5" /> إعادة تفعيل</> : <><Ban className="size-5" /> تعطيل</>}
             </Button>
+          )}
+          {isOwner && kind === 'customer' && !party.isWalkIn && (
+            <Button size="lg" variant="danger" onClick={() => onAction('delete')}><Trash2 className="size-5" /> حذف العميل</Button>
           )}
         </div>
       </Card>
