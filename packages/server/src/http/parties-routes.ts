@@ -14,6 +14,10 @@ import {
   savePurchaseFormDraft,
 } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
+import type { BackupManager } from '../services/backup';
+import { BusinessError } from '../services/context';
+import { archiveCustomer, previewCustomerDelete, purgeCustomer, requireOwnerPin } from '../services/doc-delete';
+import { safetyCopy } from './route-helpers';
 
 const id = z.object({ id: z.coerce.number().int() });
 const money = signedAmount;
@@ -44,7 +48,7 @@ const allowNegativeBox = z.boolean().optional();
 const period = z.object({ from: date.optional(), to: date.optional() });
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
+export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?: BackupManager) {
   // ---- customers
   r.get('/api/customers/:id', async (req) => getCustomer(db, id.parse(req.params).id));
   r.post('/api/customers', async (req) => {
@@ -67,6 +71,29 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db) {
     requireOwner(req);
     deleteCustomer(db, id.parse(req.params).id, req.user!.id);
     return { ok: true };
+  });
+  /** Owner: what deleting this customer touches (counts + balance) — picks the plain delete or the two-choice dialog. */
+  r.get('/api/customers/:id/delete-preview', async (req) => {
+    requireOwner(req);
+    return previewCustomerDelete(db, id.parse(req.params).id);
+  });
+  /** «حذف العميل والاحتفاظ بحركاته»: hidden everywhere, cannot buy; documents and balances untouched. */
+  r.post('/api/customers/:id/archive', async (req) => {
+    requireOwner(req);
+    const body = z.object({ confirmBalance: z.boolean().optional() }).parse(req.body ?? {});
+    return archiveCustomer(db, { customerId: id.parse(req.params).id, userId: req.user!.id, ...body });
+  });
+  /** «حذف العميل وإزالة جميع حركاته نهائياً»: owner PIN, local safety copy first, one transaction. */
+  r.post('/api/customers/:id/purge', async (req) => {
+    requireOwner(req);
+    const body = z.object({ ownerPin: z.string().min(1).max(12).optional(), confirm: z.literal(true) }).parse(req.body ?? {});
+    const customerId = id.parse(req.params).id;
+    const p = previewCustomerDelete(db, customerId);
+    if (p.isWalkIn) throw new BusinessError('لا يمكن حذف الزبون النقدي', 'customer.walk_in');
+    if (p.clearings > 0) return purgeCustomer(db, { customerId, userId: req.user!.id, ownerPin: body.ownerPin }); // refused with its message
+    requireOwnerPin(db, body.ownerPin, req.user!.id);
+    const backupError = safetyCopy(backupManager, 'before-customer-delete');
+    return { ...purgeCustomer(db, { customerId, userId: req.user!.id, ownerPin: body.ownerPin }), backupError };
   });
   r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
   r.get('/api/customers/:id/statement.xlsx', async (req, reply) => {

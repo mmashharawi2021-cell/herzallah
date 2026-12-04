@@ -62,7 +62,7 @@ export function listCustomers(db: DbLike, opts: { q?: string; includeInactive?: 
     SELECT c.id, c.code, c.name, c.name_normalized AS nameNormalized, c.phone, c.price_tier AS priceTier, c.credit_limit AS creditLimit,
       c.is_walk_in AS isWalkIn, c.active,
       COALESCE((SELECT SUM(debit - credit) FROM party_ledger l WHERE l.party_type = 'customer' AND l.party_id = c.id), 0) AS balance
-    FROM customers c ORDER BY c.is_walk_in DESC, c.name`);
+    FROM customers c WHERE c.deleted_at IS NULL ORDER BY c.is_walk_in DESC, c.name`);
   const q = opts.q?.trim();
   return rows
     .filter((r) => opts.includeInactive || r.active)
@@ -91,6 +91,7 @@ export function updateCustomer(
   db.transaction((tx) => {
     const c = tx.select().from(customers).where(eq(customers.id, id)).get();
     if (!c) throw new BusinessError('العميل غير موجود', 'customer.not_found');
+    if (c.deletedAt !== null) throw new BusinessError(`العميل «${c.name}» محذوف ولا يمكن تعديله`, 'customer.deleted');
     const creditLimit = input.creditLimit ?? c.creditLimit;
     const openingBalance = input.openingBalance ?? c.openingBalance;
     if (c.isWalkIn && (creditLimit > 0 || openingBalance !== 0)) throw new BusinessError('الزبون النقدي لا يملك حساباً آجلاً', 'customer.walk_in');
@@ -214,9 +215,9 @@ export function listSuppliers(db: DbLike, opts: { q?: string; includeInactive?: 
 export function getCustomer(db: DbLike, id: number) {
   const c = db.get<{ id: number; name: string; isWalkIn: number; active: number; [k: string]: unknown } | undefined>(sql`
     SELECT id, code, name, phone, address, price_tier AS priceTier, credit_limit AS creditLimit, opening_balance AS openingBalance,
-      opening_date AS openingDate, is_walk_in AS isWalkIn, active, notes FROM customers WHERE id = ${id}`);
+      opening_date AS openingDate, is_walk_in AS isWalkIn, active, notes, deleted_at AS deletedAt FROM customers WHERE id = ${id}`);
   if (!c) throw new BusinessError('العميل غير موجود', 'customer.not_found');
-  return { ...c, isWalkIn: !!c.isWalkIn, active: !!c.active };
+  return { ...c, isWalkIn: !!c.isWalkIn, active: !!c.active, deleted: c.deletedAt != null };
 }
 
 export function getSupplier(db: DbLike, id: number) {

@@ -1,0 +1,1 @@
+ALTER TABLE `customers` ADD `deleted_at` integer;

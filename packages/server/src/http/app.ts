@@ -274,8 +274,8 @@ export function buildApp(db: Db, opts: BuildAppOptions = {}): FastifyInstance {
 
     registerCatalogRoutes(r, db);
     registerCountRoutes(r, db);
-    registerPosRoutes(r, db);
-    registerPartiesRoutes(r, db);
+    registerPosRoutes(r, db, opts.backupManager);
+    registerPartiesRoutes(r, db, opts.backupManager);
     registerCashRoutes(r, db);
     registerReportRoutes(r, db);
     registerSettingsRoutes(r, db, opts.backupManager, opts.autoBackup, revokeUserTokens);

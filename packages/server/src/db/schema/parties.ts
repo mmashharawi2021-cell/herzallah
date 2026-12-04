@@ -20,6 +20,8 @@ export const customers = sqliteTable(
     active: bool('active', true),
     notes: text('notes'),
     createdAt: createdAt(),
+    /** «حذف العميل والاحتفاظ بحركاته»: hidden from every list and cannot buy; its documents stay (v1.5, migration 0006). */
+    deletedAt: integer('deleted_at'),
   },
   (t) => [
     index('customers_name_norm_idx').on(t.nameNormalized),

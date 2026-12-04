@@ -401,6 +401,119 @@ export async function exportPurchaseDocument(
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+const SHEKEL_FMT = '#,##0.00 "₪"';
+
+/**
+ * A sales invoice as an RTL Excel sheet, exactly as printed: lines, totals, payments, balances and returns.
+ * Built from SaleDetail only, which carries no cost / profit, so the same file is safe for the cashier.
+ */
+export async function exportSaleDocument(
+  d: import('./sales-admin').SaleDetail,
+  opts: { shopName: string; tierNames: Record<string, string>; returns: { number: number; createdAt: number; total: number; refundType: string }[] },
+): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = opts.shopName;
+  const ws = wb.addWorksheet('فاتورة مبيعات', { views: [{ rightToLeft: true }] });
+  const money = (a: number) => a / 100;
+  ws.columns = [{ width: 6 }, { width: 14 }, { width: 40 }, { width: 16 }, { width: 12 }, { width: 16 }, { width: 14 }, { width: 16 }];
+  ws.mergeCells('A1:H1');
+  ws.getCell('A1').value = opts.shopName;
+  ws.getCell('A1').font = { bold: true, size: 16, color: { argb: NAVY }, name: 'Cairo' };
+  ws.mergeCells('A2:H2');
+  ws.getCell('A2').value = `فاتورة مبيعات رقم ${d.number}${d.version > 1 ? ` (معدّلة — نسخة ${d.version})` : ''}${d.status === 'voided' ? ' — ملغاة' : ''}`;
+  ws.getCell('A2').font = { bold: true, size: 14, name: 'Cairo', color: d.status === 'voided' ? { argb: 'FFB91C1C' } : undefined };
+  const dmy = (iso: string | null) => (iso ? iso.split('-').reverse().join('/') : '—');
+  const meta: [string, string][] = [
+    ['العميل', d.customer.name], ['هاتف العميل', d.customer.phone ?? '—'], ['التاريخ', dmy(d.date)],
+    ['الشريحة', opts.tierNames[d.priceTier] ?? d.priceTier], ['المستخدم', d.user],
+  ];
+  meta.forEach(([k, v], i) => {
+    const row = ws.getRow(3 + i);
+    row.getCell(1).value = k;
+    row.getCell(1).font = { bold: true };
+    ws.mergeCells(3 + i, 1, 3 + i, 2);
+    ws.mergeCells(3 + i, 3, 3 + i, 4);
+    row.getCell(3).value = v;
+  });
+  const headerRow = 3 + meta.length + 1;
+  ws.getRow(headerRow).values = ['#', 'رمز الصنف', 'الصنف', 'الوحدة', 'الكمية', 'سعر الوحدة', 'الخصم', 'الإجمالي'];
+  styleHeaderRow(ws.getRow(headerRow));
+  ws.views = [{ rightToLeft: true, state: 'frozen', ySplit: headerRow }];
+  d.items.forEach((it, i) => {
+    const unit = `${it.unitName}${it.factor > 1 ? ` (${it.factor})` : ''}`;
+    const returned = it.returnedBase > 0 ? ` — مرتجع ${it.returnedBase / it.factor}` : '';
+    const row = ws.addRow([i + 1, it.productCode, it.productName + returned, unit, it.qty, money(it.unitPrice), money(it.discount), money(it.total)]);
+    [6, 7, 8].forEach((c) => (row.getCell(c).numFmt = SHEKEL_FMT));
+  });
+  ws.addRow([]);
+  const totals: [string, number][] = [
+    ['المجموع', d.subtotal], ['خصم الفاتورة', d.invoiceDiscount], ['الصافي', d.total], ['المدفوع', d.paid], ['على الحساب', d.onAccount],
+  ];
+  if (!d.customer.isWalkIn) totals.push(['الرصيد السابق', d.previousBalance], ['الرصيد بعد الفاتورة', d.currentBalance]);
+  for (const [label, value] of totals) {
+    const row = ws.addRow(['', '', '', '', '', '', label, money(value)]);
+    row.getCell(7).font = { bold: true };
+    row.getCell(8).numFmt = SHEKEL_FMT;
+    row.getCell(8).font = { bold: true };
+  }
+  if (d.payments.length) {
+    ws.addRow([]);
+    ws.addRow(['', '', 'الدفعات']).getCell(3).font = { bold: true };
+    for (const p of d.payments) {
+      const foreign = p.currency === 'ILS' ? '' : ` (${(p.amount / (p.currency === 'JOD' ? 1000 : 100)).toFixed(p.currency === 'JOD' ? 3 : 2)} ${p.currency})`;
+      const row = ws.addRow(['', '', `${p.method}${foreign}${p.reference ? ` — ${p.reference}` : ''}`, '', '', '', '', money(p.ilsAmount)]);
+      row.getCell(8).numFmt = SHEKEL_FMT;
+    }
+  }
+  if (opts.returns.length) {
+    ws.addRow([]);
+    ws.addRow(['', '', 'المرتجعات']).getCell(3).font = { bold: true };
+    for (const r of opts.returns) {
+      const row = ws.addRow(['', '', `مرتجع رقم ${r.number} — ${new Date(r.createdAt).toLocaleDateString('en-GB')} — ${r.refundType === 'account' ? 'على الحساب' : 'نقداً'}`, '', '', '', '', money(r.total)]);
+      row.getCell(8).numFmt = SHEKEL_FMT;
+    }
+  }
+  if (d.notes) ws.addRow(['', '', 'ملاحظات: ' + d.notes]);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+/** The sales list as filtered on the «المبيعات» screen. No cost / profit columns (the list has none). */
+export async function exportSalesList(
+  rows: import('./sales-admin').SaleListRow[],
+  opts: { shopName: string; title: string; tierNames: Record<string, string>; summary: ReturnType<typeof import('./sales-admin').salesSummary> },
+): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = opts.shopName;
+  const ws = wb.addWorksheet('المبيعات', { views: [{ rightToLeft: true }] });
+  const cols = ['رقم الفاتورة', 'التاريخ', 'الوقت', 'العميل', 'الشريحة', 'الصافي', 'المدفوع', 'على الحساب', 'المرتجعات', 'المستخدم', 'الحالة'];
+  ws.columns = [{ width: 14 }, { width: 13 }, { width: 10 }, { width: 32 }, { width: 14 }, { width: 15 }, { width: 15 }, { width: 15 }, { width: 14 }, { width: 14 }, { width: 12 }];
+  ws.mergeCells(1, 1, 1, cols.length);
+  ws.getCell('A1').value = `${opts.shopName} — ${opts.title}`;
+  ws.getCell('A1').font = { bold: true, size: 14, color: { argb: NAVY }, name: 'Cairo' };
+  ws.getRow(3).values = cols;
+  styleHeaderRow(ws.getRow(3));
+  for (const r of [...rows].reverse()) {
+    const t = new Date(r.postedAt);
+    const row = ws.addRow([
+      r.number + (r.version > 1 ? ` (${r.version})` : ''), r.date.split('-').reverse().join('/'),
+      `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`, r.customer, opts.tierNames[r.tier] ?? r.tier,
+      r.total / 100, r.paid / 100, r.onAccount / 100, r.returnsTotal / 100, r.user, r.status === 'voided' ? 'ملغاة' : 'مرحّلة',
+    ]);
+    [6, 7, 8, 9].forEach((c) => (row.getCell(c).numFmt = SHEKEL_FMT));
+    if (r.status === 'voided') row.font = { color: { argb: 'FF94A3B8' }, strike: true };
+  }
+  ws.views = [{ rightToLeft: true, state: 'frozen', ySplit: 3 }];
+  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: cols.length } };
+  ws.addRow([]);
+  const s = opts.summary;
+  for (const [label, value, isMoney] of [['عدد الفواتير المرحّلة', s.count, false], ['الملغاة', s.voided, false], ['إجمالي المبيعات', s.total, true], ['المدفوع', s.paid, true], ['الآجل', s.onAccount, true], ['المرتجعات', s.returnsTotal, true]] as const) {
+    const row = ws.addRow(['', '', '', label, '', isMoney ? value / 100 : value]);
+    row.font = { bold: true };
+    if (isMoney) row.getCell(6).numFmt = SHEKEL_FMT;
+  }
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 /** A count (جرد) as an RTL Excel sheet: every line with system / counted / difference and status; values for the owner. */
 export async function exportCountSession(view: import('./stock-counts').CountSessionView, role: 'owner' | 'cashier'): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();

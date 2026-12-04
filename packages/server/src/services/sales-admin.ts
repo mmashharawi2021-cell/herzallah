@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import type { Agorot, Currency } from '@herzallah/shared';
+import { normalizeArabic, type Agorot, type Currency } from '@herzallah/shared';
 import { auditLog, invoiceItemBatches, salesInvoiceItems, salesInvoices, type PriceTier } from '../db/schema';
 import { auditApprovals, authorize } from './authz';
 import { negativeBoxActions, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
@@ -73,22 +73,90 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
   };
 }
 
-export function listSales(db: DbLike, opts: { date?: string; q?: string; limit?: number }) {
-  const date = opts.date ?? today();
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
-  const from = new Date(y, m - 1, d).getTime();
-  const to = new Date(y, m - 1, d + 1).getTime();
+export interface SalesFilter {
+  /** Legacy (F7 dialog): one calendar day of posted_at. Ignored when `from` / `to` are given. */
+  date?: string;
+  /** Business-date range (the day the invoice was posted in), inclusive. */
+  from?: string;
+  to?: string;
+  /** Invoice number (exact, any date) or customer name (tokens, any order). */
+  q?: string;
+  /** Default: posted + voided (as before). */
+  status?: 'posted' | 'voided' | 'all';
+  paymentStatus?: 'all' | 'paid' | 'credit';
+  priceTier?: PriceTier;
+  userId?: number;
+  limit?: number;
+}
+
+export interface SaleListRow {
+  id: number; number: number; version: number; status: string; postedAt: number; date: string; customerId: number; customer: string;
+  tier: PriceTier; total: number; paid: number; onAccount: number; userId: number; user: string; returns: number; returnsTotal: number;
+}
+
+function salesWhere(opts: SalesFilter) {
   const q = opts.q?.trim();
   const num = q && /^\d+$/.test(q) ? Number(q) : null;
-  return db.all<{ id: number; number: number; version: number; status: string; postedAt: number; customer: string; tier: PriceTier; total: number; paid: number; onAccount: number; user: string; returns: number }>(sql`
-    SELECT i.id, i.number, i.version, i.status, i.posted_at AS postedAt, c.name AS customer, i.price_tier AS tier, i.total, i.paid,
-      i.on_account AS onAccount, u.name AS user,
-      (SELECT COUNT(*) FROM sales_returns r WHERE r.invoice_id = i.id) AS returns
-    FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN users u ON u.id = i.user_id
-    WHERE i.status IN ('posted', 'voided')
-      AND (${num} IS NOT NULL AND i.number = ${num} OR ${num} IS NULL AND i.posted_at >= ${from} AND i.posted_at < ${to}
-           AND (${q ?? null} IS NULL OR c.name_normalized LIKE '%' || ${q ?? ''} || '%'))
+  const conds = [sql`i.status IN ('posted', 'voided')`];
+  if (opts.status === 'posted' || opts.status === 'voided') conds.push(sql`i.status = ${opts.status}`);
+  if (num !== null) {
+    conds.push(sql`i.number = ${num}`);
+  } else {
+    if (opts.from || opts.to) {
+      // the business date of the day the invoice was posted in (a day left open past midnight keeps its date)
+      const bizDate = sql`COALESCE(s.business_date, date(i.posted_at / 1000, 'unixepoch', 'localtime'))`;
+      if (opts.from) conds.push(sql`${bizDate} >= ${opts.from}`);
+      if (opts.to) conds.push(sql`${bizDate} <= ${opts.to}`);
+    } else {
+      const [y, m, d] = (opts.date ?? today()).split('-').map(Number) as [number, number, number];
+      conds.push(sql`i.posted_at >= ${new Date(y, m - 1, d).getTime()} AND i.posted_at < ${new Date(y, m - 1, d + 1).getTime()}`);
+    }
+    for (const token of normalizeArabic(q ?? '').split(/\s+/).filter(Boolean)) {
+      conds.push(sql`c.name_normalized LIKE '%' || ${token} || '%'`);
+    }
+  }
+  if (opts.paymentStatus === 'paid') conds.push(sql`i.on_account <= 0`);
+  if (opts.paymentStatus === 'credit') conds.push(sql`i.on_account > 0`);
+  if (opts.priceTier) conds.push(sql`i.price_tier = ${opts.priceTier}`);
+  if (opts.userId) conds.push(sql`i.user_id = ${opts.userId}`);
+  return sql.join(conds, sql` AND `);
+}
+
+const SALES_FROM = sql`FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN users u ON u.id = i.user_id
+  LEFT JOIN cash_sessions s ON s.id = i.session_id`;
+
+export function listSales(db: DbLike, opts: SalesFilter): SaleListRow[] {
+  return db.all<SaleListRow>(sql`
+    SELECT i.id, i.number, i.version, i.status, i.posted_at AS postedAt,
+      COALESCE(s.business_date, date(i.posted_at / 1000, 'unixepoch', 'localtime')) AS date,
+      i.customer_id AS customerId, c.name AS customer, i.price_tier AS tier, i.total, i.paid,
+      i.on_account AS onAccount, i.user_id AS userId, u.name AS user,
+      (SELECT COUNT(*) FROM sales_returns r WHERE r.invoice_id = i.id) AS returns,
+      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id), 0) AS returnsTotal
+    ${SALES_FROM}
+    WHERE ${salesWhere(opts)}
     ORDER BY i.posted_at DESC, i.id DESC LIMIT ${opts.limit ?? 200}`);
+}
+
+/** Totals of the filtered invoices: posted ones only (a voided invoice moved nothing in the end). No cost, no profit. */
+export function salesSummary(db: DbLike, opts: SalesFilter) {
+  const r = db.get<{ count: number; voided: number; total: number | null; paid: number | null; onAccount: number | null; returnsTotal: number | null }>(sql`
+    SELECT SUM(CASE WHEN i.status = 'posted' THEN 1 ELSE 0 END) AS count,
+      SUM(CASE WHEN i.status = 'voided' THEN 1 ELSE 0 END) AS voided,
+      SUM(CASE WHEN i.status = 'posted' THEN i.total ELSE 0 END) AS total,
+      SUM(CASE WHEN i.status = 'posted' THEN i.paid ELSE 0 END) AS paid,
+      SUM(CASE WHEN i.status = 'posted' THEN i.on_account ELSE 0 END) AS onAccount,
+      SUM(CASE WHEN i.status = 'posted' THEN (SELECT COALESCE(SUM(r.total), 0) FROM sales_returns r WHERE r.invoice_id = i.id) ELSE 0 END) AS returnsTotal
+    ${SALES_FROM}
+    WHERE ${salesWhere(opts)}`);
+  return { count: r.count ?? 0, voided: r.voided ?? 0, total: r.total ?? 0, paid: r.paid ?? 0, onAccount: r.onAccount ?? 0, returnsTotal: r.returnsTotal ?? 0 };
+}
+
+/** Returns of one invoice (all versions share nothing: returns attach to the posted version). */
+export function invoiceReturns(db: DbLike, invoiceId: number) {
+  return db.all<{ id: number; number: number; createdAt: number; total: number; refundType: string; user: string }>(sql`
+    SELECT r.id, r.number, r.created_at AS createdAt, r.total, r.refund_type AS refundType, u.name AS user
+    FROM sales_returns r JOIN users u ON u.id = r.user_id WHERE r.invoice_id = ${invoiceId} ORDER BY r.id`);
 }
 
 /**

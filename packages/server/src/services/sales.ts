@@ -100,6 +100,7 @@ export function postSale(
     const session = requireOpenSession(tx);
     const customer = tx.select().from(customers).where(eq(customers.id, input.customerId)).get();
     if (!customer) throw new BusinessError('العميل غير موجود', 'customer.not_found');
+    if (customer.deletedAt !== null) throw new BusinessError(`العميل «${customer.name}» محذوف. لا يمكن البيع له.`, 'customer.deleted');
     // a deactivated customer buys nothing new; editing (reissuing) one of their old invoices stays possible
     if (!customer.active && !input.reissue) {
       throw new BusinessError(`العميل «${customer.name}» معطّل. أعد تفعيله من شاشة العملاء أولاً.`, 'customer.inactive');
