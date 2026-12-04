@@ -14,11 +14,13 @@ power, intermittent internet, ILS + occasional USD/JOD cash, wallets (بنك ف�
 Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI label: **سعر خاص**; reports still say جملة الجملة).
 Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
 
-**Current version: 1.4.0** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
+**Current version: 1.5.0** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
 fallback literal in `apps/web/src/lib/version.ts`). v1.3.0 = migrations 0002 + 0003, the audit fixes, document cancellation,
 automatic Supabase backup and the safeStorage passphrase (see Known open issues). v1.3.1 = small/scaled screens (window sized from
 the work area + «حجم الواجهة» zoom, sticky POS totals/buttons). v1.4.0 = stock count sessions (migrations 0004 + 0005), pricing margins, per-device auto backup,
-purchase documents and the 2026-12-03 audit phases 1–3 (see «Audit 2026-12-03»). Installer: `Herzallah-POS-Setup-1.4.0.exe`.
+purchase documents and the 2026-12-03 audit phases 1–3 (see «Audit 2026-12-03»). v1.5.0 = «المبيعات» tab (filters, summary, invoice
+Excel, permanent invoice delete), customer delete (keep documents / remove everything, migration 0006), skippable open/close-day dialogs
+(rule 10l). Installer: `Herzallah-POS-Setup-1.5.0.exe`.
 Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
 
 ## Monorepo map
@@ -50,7 +52,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 297 tests / 31 files (branch feat/v1.5, 2026-12-04)
+npm test                         # vitest run — 297 tests / 31 files (v1.5.0, 2026-12-04)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -136,7 +138,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     form fills untyped prices from cost × (1 + margin) and spreads a typed carton price to the piece by factor; typed values always win.
     Owner deposits / withdrawals work on every box (cash, wallet, bank); withdrawals still check the balance.
     Purchase invoices and purchase returns print / PDF / Excel exactly as entered (`purchaseHtml`, `exportPurchaseDocument`).
-10l. **v1.5 (branch `feat/v1.5-sales-customers-session`, not released)**: «المبيعات» tab (`screens/sales/SalesScreen.tsx`) over
+10l. **v1.5.0**: «المبيعات» tab (`screens/sales/SalesScreen.tsx`) over
     `GET /api/sales` (from/to business date, status, paymentStatus, priceTier, userId, q; legacy ?date&q unchanged) + `/api/sales/summary`,
     `/api/sales.xlsx`, `/api/sales/:id.xlsx` (built from SaleDetail: never cost/profit). **Permanent deletes** live in `services/doc-delete.ts`
     (owner + owner PIN via `requireOwnerPin` → `verifyOwnerPin`, local safety copy `safetyCopy` first, one transaction, audited):

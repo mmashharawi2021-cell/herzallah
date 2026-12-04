@@ -2,7 +2,7 @@
   "name": "herzallah-pos",
   "private": true,
   "type": "module",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "نظام محاسبة ونقاط بيع — حرز الله (عالم النظافة)",
   "workspaces": [
     "packages/*",

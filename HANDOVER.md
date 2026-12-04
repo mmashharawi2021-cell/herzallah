@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.4.0 (2026-12-03)
+# HANDOVER — Herzallah POS v1.5.0 (2026-12-04)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **285 tests pass across 30 test files and typecheck is clean (2026-12-03, v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **297 tests pass across 31 test files and typecheck is clean (2026-12-04, v1.5.0 = v1.4.0 + §6.14; v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -306,6 +306,22 @@ Worklist + decisions: `.claude/audit-todo.md`. Tests: `test/v141.test.ts` (phase
   no empty A4 logo box; «إضافة طريقة دفع» hidden from a cashier without the permission; similar-name warnings; exact purchase line totals;
   receipt void and purchase cash box-checked; reports by business date.
 - Visual check 2026-12-03 (headless Edge, 1093×544 at zoom 1.0 and 1366×680 = zoom 0.8): every confirm row visible, no horizontal overflow.
+
+### 6.14 Release v1.5.0 — sales screen, customer delete, skippable day dialogs (2026-12-04; installer `Herzallah-POS-Setup-1.5.0.exe`, built locally, not published yet)
+Tests: `test/v150.test.ts` (12). Rules: CLAUDE.md 10l.
+- «المبيعات» tab (`screens/sales/SalesScreen.tsx`, after «نقطة البيع»): open day by default; from/to `DateInput` + today / yesterday /
+  this week (Saturday) / this month; invoice number or name; status (posted default / voided / all), payment, tier, user filters;
+  summary (count, total, paid, credit — no cost); invoice dialog with lines, payments, returns and 80mm / A4 / PDF / WhatsApp / Excel,
+  owner edit (→ POS), void (`withBoxConfirm` / owner PIN), owner permanent delete (confirm + PIN; returns need a second confirmation).
+- Server: `GET /api/sales` filters (legacy ?date&q unchanged), `/api/sales/summary`, `/api/sales.xlsx`, `/api/sales/:id.xlsx`
+  (`exportSaleDocument`, built from SaleDetail — no cost for anyone), `services/doc-delete.ts` (`deleteInvoice`, `archiveCustomer`,
+  `purgeCustomer`): movements / ledger / cash rows removed, products + batches rebuilt, closed days keep their count (expected and
+  variance recomputed), local safety copy (`before-invoice-delete-*`, `before-customer-delete-*`, not rotated), audit_log summary.
+- Customers: «حذف العميل» (owner, not walk-in) → plain delete when unused, otherwise keep documents (migration 0006
+  `customers.deleted_at`: hidden from every list, `customer.deleted` on sale / edit) or remove everything (owner PIN;
+  `customer.has_clearing` while a clearing voucher exists).
+- SessionGate: «تجاهل مؤقتاً» + X on the open-day and stale-day dialogs (per login); bar under the header and in the POS sticky
+  footer with «فتح / إغلاق اليوم الآن»; a `session.none_open` answer reopens the dialog. Reports date fields widened (w-44).
 
 ## 7. Gotchas learned the hard way
 
