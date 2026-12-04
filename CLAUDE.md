@@ -39,7 +39,7 @@ packages/server/src
   http/server.ts        startServer(): 127.0.0.1:4317, BackupManager, onClose = exit backup + optional cloud sync + WAL truncate
   http/dev.ts           dev entry (data/demo.db, auto-seed)
   seed/                 defaults.ts (users, PINs 1234/1111, settings), demo.ts (seedDemo, idempotent), reset.ts (WIPE_ORDER), cli.ts
-packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions, 0005_stock_count_frozen (+ meta/_journal.json)
+packages/server/drizzle  forward-only SQL migrations: 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions, 0005_stock_count_frozen, 0006_customer_soft_delete (+ meta/_journal.json)
 packages/server/test     integration tests (temp DB + seedDemo + buildApp(db).inject)
 packages/shared/test     unit tests
 apps/web/src            React 19 + Vite 8 + Tailwind v4 + Radix Dialog + TanStack Query + lucide
@@ -50,7 +50,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 285 tests / 30 files (v1.4.0, 2026-12-03)
+npm test                         # vitest run — 297 tests / 31 files (branch feat/v1.5, 2026-12-04)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -136,6 +136,15 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     form fills untyped prices from cost × (1 + margin) and spreads a typed carton price to the piece by factor; typed values always win.
     Owner deposits / withdrawals work on every box (cash, wallet, bank); withdrawals still check the balance.
     Purchase invoices and purchase returns print / PDF / Excel exactly as entered (`purchaseHtml`, `exportPurchaseDocument`).
+10l. **v1.5 (branch `feat/v1.5-sales-customers-session`, not released)**: «المبيعات» tab (`screens/sales/SalesScreen.tsx`) over
+    `GET /api/sales` (from/to business date, status, paymentStatus, priceTier, userId, q; legacy ?date&q unchanged) + `/api/sales/summary`,
+    `/api/sales.xlsx`, `/api/sales/:id.xlsx` (built from SaleDetail: never cost/profit). **Permanent deletes** live in `services/doc-delete.ts`
+    (owner + owner PIN via `requireOwnerPin` → `verifyOwnerPin`, local safety copy `safetyCopy` first, one transaction, audited):
+    `POST /api/sales/:id/delete` (every version; returns only with `includeReturns`), customers `delete-preview` / `archive`
+    (`customers.deleted_at`, migration 0006: hidden from every list, `customer.deleted` on sale / edit) / `purge` (refused with
+    `customer.has_clearing`). Deleting removes stock movements / ledger / cash rows and rebuilds products and batches; a closed day keeps
+    its counted amount and gets expected + variance recomputed. SessionGate dialogs can be skipped («تجاهل مؤقتاً», per login); a bar
+    under the header (and in the POS footer) reopens them; a `session.none_open` API answer reopens them too (`lib/api.ts` event).
 11. **Crash safety**: POS draft autosave (`PUT /api/drafts`, 150 ms debounce, serialized promise chain in `usePos.ts`);
     purchase form autosave in `settings` key `purchase.form_draft.<userId>`. Owner approvals are never persisted in drafts.
 12. **Migrations are forward-only**; generate with drizzle-kit, may append custom SQL; restored older DBs are migrated on `openDb`.

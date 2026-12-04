@@ -19,7 +19,7 @@ packages/server/src
   services/*.ts            business logic (all money rules live here)
   http/*.ts                Fastify routes (app.ts builds the app; server.ts listens on 127.0.0.1:4317)
   seed/                    defaults.ts, demo-data.ts, demo.ts (seedDemo), reset.ts (clearDemoData), cli.ts
-packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions, 0005_stock_count_frozen (custom SQL may be appended)
+packages/server/drizzle    SQL migrations 0000_init, 0001_clearing_vouchers, 0002_purchase_return_item_link, 0003_expense_status, 0004_stock_count_sessions, 0005_stock_count_frozen, 0006_customer_soft_delete (custom SQL may be appended)
 packages/server/test       integration tests (temp DB + seedDemo + app.inject)
 apps/web/src               React UI (lib/, components/, screens/)
 apps/desktop               Electron main/preload, native printing/PDF, branded Windows packaging
@@ -92,7 +92,9 @@ DELETE /api/customers/:id · DELETE /api/suppliers/:id · DELETE /api/products/:
 GET  /api/purchases?supplierId&from&to · GET /api/purchases/:id · POST /api/purchases · POST /api/purchase-returns
 GET  /api/drafts/current · PUT /api/drafts · GET /api/drafts/held · GET|DELETE /api/drafts/:id
 POST /api/drafts/:id/hold · POST /api/drafts/:id/resume · POST /api/drafts/:id/post
-GET  /api/sales?date&q · GET /api/sales/by-number/:number · GET /api/sales/:id
+GET  /api/sales?date&q | from&to&status&paymentStatus&priceTier&userId&q · GET /api/sales/summary · GET /api/sales.xlsx · GET /api/sales/by-number/:number · GET /api/sales/:id[.xlsx|/returns]
+GET  /api/sales/:id/delete-preview · POST /api/sales/:id/delete {ownerPin, includeReturns}   (owner; permanent, v1.5)
+GET  /api/customers/:id/delete-preview · POST /api/customers/:id/archive {confirmBalance} · POST /api/customers/:id/purge {ownerPin, confirm: true}   (owner, v1.5)
 POST /api/sales/:id/void · POST /api/sales/:id/edit (owner)
 POST /api/returns · GET /api/returns?date · GET /api/returns/:id
 GET  /api/reports/:id?from&to[...] · GET /api/reports/:id.xlsx?from&to[...]

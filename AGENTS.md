@@ -8,7 +8,7 @@ Read this file first, then `HANDOVER.md` (full map + roadmap). The approved spec
 
 ```bash
 npm install                 # npm workspaces; Node 26
-npm test                    # vitest — 285 tests (30 files) must stay green; run from an uppercase C: cwd on Windows
+npm test                    # vitest — 297 tests (31 files) must stay green; run from an uppercase C: cwd on Windows
 npm run typecheck           # tsc for shared, server, web, desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server   # API on http://127.0.0.1:4317, DB = data/demo.db (auto-seeded)
