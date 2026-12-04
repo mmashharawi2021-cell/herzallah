@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, BookOpen, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
+import { BarChart3, BookOpen, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Receipt, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,7 @@ import { useAppVersion } from '@/lib/version';
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
   { key: 'pos', label: 'نقطة البيع', icon: ShoppingCart, ready: true },
+  { key: 'sales', label: 'المبيعات', icon: Receipt, ready: true },
   { key: 'products', label: 'الأصناف', icon: Package, ready: true },
   { key: 'purchases', label: 'المشتريات', icon: Boxes, ready: true, ownerOnly: true },
   { key: 'customers', label: 'العملاء', icon: Users, ready: true },

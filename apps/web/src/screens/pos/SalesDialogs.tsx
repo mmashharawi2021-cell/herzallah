@@ -20,7 +20,7 @@ import { ProductPicker } from '../products/ProductPicker';
 type Approve = (actions: string[]) => Promise<string | null>;
 
 /** Runs an API call; on 403 owner_required asks for the owner PIN and retries once with it. */
-async function withApproval<T>(approve: Approve, run: (pin?: string) => Promise<T>): Promise<T | null> {
+export async function withApproval<T>(approve: Approve, run: (pin?: string) => Promise<T>): Promise<T | null> {
   try {
     return await run();
   } catch (e) {

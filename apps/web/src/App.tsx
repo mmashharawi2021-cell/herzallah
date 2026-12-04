@@ -13,6 +13,7 @@ const PurchasesScreen = lazy(() => import('@/screens/purchases/PurchasesScreen')
 const CashScreen = lazy(() => import('@/screens/cash/CashScreen').then((m) => ({ default: m.CashScreen })));
 const ProductsScreen = lazy(() => import('@/screens/products/ProductsScreen').then((m) => ({ default: m.ProductsScreen })));
 const ReportsScreen = lazy(() => import('@/screens/reports/ReportsScreen').then((m) => ({ default: m.ReportsScreen })));
+const SalesScreen = lazy(() => import('@/screens/sales/SalesScreen').then((m) => ({ default: m.SalesScreen })));
 const SettingsScreen = lazy(() => import('@/screens/settings/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
 
 function ScreenFallback() {
@@ -42,6 +43,7 @@ export function App() {
         <Suspense fallback={<ScreenFallback />}>
           {screen === 'dashboard' && <DashboardScreen />}
           {screen === 'pos' && <PosScreen />}
+          {screen === 'sales' && <SalesScreen onNavigate={setScreen} />}
           {screen === 'products' && <ProductsScreen />}
           {screen === 'customers' && <PartiesScreen key="customers" kind="customer" />}
           {screen === 'suppliers' && <PartiesScreen key="suppliers" kind="supplier" />}
