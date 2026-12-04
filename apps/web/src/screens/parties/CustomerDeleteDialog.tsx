@@ -94,7 +94,7 @@ export function CustomerDeleteDialog({ customerId, onClose, onDeleted }: { custo
                 <p className="mt-1 ps-7 text-base text-muted">يختفي العميل من قوائم العملاء نهائياً ولا يمكن البيع له. تبقى فواتيره وسنداته وتقارير الأرباح والمخزون والصناديق كما هي، ويظهر اسمه في المستندات القديمة.</p>
                 {choice === 'keep' && p.balance !== 0 && (
                   <div className="mt-2 ms-7 rounded-xl bg-warn-bg px-3 py-2 text-base font-bold text-warn">
-                    <div className="flex items-center gap-2"><AlertTriangle className="size-5 shrink-0" /> للعميل رصيد <span className="num">{shekel(p.balance)}</span>. سيبقى هذا الرصيد في التقارير (أعمار الديون، الذمم) ولن تستطيع استلام سند قبض منه بعد الحذف.</div>
+                    <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 size-5 shrink-0" /><span>للعميل رصيد <span className="num">{shekel(p.balance)}</span>. سيبقى هذا الرصيد في التقارير (أعمار الديون، الذمم) ولن تستطيع استلام سند قبض منه بعد الحذف.</span></div>
                     <label className="mt-2 flex items-center gap-2"><input type="checkbox" className="size-5" checked={ackBalance} onChange={(e) => setAckBalance(e.target.checked)} /> فهمت، احذفه مع بقاء الرصيد</label>
                   </div>
                 )}

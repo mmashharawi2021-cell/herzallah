@@ -288,10 +288,6 @@ export function PosScreen() {
 
   return (
     <div className="space-y-3">
-      {/* day skipped at the gate: selling needs an open day (the server refuses anyway) — one click back to its dialog */}
-      {gate.attention && (
-        <SessionBanner attention={gate.attention} businessDate={gate.businessDate} onOpen={gate.reopen} className="static mx-0 mt-0 mb-0 rounded-xl border px-4 py-3 text-lg" />
-      )}
       {/* header (approved template: 4 columns) */}
       <section className="rounded-xl border border-border bg-surface p-3">
         <div className="grid grid-cols-4 gap-3">
@@ -528,6 +524,10 @@ export function PosScreen() {
 
       {/* totals + buttons: same approved layout, kept on screen (sticky) so paying never needs scrolling */}
       <div ref={footerRef} className="sticky bottom-0 z-20 -mx-1 space-y-3 bg-canvas px-1 pb-3 pt-2 shadow-[0_-12px_16px_-16px_rgb(0_0_0/0.45)] short:space-y-2 short:pb-2 short:pt-1.5">
+        {/* day skipped at the gate: selling needs an open day (the server refuses anyway); in the sticky footer so it is always in view */}
+        {gate.attention && (
+          <SessionBanner attention={gate.attention} businessDate={gate.businessDate} onOpen={gate.reopen} className="static mx-0 mt-0 mb-0 rounded-xl border px-4 py-2 short:py-1.5" />
+        )}
       {/* totals (approved template: 1fr / 1.1fr) */}
       <section className="grid grid-cols-[1fr_1.1fr] gap-3 short:gap-2">
         <div className="rounded-xl border border-border bg-surface p-3 text-lg font-semibold short:px-3 short:py-1.5 short:text-base">

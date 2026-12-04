@@ -156,7 +156,7 @@ export function SalesScreen({ onNavigate }: { onNavigate: (s: ScreenKey) => void
                     {r.returns > 0 && <Badge tone="warn">مرتجع</Badge>}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-2 py-2"><span className="num">{dateText(r.date)}</span> <span className="num text-sm text-muted">{timeText(r.postedAt)}</span></td>
+                <td className="whitespace-nowrap px-2 py-2"><span className="num">{dateText(r.date)}</span><span className="num ms-1.5 text-sm text-muted">{timeText(r.postedAt)}</span></td>
                 <td className="px-2 py-2 font-bold">{r.customer}</td>
                 <td className="px-2 py-2">{tiers[r.tier]}</td>
                 <td className="px-2 py-2"><span className="num font-extrabold">{shekel(r.total)}</span></td>
@@ -273,7 +273,7 @@ function SaleDetailDialog({ id, isOwner, onClose, onEdited, onDeleted }: { id: n
         <>
           <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1 rounded-xl bg-canvas px-4 py-2 text-base">
             <span>العميل: <b>{d.customer.name}</b></span>
-            <span>التاريخ: <b className="num">{d.date ? dateText(d.date) : '—'}</b>{d.postedAt && <span className="num text-muted"> {timeText(d.postedAt)}</span>}</span>
+            <span>التاريخ: <b className="num">{d.date ? dateText(d.date) : '—'}</b>{d.postedAt && <span className="num ms-1.5 text-muted">{timeText(d.postedAt)}</span>}</span>
             <span>الشريحة: <b>{tiers[d.priceTier]}</b></span>
             <span>المستخدم: <b>{d.user}</b></span>
           </div>
