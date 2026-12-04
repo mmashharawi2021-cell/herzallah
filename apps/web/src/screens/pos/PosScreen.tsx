@@ -11,6 +11,7 @@ import { CustomerDialog, HeldDialog, PaymentDialog, useConfirm, type PaymentLine
 import { InvoicesDialog, ReturnDialog } from './SalesDialogs';
 import { fetchShop } from '@/lib/shop';
 import { lineTotal, lineUnit, TIERS, usePos } from './usePos';
+import { SessionBanner, useSessionGate } from '../SessionGate';
 
 type Modal = null | 'customer' | 'pay' | 'payPrint' | 'held' | 'return' | 'invoices';
 
@@ -46,6 +47,7 @@ export function PosScreen() {
   const pos = usePos(request);
   const { state } = pos;
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
+  const gate = useSessionGate();
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const quickPicks = useQuery({ queryKey: ['quick-picks'], queryFn: () => api<QuickPickItem[]>('/api/pos/quick-picks') });
   // collapsed by default on short screens so the cart stays in view; the cashier's choice is remembered on this computer
@@ -286,6 +288,10 @@ export function PosScreen() {
 
   return (
     <div className="space-y-3">
+      {/* day skipped at the gate: selling needs an open day (the server refuses anyway) — one click back to its dialog */}
+      {gate.attention && (
+        <SessionBanner attention={gate.attention} businessDate={gate.businessDate} onOpen={gate.reopen} className="static mx-0 mt-0 mb-0 rounded-xl border px-4 py-3 text-lg" />
+      )}
       {/* header (approved template: 4 columns) */}
       <section className="rounded-xl border border-border bg-surface p-3">
         <div className="grid grid-cols-4 gap-3">

@@ -65,6 +65,8 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
       setToken(null);
       onUnauthorized();
     }
+    // an operation that needs an open day: the open-day dialog comes back even if it was skipped (SessionGate)
+    if (e.code === 'session.none_open' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('herzallah:session-required'));
     throw new ApiError(res.status, e.code ?? 'unknown', e.message ?? 'حدث خطأ', e.actions ?? []);
   }
   return data as T;

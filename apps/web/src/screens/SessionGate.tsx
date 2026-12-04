@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Check, Copy, DoorOpen, Image as ImageIcon, Lock } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { AlertTriangle, Check, Clock, Copy, DoorOpen, Image as ImageIcon, Lock } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { formatForeign, parseForeign } from '@herzallah/shared';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -38,7 +38,7 @@ function AmountRow({ label, currency, value, onChange, extra, invalid }: { label
 }
 
 /** Mandatory "open day" dialog (spec §11): floats per box, pre-filled from the last close. */
-function OpenDayDialog({ onDone }: { onDone: () => void }) {
+function OpenDayDialog({ onDone, onSkip }: { onDone: () => void; onSkip?: () => void }) {
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const suggested = useQuery({ queryKey: ['suggested-floats'], queryFn: () => api<{ methodId: number; amount: number | null }[]>('/api/session/suggested-floats') });
   const boxes = useMemo(() => (methods.data ?? []).filter((m) => m.kind !== 'credit'), [methods.data]);
@@ -65,7 +65,7 @@ function OpenDayDialog({ onDone }: { onDone: () => void }) {
   });
 
   return (
-    <Dialog open dismissable={false} title={<span className="flex items-center gap-2"><DoorOpen className="size-7" /> فتح اليوم</span>} description="أدخل المبلغ الموجود في كل صندوق قبل بدء البيع. الصناديق الفارغة اتركها صفراً.">
+    <Dialog open dismissable={!!onSkip} onOpenChange={(o) => !o && onSkip?.()} title={<span className="flex items-center gap-2"><DoorOpen className="size-7" /> فتح اليوم</span>} description="أدخل المبلغ الموجود في كل صندوق قبل بدء البيع. الصناديق الفارغة اتركها صفراً.">
       <div className="mb-2">
         {boxes.map((b) => (
           <AmountRow key={b.id} label={b.name} currency={b.currency} value={values[b.id] ?? ''} invalid={parseAmount(values[b.id] ?? '', b.currency) === null} onChange={(v) => setValues((s) => ({ ...s, [b.id]: v }))} />
@@ -74,16 +74,19 @@ function OpenDayDialog({ onDone }: { onDone: () => void }) {
       {/* the confirm button stays on screen (1093 × 544): the box list scrolls above it */}
       <DialogActions>
         <div className="mb-2 empty:hidden"><ErrorText>{error ?? (invalid ? 'يوجد مبلغ غير صالح' : undefined)}</ErrorText></div>
-        <Button size="lg" className="w-full short:h-12" disabled={invalid || open.isPending || boxes.length === 0} onClick={() => open.mutate()}>
-          <DoorOpen className="size-6" /> فتح اليوم وبدء العمل
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button size="lg" className="min-w-0 flex-1 short:h-12" disabled={invalid || open.isPending || boxes.length === 0} onClick={() => open.mutate()}>
+            <DoorOpen className="size-6" /> فتح اليوم وبدء العمل
+          </Button>
+          {onSkip && <SkipButton onClick={onSkip} />}
+        </div>
       </DialogActions>
     </Dialog>
   );
 }
 
 /** Close-day dialog shared by the cash screen, header and stale-day gate. */
-export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: SessionState; mandatory?: boolean; onDone: () => void; onCancel?: () => void }) {
+export function CloseDayDialog({ state, mandatory, onDone, onCancel, onSkip }: { state: SessionState; mandatory?: boolean; onDone: () => void; onCancel?: () => void; onSkip?: () => void }) {
   const { user } = useAuth();
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/api/dashboard') });
@@ -156,8 +159,8 @@ export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: 
   return (
     <Dialog
       open
-      dismissable={!mandatory}
-      onOpenChange={(o) => !o && onCancel?.()}
+      dismissable={!mandatory || !!onSkip}
+      onOpenChange={(o) => !o && (mandatory ? onSkip?.() : onCancel?.())}
       title={<span className="flex items-center gap-2"><Lock className="size-7" /> إغلاق يوم {state.session ? dateText(state.session.businessDate) : ''}</span>}
       description="عُدّ المبلغ الفعلي في كل صندوق وأدخله. سيظهر العجز أو الزيادة تلقائياً."
       className="w-[min(760px,calc(100vw-32px))]"
@@ -212,33 +215,91 @@ export function CloseDayDialog({ state, mandatory, onDone, onCancel }: { state: 
             <Copy className="size-4" /> نسخ النص
           </Button>
         </div>
-        <Button size="lg" className="min-w-44" disabled={!ready || close.isPending} onClick={() => close.mutate()}>
-          <Lock className="size-6" /> إغلاق اليوم
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {mandatory && onSkip && <SkipButton onClick={onSkip} />}
+          <Button size="lg" className="min-w-44" disabled={!ready || close.isPending} onClick={() => close.mutate()}>
+            <Lock className="size-6" /> إغلاق اليوم
+          </Button>
+        </div>
       </div>
       </div>
     </Dialog>
   );
 }
 
-/** Blocks the app until a day is open; forces closing a stale day first. */
-export function SessionGate({ children }: { children: ReactNode }) {
+function SkipButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button size="lg" variant="outline" className="short:h-12" onClick={onClick} title="تصفح الشاشات الآن، وافتح أو أغلق اليوم لاحقاً من الشريط العلوي">
+      <Clock className="size-5" /> تجاهل مؤقتاً
+    </Button>
+  );
+}
+
+type Attention = 'open' | 'stale' | null;
+const GateCtx = createContext<{ attention: Attention; businessDate: string | null; reopen: () => void }>({ attention: null, businessDate: null, reopen: () => {} });
+
+/** What the day needs (no open day / a stale day to close) and the one-click way back to its dialog. */
+export function useSessionGate() {
+  return useContext(GateCtx);
+}
+
+/** Fired by `lib/api.ts` when the server answers `session.none_open`: the open-day dialog comes back by itself. */
+export const SESSION_REQUIRED_EVENT = 'herzallah:session-required';
+
+/**
+ * Asks to open the day (or close a stale one) — the user may skip it for this login to browse reports, products, customers,
+ * purchases, settings. While skipped, a non-blocking bar under the header says what is missing with a button that reopens
+ * the dialog; the server still refuses every operation that needs an open day (requireOpenSession), and such a refusal
+ * reopens the dialog too. Logging out and in again starts with the dialog (the gate remounts).
+ */
+export function SessionGate({ children, hideBanner }: { children: ReactNode; hideBanner?: boolean }) {
   const qc = useQueryClient();
   const session = useQuery({ queryKey: ['session'], queryFn: () => api<SessionState>('/api/session'), refetchInterval: 60_000 });
+  const [skipped, setSkipped] = useState<Attention>(null);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['session'] });
     void qc.invalidateQueries({ queryKey: ['dashboard'] });
     void qc.invalidateQueries({ queryKey: ['suggested-floats'] });
   };
+  const s = session.data;
+  const attention: Attention = !s ? null : !s.session ? 'open' : s.stale ? 'stale' : null;
+  const reopen = useCallback(() => {
+    setSkipped(null);
+    void qc.invalidateQueries({ queryKey: ['session'] });
+  }, [qc]);
+  useEffect(() => {
+    window.addEventListener(SESSION_REQUIRED_EVENT, reopen);
+    return () => window.removeEventListener(SESSION_REQUIRED_EVENT, reopen);
+  }, [reopen]);
+  const ctx = useMemo(() => ({ attention, businessDate: s?.session?.businessDate ?? null, reopen }), [attention, s?.session?.businessDate, reopen]);
 
   if (session.isLoading) return <div className="grid min-h-[60vh] place-items-center text-xl text-muted">جارٍ التحميل…</div>;
   if (session.isError) return <div className="p-8"><ErrorText>تعذر قراءة حالة اليوم من الخادم المحلي.</ErrorText></div>;
-  const s = session.data!;
+  // a skip only covers the situation that was skipped (opening a day, then finding it stale later, asks again)
+  const showDialog = attention !== null && skipped !== attention;
   return (
-    <>
+    <GateCtx.Provider value={ctx}>
+      {attention && !showDialog && !hideBanner && <SessionBanner attention={attention} businessDate={ctx.businessDate} onOpen={reopen} />}
       {children}
-      {!s.session && <OpenDayDialog onDone={refresh} />}
-      {s.session && s.stale && <CloseDayDialog state={s} mandatory onDone={refresh} />}
-    </>
+      {showDialog && attention === 'open' && <OpenDayDialog onDone={refresh} onSkip={() => setSkipped('open')} />}
+      {showDialog && attention === 'stale' && <CloseDayDialog state={s!} mandatory onDone={refresh} onSkip={() => setSkipped('stale')} />}
+    </GateCtx.Provider>
+  );
+}
+
+/** The non-blocking reminder (under the sticky header, or inline on the POS screen). */
+export function SessionBanner({ attention, businessDate, onOpen, className }: { attention: 'open' | 'stale'; businessDate: string | null; onOpen: () => void; className?: string }) {
+  return (
+    <div role="status" className={cn('sticky z-20 -mx-5 -mt-5 mb-4 flex flex-wrap items-center gap-3 border-b border-warn/40 bg-warn-bg px-5 py-2 text-base font-bold text-warn', className)} style={{ top: 'var(--header-h)' }}>
+      <AlertTriangle className="size-5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        {attention === 'open'
+          ? 'اليوم غير مفتوح: يمكنك تصفح الشاشات، لكن البيع والقبض والصرف وكل عملية على الصندوق تحتاج فتح اليوم.'
+          : <>يوم <span className="num">{businessDate ? dateText(businessDate) : ''}</span> لم يُغلق بعد. أغلقه بالعدّ قبل بدء يوم جديد.</>}
+      </span>
+      <Button size="md" onClick={onOpen}>
+        {attention === 'open' ? <><DoorOpen className="size-5" /> فتح اليوم الآن</> : <><Lock className="size-5" /> إغلاق اليوم الآن</>}
+      </Button>
+    </div>
   );
 }

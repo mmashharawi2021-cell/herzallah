@@ -39,7 +39,7 @@ export function App() {
   if (!user) return <LoginScreen theme={theme} onToggleTheme={toggle} />;
   return (
     <AppShell theme={theme} onToggleTheme={toggle} screen={screen} onNavigate={setScreen}>
-      <SessionGate>
+      <SessionGate hideBanner={screen === 'pos'}>
         <Suspense fallback={<ScreenFallback />}>
           {screen === 'dashboard' && <DashboardScreen />}
           {screen === 'pos' && <PosScreen />}
