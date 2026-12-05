@@ -30,3 +30,6 @@ Thumbs.db
 
 # local audit worklist (kept out of git)
 .claude/audit-todo.md
+
+# local Claude Code permissions (per machine, never committed)
+.claude/settings.local.json
