@@ -84,10 +84,12 @@ function configureUpdater() {
  * so JavaScript is off; it may not open windows or navigate anywhere.
  */
 function renderWindow(html: string) {
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, javascript: false } });
+  // zoomFactor 1: print and PDF never follow «حجم الواجهة» (the main window's zoom is set on its own webContents)
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, javascript: false, zoomFactor: 1 } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
-  return { win, loaded: win.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`) };
+  const loaded = win.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`).then(() => { win.webContents.setZoomFactor(1); });
+  return { win, loaded };
 }
 
 function printPageSize(pageSize: '80mm' | 'A4'): WebContentsPrintOptions['pageSize'] {
@@ -128,6 +130,16 @@ function guardNavigation(win: BrowserWindow, appUrl: string) {
 // ---------------------------------------------------------------- interface size («حجم الواجهة»)
 // Per computer (userData), not per shop database: the same data may be opened on a big and a small screen.
 const uiSettingsFile = () => path.join(app.getPath('userData'), 'ui-settings.json');
+/** Saved choice (read from disk once) and the slider's live preview while it is dragged (never written until released). */
+let savedZoom: UiZoomPreference | null = null;
+let previewZoom: UiZoomPreference | null = null;
+let lastZoomSent = '';
+
+function currentZoomPreference(): UiZoomPreference {
+  if (previewZoom !== null) return previewZoom;
+  savedZoom ??= readZoomPreference();
+  return savedZoom;
+}
 
 function readZoomPreference(): UiZoomPreference {
   try {
@@ -139,6 +151,7 @@ function readZoomPreference(): UiZoomPreference {
 }
 
 function saveZoomPreference(zoom: UiZoomPreference) {
+  savedZoom = zoom;
   const file = uiSettingsFile();
   fs.writeFileSync(`${file}.tmp`, JSON.stringify({ zoom }));
   fs.renameSync(`${file}.tmp`, file);
@@ -149,12 +162,32 @@ function zoomFactorFor(win: BrowserWindow) {
   const { workAreaSize } = screen.getDisplayMatching(win.getBounds());
   const [outerW, outerH] = win.getSize();
   const [innerW, innerH] = win.getContentSize();
-  return uiZoomFor({ width: workAreaSize.width - (outerW! - innerW!), height: workAreaSize.height - (outerH! - innerH!) }, readZoomPreference());
+  return uiZoomFor({ width: workAreaSize.width - (outerW! - innerW!), height: workAreaSize.height - (outerH! - innerH!) }, currentZoomPreference());
 }
 
+function zoomState(win: BrowserWindow | null) {
+  return { preference: currentZoomPreference(), factor: win && !win.isDestroyed() ? zoomFactorFor(win) : 1 };
+}
+
+/** Sets the factor and tells the page when it changed (header button and Settings show the live %). */
 function applyZoom(win: BrowserWindow | null) {
-  if (!win || win.isDestroyed()) return;
-  win.webContents.setZoomFactor(zoomFactorFor(win));
+  if (!win || win.isDestroyed()) return zoomState(win);
+  const state = zoomState(win);
+  win.webContents.setZoomFactor(state.factor);
+  const key = `${state.preference}|${state.factor}`;
+  if (key !== lastZoomSent) {
+    lastZoomSent = key;
+    win.webContents.send('ui:zoom', state);
+  }
+  return state;
+}
+
+/** A preview still showing when the window closes (slider grabbed, app closed) is kept. */
+function flushZoomPreview() {
+  if (previewZoom === null) return;
+  const zoom = previewZoom;
+  previewZoom = null;
+  if (zoom !== savedZoom) { try { saveZoomPreference(zoom); } catch { /* the size is cosmetic: never block closing */ } }
 }
 
 /** Defence in depth: the app needs no camera, microphone, location, notifications…; only clipboard writes (WhatsApp card, copy buttons). */
@@ -169,12 +202,19 @@ function registerIpc() {
     // only our own window (its preload) receives the secret
     event.returnValue = mainWindow && event.sender === mainWindow.webContents ? launchToken : null;
   });
-  ipcMain.handle('ui:get-zoom', () => ({ preference: readZoomPreference(), factor: mainWindow ? zoomFactorFor(mainWindow) : 1 }));
+  ipcMain.handle('ui:get-zoom', () => zoomState(mainWindow));
+  // while the slider is dragged: apply at once, write nothing (the old shop laptop's disk is slow)
+  ipcMain.handle('ui:preview-zoom', (_event, preference: unknown) => {
+    if (!isUiZoomPreference(preference)) throw new Error('حجم الواجهة غير صالح');
+    previewZoom = preference;
+    return applyZoom(mainWindow);
+  });
+  // released / a button: save once, then apply
   ipcMain.handle('ui:set-zoom', (_event, preference: unknown) => {
     if (!isUiZoomPreference(preference)) throw new Error('حجم الواجهة غير صالح');
-    saveZoomPreference(preference);
-    applyZoom(mainWindow);
-    return { preference, factor: mainWindow ? zoomFactorFor(mainWindow) : 1 };
+    previewZoom = null;
+    if (preference !== savedZoom) saveZoomPreference(preference);
+    return applyZoom(mainWindow);
   });
   ipcMain.handle('external:open', async (_event, url: string) => {
     const parsed = new URL(url);
@@ -279,15 +319,17 @@ async function createWindow() {
   });
   const win = mainWindow;
   win.once('ready-to-show', () => { win.maximize(); win.show(); }); // full screen, without a flash of the small size
-  win.webContents.on('did-finish-load', () => applyZoom(win));
+  win.webContents.on('did-finish-load', () => { lastZoomSent = ''; applyZoom(win); });
   // keep the chosen size: Ctrl + / − / 0 and Ctrl + wheel would otherwise zoom the page by accident
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.control && ['0', '=', '+', '-', '_'].includes(input.key)) event.preventDefault();
   });
+  void win.webContents.setVisualZoomLevelLimits(1, 1); // no pinch zoom on a touchpad / touch screen either
   win.webContents.on('zoom-changed', () => setImmediate(() => applyZoom(win)));
   const onDisplayChange = () => applyZoom(win);
   screen.on('display-metrics-changed', onDisplayChange);
   win.on('moved', onDisplayChange);
+  win.on('close', flushZoomPreview);
   win.on('closed', () => screen.removeListener('display-metrics-changed', onDisplayChange));
   const indexFile = path.join(__dirname, '../web/index.html');
   guardNavigation(mainWindow, devUrl ?? pathToFileURL(indexFile).toString());

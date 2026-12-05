@@ -7,7 +7,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   launchToken,
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   getUiZoom: () => ipcRenderer.invoke('ui:get-zoom'),
-  setUiZoom: (preference: 'auto' | 0.9 | 1 | 1.1) => ipcRenderer.invoke('ui:set-zoom', preference),
+  // 'auto' or a fixed size 0.60–1.20 (checked again in main)
+  setUiZoom: (preference: 'auto' | number) => ipcRenderer.invoke('ui:set-zoom', preference),
+  previewUiZoom: (preference: 'auto' | number) => ipcRenderer.invoke('ui:preview-zoom', preference),
+  onUiZoom: (listener: (state: unknown) => void) => {
+    const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+    ipcRenderer.on('ui:zoom', handler);
+    return () => ipcRenderer.removeListener('ui:zoom', handler);
+  },
   getPrinters: () => ipcRenderer.invoke('printers:list'),
   printHtml: (input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }) => ipcRenderer.invoke('print:html', input),
   savePdf: (input: { html: string; defaultFilename: string }) => ipcRenderer.invoke('pdf:save', input),

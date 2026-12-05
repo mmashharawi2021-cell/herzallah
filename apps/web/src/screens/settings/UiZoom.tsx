@@ -1,9 +1,11 @@
 import { Monitor } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { ZoomSlider } from '@/components/ZoomControl';
 import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/format';
+import { useUiZoom } from '@/lib/ui-zoom';
 
-type Preference = 'auto' | 0.9 | 1 | 1.1;
+type Preference = 'auto' | number;
 const CHOICES: { value: Preference; label: string; hint: string }[] = [
   { value: 'auto', label: 'تلقائي (مُستحسن)', hint: 'يناسب حجم الشاشة وتكبير ويندوز' },
   { value: 0.9, label: 'أصغر', hint: '90%' },
@@ -14,17 +16,16 @@ const CHOICES: { value: Preference; label: string; hint: string }[] = [
 /**
  * «حجم الواجهة» — desktop only, saved on this computer (not in the shop database). Automatic shrinks the page on
  * small or zoomed screens (e.g. a 1366 × 768 laptop with Windows at 125 %) so everything fits, never below 80 %.
+ * The slider (60 % – 120 %) shares its state with the header button (`useUiZoom`): a change in one shows in the other.
  */
 export function UiZoomSection() {
-  const api = window.electronAPI;
-  const [state, setState] = useState<{ preference: Preference; factor: number } | null>(null);
+  const { supported, state, commit } = useUiZoom();
   const [error, setError] = useState<string>();
-  useEffect(() => { void api?.getUiZoom?.().then(setState).catch(() => undefined); }, [api]);
-  if (!api?.getUiZoom || !api.setUiZoom) return null;
+  if (!supported) return null;
 
   const choose = async (preference: Preference) => {
     setError(undefined);
-    try { setState(await api.setUiZoom!(preference)); } catch { setError('تعذر تغيير حجم الواجهة'); }
+    try { await commit(preference); } catch { setError('تعذر تغيير حجم الواجهة'); }
   };
 
   return (
@@ -48,6 +49,10 @@ export function UiZoomSection() {
         })}
       </div>
       {error && <p role="alert" className="mt-3 font-bold text-danger">{error}</p>}
+      <div className="mt-4 rounded-xl border-2 border-border p-4">
+        <p className="mb-3 text-muted">أو اختر نسبة أدق بشريط السحب (من <span className="num">60%</span> إلى <span className="num">120%</span>). ويفتح الشريط نفسه من زر الشاشة في الشريط العلوي من أي شاشة.</p>
+        <ZoomSlider className="max-w-xl" />
+      </div>
     </Card>
   );
 }

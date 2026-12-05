@@ -11,6 +11,7 @@ import { HeaderNav } from './HeaderNav';
 import { AboutDialog } from '@/components/AboutDialog';
 import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
 import { SETTINGS_TAB_KEY, SyncStatusIndicator } from '@/components/SyncStatusIndicator';
+import { ZoomMenuButton } from '@/components/ZoomControl';
 import { fetchShop } from '@/lib/shop';
 import { useAppVersion } from '@/lib/version';
 
@@ -68,6 +69,7 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
           <span className="hidden whitespace-nowrap px-1 text-base font-semibold text-white/90 xl:inline" title={`${weekday()} ${todayText()}`}>
             <span className="hidden 2xl:inline">{weekday()} </span><span className="num">{todayText()}</span>
           </span>
+          <ZoomMenuButton />
           <SyncStatusIndicator isOwner={user?.role === 'owner'} onOpenRestore={() => {
             try { sessionStorage.setItem(SETTINGS_TAB_KEY, 'backup'); } catch { /* storage unavailable */ }
             onNavigate('settings');
