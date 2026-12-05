@@ -52,7 +52,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 297 tests / 31 files (v1.5.0, 2026-12-04)
+npm test                         # vitest run — 312 tests / 32 files (branch fix/v1.5.1, 2026-12-05)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -154,7 +154,10 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 13. **Offline-first**: no runtime network dependency except optional Supabase backup sync and the GitHub updater (both must fail soft).
 13b. **Small screens** (v1.3.1): the shop laptop is 1366 × 768, possibly at 125 % Windows scaling (~1093 × 575 DIPs). `main.ts` sizes the
     window from `screen` work area, opens it maximized, min 960 × 560; `uiZoomFor` (`packages/shared/src/ui-zoom.ts`) sets the page zoom
-    (auto ≥ 80 %, or the owner's fixed 90/100/110 % in `userData/ui-settings.json`, IPC `ui:get-zoom`/`ui:set-zoom`). Tailwind `short:`
+    (auto ≥ 80 %, or the owner's fixed 90/100/110 % in `userData/ui-settings.json`, IPC `ui:get-zoom`/`ui:set-zoom`).
+    v1.5.1: any fixed size 0.60–1.20 (two decimals, `UI_ZOOM_SLIDER_MIN/MAX`) from the slider (`components/ZoomControl.tsx`:
+    header button + Settings, shared query `['ui-zoom']`, `lib/ui-zoom.ts`); dragging uses `ui:preview-zoom` (no disk write),
+    release → `ui:set-zoom`; main pushes `ui:zoom`. Print/PDF windows are forced to zoom 1. Tailwind `short:`
     variant = `max-height: 760px`. The POS totals + buttons are a sticky footer; pay / close-day dialogs keep their confirm row sticky.
     Re-check new screens at 1093 × 544 with zoom 0.8 and 1.0: no horizontal overflow, primary actions visible without scrolling.
     Dialog confirm rows use `DialogActions` (`components/ui/dialog.tsx`, sticky footer); the POS scan box is sticky under the header

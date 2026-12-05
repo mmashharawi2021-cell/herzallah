@@ -323,6 +323,21 @@ Tests: `test/v150.test.ts` (12). Rules: CLAUDE.md 10l.
 - SessionGate: «تجاهل مؤقتاً» + X on the open-day and stale-day dialogs (per login); bar under the header and in the POS sticky
   footer with «فتح / إغلاق اليوم الآن»; a `session.none_open` answer reopens the dialog. Reports date fields widened (w-44).
 
+### 6.15 Branch fix/v1.5.1 — interface size slider + full update dialog (2026-12-05; not merged, not packaged, version still 1.5.0)
+- «حجم الواجهة» slider 60–120 % (1 % steps; «−» / «+» 5 %; «تلقائي»): header button (screen icon + %) opens it over any screen,
+  Settings keeps the four buttons and adds it. `packages/shared/src/ui-zoom.ts` (`isUiZoomPreference` accepts 'auto' or 0.60–1.20
+  with two decimals; old saved values stay valid; `clampUiZoom`, `stepUiZoom`). Main: cached preference, `ui:preview-zoom` while
+  dragging (no disk write), `ui:set-zoom` on release, unsaved preview flushed on window close, `ui:zoom` event; print/PDF
+  windows at zoom 1; pinch zoom off. The drag is measured in physical pixels (clientX × devicePixelRatio) because the page
+  resizes under the pointer.
+- Update notes: `parseReleaseNotes` (shared, `test/release-notes.test.ts`) reads Markdown, GitHub HTML and `{ version, note }[]`
+  (`autoUpdater.fullChangelog = true`) into text blocks; main.ts passes the notes whole. Pill under the header with
+  «عرض كل المميزات الجديدة» → dialog (current ← new version, all notes, amber security/backup lines, sticky actions); also from
+  Settings → «تحديث البرنامج». Cause of the old cut notes: the banner collapsed all lines into one and showed `line-clamp-1`.
+- Visual check (headless Edge, mocked electronAPI): POS + slider at 1093×544 (100/75/72/65 %) and 1366×697 (100/75 %); update
+  dialog at 100/80/75/65 % light + dark, all states; pay, open/close day, invoice detail, customer delete at 65/75/80/100 %:
+  no horizontal overflow, dialogs centred, confirm rows visible. At 65 % on 1093×544 the POS uses its wide layout (two footer rows).
+
 ## 7. Gotchas learned the hard way
 
 - On Windows, stopping a background `npx tsx` task leaves the Node child holding port 4317: `Get-NetTCPConnection -LocalPort 4317 | % { Stop-Process -Id $_.OwningProcess -Force }`.
