@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.5.0 (2026-12-04)
+# HANDOVER — Herzallah POS v1.5.1 (2026-12-05)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **297 tests pass across 31 test files and typecheck is clean (2026-12-04, v1.5.0 = v1.4.0 + §6.14; v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **312 tests pass across 32 test files and typecheck is clean (2026-12-05, v1.5.1 = v1.5.0 + §6.15; v1.5.0 = v1.4.0 + §6.14; v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -323,7 +323,8 @@ Tests: `test/v150.test.ts` (12). Rules: CLAUDE.md 10l.
 - SessionGate: «تجاهل مؤقتاً» + X on the open-day and stale-day dialogs (per login); bar under the header and in the POS sticky
   footer with «فتح / إغلاق اليوم الآن»; a `session.none_open` answer reopens the dialog. Reports date fields widened (w-44).
 
-### 6.15 Branch fix/v1.5.1 — interface size slider + full update dialog (2026-12-05; not merged, not packaged, version still 1.5.0)
+### 6.15 Release v1.5.1 — interface size slider + full update dialog (2026-12-05; installer `Herzallah-POS-Setup-1.5.1.exe`, built locally, not published yet)
+Tests: 312 / 32 files (`packages/shared/test/ui-zoom.test.ts` slider range, `packages/shared/test/release-notes.test.ts`). No database change (migrations 0000–0006).
 - «حجم الواجهة» slider 60–120 % (1 % steps; «−» / «+» 5 %; «تلقائي»): header button (screen icon + %) opens it over any screen,
   Settings keeps the four buttons and adds it. `packages/shared/src/ui-zoom.ts` (`isUiZoomPreference` accepts 'auto' or 0.60–1.20
   with two decimals; old saved values stay valid; `clampUiZoom`, `stepUiZoom`). Main: cached preference, `ui:preview-zoom` while

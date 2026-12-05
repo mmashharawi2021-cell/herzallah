@@ -14,13 +14,15 @@ power, intermittent internet, ILS + occasional USD/JOD cash, wallets (بنك ف�
 Price tiers: `retail` مفرق · `wholesale` جملة · `super_wholesale` (UI label: **سعر خاص**; reports still say جملة الجملة).
 Merchant terms used in the UI: عدد الحبات بداخلها (unit factor), بونص / مجاني (free bonus), حد التنبيه للنواقص (min stock), كرتونة / شوال / حبة.
 
-**Current version: 1.5.0** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
+**Current version: 1.5.1** (root + every workspace `package.json`; web reads it via Vite `__APP_VERSION__`, desktop via `app.getVersion()`;
 fallback literal in `apps/web/src/lib/version.ts`). v1.3.0 = migrations 0002 + 0003, the audit fixes, document cancellation,
 automatic Supabase backup and the safeStorage passphrase (see Known open issues). v1.3.1 = small/scaled screens (window sized from
 the work area + «حجم الواجهة» zoom, sticky POS totals/buttons). v1.4.0 = stock count sessions (migrations 0004 + 0005), pricing margins, per-device auto backup,
 purchase documents and the 2026-12-03 audit phases 1–3 (see «Audit 2026-12-03»). v1.5.0 = «المبيعات» tab (filters, summary, invoice
 Excel, permanent invoice delete), customer delete (keep documents / remove everything, migration 0006), skippable open/close-day dialogs
-(rule 10l). Installer: `Herzallah-POS-Setup-1.5.0.exe`.
+(rule 10l). v1.5.1 = «حجم الواجهة» slider 60 %–120 % (header button + Settings, IPC `ui:preview-zoom` while dragging, rule 13b)
+and the full update dialog (`parseReleaseNotes` in shared, `autoUpdater.fullChangelog = true`, «عرض كل المميزات الجديدة»).
+Installer: `Herzallah-POS-Setup-1.5.1.exe`.
 Bump all five `package.json` files (+ internal `@herzallah/*` dependency pins) together on release.
 
 ## Monorepo map
@@ -52,7 +54,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 312 tests / 32 files (branch fix/v1.5.1, 2026-12-05)
+npm test                         # vitest run — 312 tests / 32 files (v1.5.1, 2026-12-05)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db

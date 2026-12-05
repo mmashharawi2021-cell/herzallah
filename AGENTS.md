@@ -1,4 +1,4 @@
-# AGENTS.md — Herzallah POS (حرز الله — عالم النظافة) · v1.5.0
+# AGENTS.md — Herzallah POS (حرز الله — عالم النظافة) · v1.5.1
 
 Offline Arabic (RTL) desktop accounting + POS for a cleaning-products shop in **Gaza** (retail / wholesale / super-wholesale).
 Read this file first, then `HANDOVER.md` (full map + roadmap). The approved spec is
