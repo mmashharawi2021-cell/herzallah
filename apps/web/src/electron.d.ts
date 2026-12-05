@@ -5,7 +5,10 @@ declare global {
   type UpdateState = {
     status: 'idle' | 'available' | 'downloading' | 'downloaded';
     version?: string;
-    releaseNotes?: string;
+    /** The version running now (for «الحالي ← الجديد»). */
+    currentVersion?: string;
+    /** Whole notes as sent by electron-updater: Markdown / HTML text, or one entry per version. Parse with parseReleaseNotes. */
+    releaseNotes?: string | { version?: string | null; note?: string | null }[];
     percent?: number;
     error?: string;
   };

@@ -14,28 +14,22 @@ let localServer: Awaited<ReturnType<typeof startServer>> | null = null;
  * (preload asks once, synchronously). A web page, a sandboxed iframe or a local .html file (`Origin: null`) cannot.
  */
 const launchToken = randomBytes(32).toString('hex');
-let updateState: { status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; releaseNotes?: string; percent?: number; error?: string } = { status: 'idle' };
+/** Raw release notes, passed on whole: a Markdown/HTML string, or one entry per version (`fullChangelog`). */
+type ReleaseNotesPayload = string | { version: string; note: string }[];
+let updateState: {
+  status: 'idle' | 'available' | 'downloading' | 'downloaded'; version?: string; currentVersion?: string;
+  releaseNotes?: ReleaseNotesPayload; percent?: number; error?: string;
+} = { status: 'idle' };
 
-function cleanReleaseNotes(raw?: string) {
-  if (!raw) return '';
-  return raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n')
-    .replace(/<\/li>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/\n\s*\n/g, '\n')
-    .trim();
-}
-
-function releaseNotes(info: UpdateInfo) {
-  let notes = '';
-  if (typeof info.releaseNotes === 'string') notes = info.releaseNotes;
-  else notes = info.releaseNotes?.map((note) => note.note).filter(Boolean).join('\n') ?? '';
-  return cleanReleaseNotes(notes);
+/**
+ * Nothing is cleaned or cut here: the update dialog parses the notes (`parseReleaseNotes`, packages/shared) and shows
+ * them in full. (Before 1.5.1 the HTML was flattened here and again in the banner, which kept one line only.)
+ */
+function releaseNotes(info: UpdateInfo): ReleaseNotesPayload {
+  const raw = info.releaseNotes;
+  if (typeof raw === 'string') return raw;
+  if (!Array.isArray(raw)) return '';
+  return raw.map((n) => ({ version: String(n?.version ?? ''), note: typeof n?.note === 'string' ? n.note : '' }));
 }
 
 function publishUpdateState() {
@@ -52,9 +46,11 @@ async function checkForUpdates() {
 function configureUpdater() {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  // every version between the installed one and the newest, each with its own notes (not only the newest release's)
+  autoUpdater.fullChangelog = true;
   if (process.platform === 'win32') (autoUpdater as NsisUpdater).verifyUpdateCodeSignature = async () => null;
   autoUpdater.on('update-available', (info) => {
-    updateState = { status: 'available', version: info.version, releaseNotes: releaseNotes(info), error: undefined };
+    updateState = { status: 'available', version: info.version, currentVersion: app.getVersion(), releaseNotes: releaseNotes(info), error: undefined };
     publishUpdateState();
   });
   autoUpdater.on('download-progress', (progress: ProgressInfo) => {
@@ -62,7 +58,7 @@ function configureUpdater() {
     publishUpdateState();
   });
   autoUpdater.on('update-downloaded', (info) => {
-    updateState = { status: 'downloaded', version: info.version, releaseNotes: releaseNotes(info), percent: 100, error: undefined };
+    updateState = { status: 'downloaded', version: info.version, currentVersion: app.getVersion(), releaseNotes: releaseNotes(info), percent: 100, error: undefined };
     publishUpdateState();
   });
   autoUpdater.on('error', (err) => {
