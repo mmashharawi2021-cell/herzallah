@@ -14,7 +14,7 @@ import type { ScreenKey } from '../AppShell';
 import { fetchShop } from '@/lib/shop';
 import type { ShopInfo, SuggestedPurchaseDraft } from '@/lib/types';
 
-type ReportId = 'profit-loss'|'debt-aging'|'inventory'|'top-performance'|'audit'|'close-variances'|'payment-methods'|'item-movement'|'party-statement'|'purchases'|'returns-adjustments'|'cash-movements'|'reorder'|'dead-stock'|'customer-profitability';
+type ReportId = 'profit-loss'|'debt-aging'|'inventory'|'top-performance'|'audit'|'close-variances'|'payment-methods'|'item-movement'|'party-statement'|'purchases'|'returns-adjustments'|'cash-movements'|'reorder'|'dead-stock'|'customer-profitability'|'owner-funds';
 type Cell = string|number|null;
 type Result = { id:ReportId;title:string;from:string;to:string;columns:{key:string;label:string;type?:string}[];rows:Record<string,Cell>[];summary?:Record<string,number>;note?:string };
 type Option = { id:number;name:string;code?:string;role?:string };
@@ -24,7 +24,7 @@ const REPORTS: {id:ReportId;label:string;group:string;owner?:boolean}[] = [
   {id:'audit',label:'سجل العمليات',group:'رقابة'},{id:'close-variances',label:'فروقات إغلاق الصندوق',group:'صندوق'},
   {id:'payment-methods',label:'المبيعات حسب طريقة الدفع',group:'مبيعات'},{id:'item-movement',label:'حركة الصنف',group:'مخزون'},
   {id:'party-statement',label:'كشف حساب عميل أو مورد',group:'ذمم'},{id:'purchases',label:'المشتريات حسب المورد',group:'مشتريات',owner:true},
-  {id:'returns-adjustments',label:'المرتجعات والتلف وفروقات الجرد',group:'مخزون'},{id:'cash-movements',label:'حركة الصندوق اليومية',group:'صندوق'},
+  {id:'returns-adjustments',label:'المرتجعات والتلف وفروقات الجرد',group:'مخزون'},{id:'cash-movements',label:'حركة الصندوق اليومية',group:'صندوق'},{id:'owner-funds',label:'إيداعات وسحوبات المالك',group:'صندوق',owner:true},
   {id:'reorder',label:'اقتراح طلبية',group:'مخزون'},
 ];
 const iso=(d:Date)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;

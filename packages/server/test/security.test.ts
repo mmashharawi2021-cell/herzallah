@@ -53,7 +53,7 @@ const pieceLine = () => one<{ productId: number; unitId: number; unitPrice: numb
 // ------------------------------------------------------------------------------------------------ item 1
 describe('cashier cost confidentiality across every report (JSON and Excel)', () => {
   const FORBIDDEN_KEYS = ['value', 'valueAfter', 'stockValue', 'unitCost', 'cogs', 'totalCogs', 'profit', 'grossProfit', 'netProfit', 'marginText'];
-  const OWNER_ONLY = new Set(['profit-loss', 'inventory', 'customer-profitability', 'purchases']);
+  const OWNER_ONLY = new Set(['profit-loss', 'inventory', 'customer-profitability', 'purchases', 'owner-funds']);
   const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment'];
   const period = () => `from=${addDays(today(), -60)}&to=${today()}`;
 

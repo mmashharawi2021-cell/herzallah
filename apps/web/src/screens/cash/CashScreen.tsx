@@ -1,4 +1,4 @@
-import { formatScaled, parseForeign, parseRate } from '@herzallah/shared';
+import { CASH_TYPE_LABELS, formatScaled, parseForeign, parseRate } from '@herzallah/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Image as ImageIcon } from 'lucide-react';
 import { useState, type ComponentProps } from 'react';
@@ -16,14 +16,7 @@ import { buildShiftDigestText, copyShiftDigestCard, type ShiftDigestCardInput } 
 import { fetchShop } from '@/lib/shop';
 import { CloseDayDialog } from '../SessionGate';
 
-const TYPES: Record<string, string> = {
-  sale: 'بيع', sale_void: 'إلغاء بيع', sale_return: 'مرتجع بيع', receipt: 'سند قبض',
-  payment: 'سند صرف', purchase: 'شراء', purchase_return: 'مرتجع شراء', expense: 'مصروف',
-  transfer: 'تحويل بين الصناديق', owner_deposit: 'إيداع المالك', owner_withdrawal: 'سحب المالك',
-  opening_float: 'عهدة افتتاحية',
-  receipt_void: 'إلغاء سند قبض', payment_void: 'إلغاء سند صرف', expense_void: 'إلغاء مصروف',
-  admin: 'حركة إدارية',
-};
+const TYPES = CASH_TYPE_LABELS;
 /** Supplier-related movements arrive masked as `admin` in a cashier session (amount only, no supplier details). */
 const SUPPLIER_TYPES = ['purchase', 'purchase_return', 'payment', 'payment_void'];
 /** Documents the owner can cancel from the movement card (reversing entries; the document stays as «ملغى»). */
@@ -158,6 +151,7 @@ function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes:
   </>;
 }
 
+const movementNotes = (m: Movement) => m.expenseNotes || m.transferNotes || m.reference;
 const documentNumber = (m: Movement) => m.documentNumber ?? m.docId;
 
 export function CashScreen() {
@@ -288,7 +282,7 @@ export function CashScreen() {
         : <div className="overflow-x-auto">
           <table className="w-full text-start">
             <thead className="bg-bar text-white"><tr>
-              {['الوقت', 'الصندوق', 'النوع', 'المستند', 'الاتجاه', 'المبلغ', 'المستخدم'].map((label) => <th key={label} scope="col" className="px-4 py-3 text-start">{label}</th>)}
+              {['الوقت', 'الصندوق', 'النوع', 'المستند', 'الاتجاه', 'المبلغ', 'ملاحظات', 'المستخدم'].map((label) => <th key={label} scope="col" className="px-4 py-3 text-start">{label}</th>)}
             </tr></thead>
             <tbody>{rows.map((m) => <tr key={m.id} className="border-b border-border last:border-0 even:bg-canvas">
               <td className="px-4 py-2"><span className="num">{timeText(m.createdAt)}</span></td>
@@ -296,6 +290,7 @@ export function CashScreen() {
               <td className="px-4 py-2">{m.docId === null ? '—' : <button type="button" className="num font-bold text-primary underline" onClick={() => setSelected(m)}>{documentNumber(m)}</button>}</td>
               <td className="px-4 py-2">{m.direction === 'in' ? 'وارد' : 'منصرف'}</td>
               <td className="px-4 py-2"><span className="num">{money(m.amount, m.currency)}</span></td>
+              <td className="max-w-72 px-4 py-2 wrap-break-word">{movementNotes(m) || '—'}</td>
               <td className="px-4 py-2">{m.userName}</td>
             </tr>)}</tbody>
           </table>
@@ -316,8 +311,7 @@ export function CashScreen() {
             <span>{m.direction === 'in' ? 'وارد' : 'منصرف'} · {m.boxName}</span>
             <span className="num">{money(m.amount, m.currency)}</span>
           </div>)}
-        {(selected.expenseNotes || selected.transferNotes || selected.reference) &&
-          <p className="wrap-break-word">{selected.expenseNotes || selected.transferNotes || selected.reference}</p>}
+        {movementNotes(selected) && <p className="wrap-break-word"><b>ملاحظات:</b> {movementNotes(selected)}</p>}
         {cancelError && <p role="alert" className="rounded-lg bg-warn-bg p-3 text-warn">{cancelError}</p>}
         {user?.role === 'owner' && selected.docId !== null && selected.status === 'posted' && CANCELLABLE[selected.type] && (
           <div className="flex justify-end pt-2">

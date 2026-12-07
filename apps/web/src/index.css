@@ -27,7 +27,11 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 /* short windows: a 1366 × 768 laptop (and 125 % Windows scaling) — keep the POS actions on screen */
-@custom-variant short (@media (max-height: 760px));
+/* …and the same window zoomed out with «حجم الواجهة» (data-short: lib/short-screen.ts) */
+@custom-variant short {
+  @media (max-height: 760px) { @slot; }
+  &:where([data-short] *) { @slot; }
+}
 
 .dark {
   --color-primary: #8cc4ea;

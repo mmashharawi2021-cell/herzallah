@@ -1,5 +1,7 @@
 import ExcelJS from 'exceljs';
-import { allocate, formatQty, isCountSummary, summaryLabel } from '@herzallah/shared';
+import {
+  allocate, cashDirectionLabel, cashTypeLabel, CURRENCY_LABELS, formatForeign, formatQty, isCountSummary, summaryLabel, type Currency,
+} from '@herzallah/shared';
 import { sql } from 'drizzle-orm';
 import { getTierNames } from './settings';
 import { BusinessError, addDays, today, type DbLike } from './context';
@@ -7,7 +9,7 @@ import { BusinessError, addDays, today, type DbLike } from './context';
 export const REPORT_IDS = [
   'profit-loss', 'debt-aging', 'inventory', 'top-performance', 'audit', 'close-variances',
   'payment-methods', 'item-movement', 'party-statement', 'purchases', 'returns-adjustments',
-  'cash-movements', 'reorder', 'dead-stock', 'customer-profitability',
+  'cash-movements', 'reorder', 'dead-stock', 'customer-profitability', 'owner-funds',
 ] as const;
 export type ReportId = (typeof REPORT_IDS)[number];
 export type ReportRole = 'owner' | 'cashier';
@@ -30,6 +32,7 @@ const TITLES: Record<ReportId, string> = {
   purchases: 'المشتريات حسب المورد', 'returns-adjustments': 'المرتجعات والتلف وفروقات الجرد',
   'cash-movements': 'حركة الصندوق اليومية', reorder: 'اقتراح طلبية',
   'dead-stock': 'الأصناف الراكدة', 'customer-profitability': 'تحليل ربحية العملاء',
+  'owner-funds': 'إيداعات وسحوبات المالك',
 };
 /** Tier names as saved in Settings (3.9), read per report. */
 const tierName = (db: DbLike, tier: string) => (getTierNames(db) as Record<string, string>)[tier] ?? tier;
@@ -69,6 +72,8 @@ function ownerOnly(role: ReportRole, what: string) {
 }
 /** Cash-box document types that reveal what the shop pays suppliers (purchase cost) — never shown to a cashier. */
 const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment', 'payment_void'];
+/** The owner's own money in / out: a cashier sees the amount (the drawer must reconcile), never the owner's note. */
+export const OWNER_FUND_TYPES = ['owner_deposit', 'owner_withdrawal'];
 function money(key: string, label: string): ReportColumn { return { key, label, type: 'money' }; }
 function qty(key: string, label: string): ReportColumn { return { key, label, type: 'qty' }; }
 
@@ -218,17 +223,78 @@ function audit(db: DbLike, options: ReportOptions): ReportResult {
 }
 
 function closeVariances(db: DbLike, options: ReportOptions): ReportResult {
-  const r=range(options); const rows=db.all<Record<string,ReportCell>>(sql`SELECT s.business_date date,m.name box,m.currency,c.expected_amount expected,c.counted_amount counted,c.variance,u.name closedBy FROM session_counts c JOIN cash_sessions s ON s.id=c.session_id JOIN payment_methods m ON m.id=c.payment_method_id LEFT JOIN users u ON u.id=s.closed_by WHERE s.status='closed' AND s.business_date>=${r.from} AND s.business_date<=${r.to} ORDER BY s.business_date DESC,m.sort`);
-  return base('close-variances',r,[{key:'date',label:'التاريخ',type:'date'},{key:'box',label:'الصندوق'},{key:'currency',label:'العملة'},qty('expected','المتوقع'),qty('counted','الفعلي'),qty('variance','الفرق'),{key:'closedBy',label:'أغلقه'}],rows);
+  const r=range(options); const rows=db.all<Record<string,ReportCell>>(sql`SELECT s.business_date date,m.name box,m.currency,c.expected_amount expected,c.counted_amount counted,c.variance,u.name closedBy FROM session_counts c JOIN cash_sessions s ON s.id=c.session_id JOIN payment_methods m ON m.id=c.payment_method_id LEFT JOIN users u ON u.id=s.closed_by WHERE s.status='closed' AND s.business_date>=${r.from} AND s.business_date<=${r.to} ORDER BY s.business_date DESC,m.sort`)
+    .map(x=>({...x,currencyText:currencyName(x.currency),expectedText:boxAmount(x.expected,x.currency),countedText:boxAmount(x.counted,x.currency),varianceText:boxAmount(x.variance,x.currency)}));
+  return base('close-variances',r,[{key:'date',label:'التاريخ',type:'date'},{key:'box',label:'الصندوق'},{key:'currencyText',label:'العملة'},boxAmountColumn('expectedText','المتوقع'),boxAmountColumn('countedText','الفعلي'),boxAmountColumn('varianceText','الفرق'),{key:'closedBy',label:'أغلقه'}],rows);
 }
-function paymentMethodsReport(db:DbLike,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT p.name method,t.currency,SUM(t.foreign_amount) amount,SUM(t.ils_amount) ilsAmount,COUNT(DISTINCT t.doc_id) salesCount FROM cash_transactions t JOIN payment_methods p ON p.id=t.payment_method_id JOIN sales_invoices i ON t.doc_type='sale' AND i.id=t.doc_id AND i.status='posted' WHERE t.direction='in' AND ${sql.raw(inDays('t', 'created_at', r))} GROUP BY p.id,t.currency ORDER BY p.sort`);return base('payment-methods',r,[{key:'method',label:'طريقة الدفع'},{key:'currency',label:'العملة'},qty('amount','المبلغ بالعملة'),money('ilsAmount','المعادل بالشيكل'),{key:'salesCount',label:'عدد الفواتير',type:'number'}],rows)}
+function paymentMethodsReport(db:DbLike,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT p.name method,t.currency,SUM(t.foreign_amount) amount,SUM(t.ils_amount) ilsAmount,COUNT(DISTINCT t.doc_id) salesCount FROM cash_transactions t JOIN payment_methods p ON p.id=t.payment_method_id JOIN sales_invoices i ON t.doc_type='sale' AND i.id=t.doc_id AND i.status='posted' WHERE t.direction='in' AND ${sql.raw(inDays('t', 'created_at', r))} GROUP BY p.id,t.currency ORDER BY p.sort`).map(x=>({...x,currencyText:currencyName(x.currency),amountText:boxAmount(x.amount,x.currency)}));return base('payment-methods',r,[{key:'method',label:'طريقة الدفع'},{key:'currencyText',label:'العملة'},boxAmountColumn('amountText','المبلغ بالعملة'),money('ilsAmount','المعادل بالشيكل'),{key:'salesCount',label:'عدد الفواتير',type:'number'}],rows)}
 function itemMovement(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT m.created_at createdAt,p.code,p.name,m.type,CASE WHEN m.qty_base>0 THEN m.qty_base ELSE 0 END qtyIn,CASE WHEN m.qty_base<0 THEN -m.qty_base ELSE 0 END qtyOut,m.qty_after balance,m.value,m.value_after valueAfter FROM stock_movements m JOIN products p ON p.id=m.product_id WHERE m.created_at>=${r.fromMs} AND m.created_at<${r.toMs} AND (${options.productId??null} IS NULL OR p.id=${options.productId??null}) ORDER BY p.name,m.id`);const columns:ReportColumn[]=[{key:'createdAt',label:'الوقت',type:'datetime'},{key:'code',label:'الرمز'},{key:'name',label:'الصنف'},{key:'type',label:'الحركة'},qty('qtyIn','وارد'),qty('qtyOut','منصرف'),qty('balance','الرصيد')];if(role==='owner')columns.push(money('value','القيمة'),money('valueAfter','القيمة بعد الحركة'));else rows.forEach(x=>{delete x.value;delete x.valueAfter});return base('item-movement',r,columns,rows)}
 function partyStatement(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{const r=range(options);const type=options.partyType;const id=options.partyId;if(type==='supplier')ownerOnly(role,'كشف حساب المورد');if(type&&id){const table=type==='customer'?'customers':'suppliers';const party=db.get<{name:string}>(sql.raw(`SELECT name FROM ${table} WHERE id=${id}`));if(!party)throw new BusinessError('الحساب غير موجود','party.not_found');let balance=db.get<{v:number|null}>(sql`SELECT SUM(debit-credit) v FROM party_ledger WHERE party_type=${type} AND party_id=${id} AND date<${r.from}`).v??0;if(type==='supplier')balance=-balance;const entries=db.all<{date:string;docType:string;description:string|null;debit:number;credit:number}>(sql`SELECT date,doc_type docType,description,debit,credit FROM party_ledger WHERE party_type=${type} AND party_id=${id} AND date>=${r.from} AND date<=${r.to} ORDER BY date,id`);const rows=entries.map(x=>{balance+=type==='customer'?x.debit-x.credit:x.credit-x.debit;return{date:x.date,party:party.name,document:x.docType,description:x.description,debit:x.debit,credit:x.credit,balance}});return base('party-statement',r,[{key:'date',label:'التاريخ',type:'date'},{key:'party',label:'الحساب'},{key:'document',label:'المستند'},{key:'description',label:'البيان'},money('debit','مدين'),money('credit','دائن'),money('balance','الرصيد')],rows)}const rows=db.all<Record<string,ReportCell>>(sql`SELECT 'customer' partyType,id,name FROM customers WHERE active=1 AND is_walk_in=0 UNION ALL SELECT 'supplier',id,name FROM suppliers WHERE active=1 AND ${role === 'owner' ? 1 : 0}=1 ORDER BY name`);return base('party-statement',r,[{key:'partyType',label:'النوع'},{key:'id',label:'الرقم',type:'number'},{key:'name',label:'الحساب'}],rows,{note:'اختر نوع الحساب والحساب لعرض كشفه خلال الفترة.'})}
 function purchases(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{ownerOnly(role,'تقرير المشتريات');const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT i.date,s.name supplier,COUNT(*) invoices,SUM(i.total) total,SUM(i.paid) paid,SUM(i.total-i.paid) onAccount FROM purchase_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.status='posted' AND i.date>=${r.from} AND i.date<=${r.to} GROUP BY i.date,s.id ORDER BY i.date DESC,s.name`);return base('purchases',r,[{key:'date',label:'التاريخ',type:'date'},{key:'supplier',label:'المورد'},{key:'invoices',label:'الفواتير',type:'number'},money('total','المشتريات'),money('paid','المدفوع'),money('onAccount','الآجل')],rows)}
 function returnsAdjustments(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT date(datetime(x.at/1000,'unixepoch','localtime')) date,x.kind,x.number,x.name,x.quantity,x.value FROM (SELECT r.created_at at,'مرتجع مبيعات' kind,r.number,p.name,ri.base_qty quantity,-ri.total value FROM sales_returns r JOIN sales_return_items ri ON ri.return_id=r.id JOIN products p ON p.id=ri.product_id UNION ALL SELECT r.created_at,'مرتجع مشتريات',r.number,p.name,-ri.base_qty,-ri.total FROM purchase_returns r JOIN purchase_return_items ri ON ri.return_id=r.id JOIN products p ON p.id=ri.product_id UNION ALL SELECT a.created_at,'تلف/جرد',a.number,p.name,ai.qty_delta,ai.value_delta FROM stock_adjustments a JOIN stock_adjustment_items ai ON ai.adjustment_id=a.id JOIN products p ON p.id=ai.product_id WHERE a.type IN ('damage','count')) x WHERE x.at>=${r.fromMs} AND x.at<${r.toMs} ORDER BY x.at DESC`);const columns:ReportColumn[]=[{key:'date',label:'التاريخ',type:'date'},{key:'kind',label:'النوع'},{key:'number',label:'الرقم',type:'number'},{key:'name',label:'الصنف'},qty('quantity','الكمية')];
   // damage/count values are at average cost and purchase-return values at purchase cost: owner only
   if(role==='owner')columns.push(money('value','القيمة'));else rows.forEach(x=>{delete x.value});return base('returns-adjustments',r,columns,rows)}
-function cashMovements(db:DbLike,role:ReportRole,options:ReportOptions):ReportResult{const r=range(options);const rows=db.all<Record<string,ReportCell>>(sql`SELECT s.business_date date,t.created_at createdAt,m.name box,t.doc_type type,t.direction,t.currency,t.foreign_amount amount,t.ils_amount ilsAmount,u.name user FROM cash_transactions t JOIN cash_sessions s ON s.id=t.session_id JOIN payment_methods m ON m.id=t.payment_method_id JOIN users u ON u.id=t.user_id WHERE s.business_date>=${r.from} AND s.business_date<=${r.to} ORDER BY t.id DESC`).filter(x=>role==='owner'||!SUPPLIER_CASH_TYPES.includes(String(x.type)));return base('cash-movements',r,[{key:'date',label:'اليوم',type:'date'},{key:'createdAt',label:'الوقت',type:'datetime'},{key:'box',label:'الصندوق'},{key:'type',label:'الحركة'},{key:'direction',label:'الاتجاه'},{key:'currency',label:'العملة'},qty('amount','المبلغ'),money('ilsAmount','المعادل بالشيكل'),{key:'user',label:'المستخدم'}],rows)}
+/** An amount in its own box currency (agorot / cents / fils) as text; an ILS column carries the number. */
+const boxAmount = (minor: ReportCell | undefined, currency: ReportCell | undefined) => formatForeign(Number(minor), currency as Currency);
+const currencyName = (currency: ReportCell | undefined) => CURRENCY_LABELS[currency as Currency] ?? String(currency);
+const boxAmountColumn = (key: string, label: string): ReportColumn => ({ key, label, type: 'number' });
+
+/** `type` / `direction` stay as codes in the rows; the Arabic names are their own columns. Owner notes are owner-only. */
+function cashMovements(db: DbLike, role: ReportRole, options: ReportOptions): ReportResult {
+  const r = range(options);
+  const rows = db.all<Record<string, ReportCell>>(sql`
+    SELECT s.business_date date, t.created_at createdAt, m.name box, t.doc_type type, t.direction, t.currency,
+      t.foreign_amount amount, t.ils_amount ilsAmount, u.name user,
+      COALESCE(NULLIF(e.notes,''), NULLIF(b.notes,''), NULLIF(t.reference,'')) notes
+    FROM cash_transactions t JOIN cash_sessions s ON s.id=t.session_id
+    JOIN payment_methods m ON m.id=t.payment_method_id JOIN users u ON u.id=t.user_id
+    LEFT JOIN expenses e ON e.id=t.doc_id AND t.doc_type IN ('expense','expense_void')
+    LEFT JOIN box_transfers b ON b.id=t.doc_id AND t.doc_type IN ('transfer','owner_deposit','owner_withdrawal')
+    WHERE s.business_date>=${r.from} AND s.business_date<=${r.to} ORDER BY t.id DESC`)
+    .filter((x) => role === 'owner' || !SUPPLIER_CASH_TYPES.includes(String(x.type)))
+    .map((x) => ({
+      ...x, typeText: cashTypeLabel(String(x.type)), directionText: cashDirectionLabel(String(x.direction)),
+      currencyText: currencyName(x.currency), amountText: boxAmount(x.amount, x.currency),
+      notes: role !== 'owner' && OWNER_FUND_TYPES.includes(String(x.type)) ? null : x.notes ?? null,
+    }));
+  return base('cash-movements', r, [
+    { key: 'date', label: 'اليوم', type: 'date' }, { key: 'createdAt', label: 'الوقت', type: 'datetime' },
+    { key: 'box', label: 'الصندوق' }, { key: 'typeText', label: 'الحركة' }, { key: 'directionText', label: 'الاتجاه' },
+    { key: 'currencyText', label: 'العملة' }, boxAmountColumn('amountText', 'المبلغ'),
+    money('ilsAmount', 'المعادل بالشيكل'), { key: 'notes', label: 'ملاحظات' }, { key: 'user', label: 'المستخدم' },
+  ], rows);
+}
+
+/** Money the owner put into / took out of any box, with the note typed at the time (closed days included). */
+function ownerFunds(db: DbLike, role: ReportRole, options: ReportOptions): ReportResult {
+  ownerOnly(role, 'تقرير إيداعات وسحوبات المالك');
+  const r = range(options);
+  const raw = db.all<{
+    date: string; createdAt: number; number: number; type: string; box: string; currency: Currency;
+    amount: number; ils: number; notes: string | null;
+  }>(sql`
+    SELECT s.business_date date, t.created_at createdAt, b.number, t.doc_type type, m.name box, t.currency,
+      t.foreign_amount amount, t.ils_amount ils, NULLIF(b.notes,'') notes
+    FROM cash_transactions t JOIN cash_sessions s ON s.id=t.session_id JOIN box_transfers b ON b.id=t.doc_id
+    JOIN payment_methods m ON m.id=t.payment_method_id
+    WHERE t.doc_type IN ('owner_deposit','owner_withdrawal') AND s.business_date>=${r.from} AND s.business_date<=${r.to}
+    ORDER BY t.id DESC`);
+  const total = (type: string) => raw.reduce((sum, x) => sum + (x.type === type ? x.ils : 0), 0);
+  const ownerDeposits = total('owner_deposit');
+  const ownerWithdrawals = total('owner_withdrawal');
+  return base('owner-funds', r, [
+    { key: 'date', label: 'اليوم', type: 'date' }, { key: 'createdAt', label: 'الوقت', type: 'datetime' },
+    { key: 'number', label: 'الرقم', type: 'number' }, { key: 'box', label: 'الصندوق' },
+    { key: 'currencyText', label: 'العملة' }, boxAmountColumn('amountText', 'المبلغ'),
+    money('deposit', 'إيداع (بالشيكل)'), money('withdrawal', 'سحب (بالشيكل)'),
+    { key: 'notes', label: 'ملاحظات' },
+  ], raw.map((x) => ({
+    date: x.date, createdAt: x.createdAt, number: x.number, type: x.type, typeText: cashTypeLabel(x.type), box: x.box,
+    currencyText: currencyName(x.currency), amountText: boxAmount(x.amount, x.currency),
+    deposit: x.type === 'owner_deposit' ? x.ils : null, withdrawal: x.type === 'owner_withdrawal' ? x.ils : null,
+    notes: x.notes,
+  })), { summary: { ownerDeposits, ownerWithdrawals, ownerNet: ownerDeposits - ownerWithdrawals } });
+}
 export interface SupplierOrderRow { supplierId: number | null; supplier: string; name: string; cartons: number; unitName: string }
 export function groupSupplierOrders(rows: SupplierOrderRow[]) {
   const groups = new Map<string, { supplierId: number | null; supplier: string; items: Omit<SupplierOrderRow, 'supplierId' | 'supplier'>[] }>();
@@ -394,7 +460,7 @@ function customerProfitability(db: DbLike, role: ReportRole, options: ReportOpti
 }
 
 export function getReport(db: DbLike, id: ReportId, role: ReportRole, options: ReportOptions = {}): ReportResult {
-  switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,role,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,role,options);case'purchases':return purchases(db,role,options);case'returns-adjustments':return returnsAdjustments(db,role,options);case'cash-movements':return cashMovements(db,role,options);case'reorder':return reorder(db,role,options);case'dead-stock':return deadStock(db,role,options);case'customer-profitability':return customerProfitability(db,role,options)}
+  switch(id){case'profit-loss':return profitLoss(db,role,options);case'debt-aging':return debtAging(db,role,options);case'inventory':return inventory(db,role,options);case'top-performance':return topPerformance(db,role,options);case'audit':return audit(db,options);case'close-variances':return closeVariances(db,options);case'payment-methods':return paymentMethodsReport(db,options);case'item-movement':return itemMovement(db,role,options);case'party-statement':return partyStatement(db,role,options);case'purchases':return purchases(db,role,options);case'returns-adjustments':return returnsAdjustments(db,role,options);case'cash-movements':return cashMovements(db,role,options);case'reorder':return reorder(db,role,options);case'dead-stock':return deadStock(db,role,options);case'customer-profitability':return customerProfitability(db,role,options);case'owner-funds':return ownerFunds(db,role,options)}
 }
 
 /**

@@ -54,7 +54,7 @@ apps/desktop/src        Electron 45.5.0 main.ts / preload.ts (esbuild → dist/*
 
 ```bash
 npm install
-npm test                         # vitest run — 312 tests / 32 files (v1.5.1, 2026-12-05)
+npm test                         # vitest run — 315 tests / 33 files (v1.5.2 branch, 2026-12-07)
 npm run typecheck                # tsc shared, server, web (--noEmit), desktop
 npm run build -w @herzallah/web
 npm run dev -w @herzallah/server # API http://127.0.0.1:4317, DB data/demo.db
@@ -99,7 +99,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 10. **Cashier cost confidentiality**: cashier responses must never contain cost, WAC, stock value, purchase totals, supplier balances
     or profit. Strip server-side (pattern: `role === 'owner' ? {...} : {}` in products.ts / dashboard.ts / reports.ts). The cashier only gets
     a boolean below-cost badge (`belowCostLineIndices`). Reports enforce this **in `services/reports.ts`** (UI `owner:true` flags only
-    hide menu items): owner-only `profit-loss`, `inventory`, `customer-profitability`, `purchases`, supplier `party-statement`;
+    hide menu items): owner-only `profit-loss`, `inventory`, `customer-profitability`, `purchases`, `owner-funds`, supplier `party-statement`;
     stripped for cashier: `value`/`stockValue`/`profit` columns, supplier rows in `debt-aging`, `purchase`/`purchase_return`/`payment`
     rows in `cash-movements`. `test/security.test.ts` sweeps every `REPORT_IDS` entry (JSON + .xlsx) as cashier — extend it for new reports.
 10b. **Exchange rates**: `exchange_rates` is owner-maintained. `resolvePayments` uses the stored rate when `rateMicro` is omitted and
@@ -108,7 +108,8 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 10c. **Below-cost guard** (`sales.ts` `belowCostLines`): exact BigInt `net × stockQty < stockValue × baseQty` after `allocate`-ing the
     invoice discount (last cost when no stock). The live badge (`belowCostLineIndices`) is owner-only; a cashier is checked at post time.
 10d. **Cash screen** (`/api/cash-movements`): for a cashier, `purchase` / `purchase_return` / `payment` rows arrive as `type: 'admin'` with
-    amounts only (no doc id/number, reference, notes) so the drawer still reconciles.
+    amounts only (no doc id/number, reference, notes) so the drawer still reconciles. Notes on owner deposits / withdrawals
+    (`OWNER_FUND_TYPES`) are owner-only too, here and in the `cash-movements` report. Movement names: shared `CASH_TYPE_LABELS`.
 10e. **Draft ownership** (`drafts.ts` `loadDraft`): owner reaches all drafts; cashier reaches own drafts and other cashiers' *held*
     invoices, never an owner's draft/held invoice. Saving someone else's draft keeps its author.
 10f. **Cancelling documents** (`services/voids.ts`, owner only): receipts, supplier payments, clearing vouchers and expenses are never
@@ -160,7 +161,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
     v1.5.1: any fixed size 0.60–1.20 (two decimals, `UI_ZOOM_SLIDER_MIN/MAX`) from the slider (`components/ZoomControl.tsx`:
     header button + Settings, shared query `['ui-zoom']`, `lib/ui-zoom.ts`); dragging uses `ui:preview-zoom` (no disk write),
     release → `ui:set-zoom`; main pushes `ui:zoom`. Print/PDF windows are forced to zoom 1. Tailwind `short:`
-    variant = `max-height: 760px`. The POS totals + buttons are a sticky footer; pay / close-day dialogs keep their confirm row sticky.
+    variant = `max-height: 760px`, or `data-short` on <html> (`lib/short-screen.ts`: CSS height × zoom ≤ 760, so zooming out keeps it compact). The POS totals + buttons are a sticky footer; pay / close-day dialogs keep their confirm row sticky.
     Re-check new screens at 1093 × 544 with zoom 0.8 and 1.0: no horizontal overflow, primary actions visible without scrolling.
     Dialog confirm rows use `DialogActions` (`components/ui/dialog.tsx`, sticky footer); the POS scan box is sticky under the header
     (`top: var(--header-h)`) and its results list draws above the sticky footer.
@@ -198,7 +199,7 @@ Never put the Electron native rebuild in `postinstall` (tests need the Node ABI)
 | Purchases + Smart Import | `services/purchases.ts` (postPurchase, fractionalLine, returns, suggested draft, form draft), routes in `http/parties-routes.ts` | `screens/purchases/PurchasesScreen.tsx`, `SmartPurchaseImportModal.tsx`; parser `packages/shared/src/smart-invoice.ts` |
 | Parties / vouchers | `services/parties.ts`, `finance.ts` (receipt, payment, expense, clearing), `ledger.ts` | `screens/parties/*` |
 | Cashbox / shift | `services/cash.ts` (sessions, boxes, resolvePayments, recordCash), `box-transfers.ts`, `http/cash-routes.ts` | `screens/cash/CashScreen.tsx`, `SessionGate.tsx`, `lib/whatsapp-card.ts` (shift digest; profit omitted for cashier) |
-| Reports / dashboard | `services/reports.ts` (15 reports, `exportReportExcel`), `dashboard.ts`, `http/report-routes.ts` | `screens/reports/ReportsScreen.tsx` (`owner:true` flags only hide menu items; RBAC is server-side), `DashboardScreen.tsx` |
+| Reports / dashboard | `services/reports.ts` (16 reports, `exportReportExcel`), `dashboard.ts`, `http/report-routes.ts` | `screens/reports/ReportsScreen.tsx` (`owner:true` flags only hide menu items; RBAC is server-side), `DashboardScreen.tsx` |
 | Settings | `services/settings.ts`, `http/settings-routes.ts` (all owner-only) | `screens/settings/SettingsScreen.tsx` |
 | Backup / restore | `services/backup.ts` (VACUUM INTO + integrity_check, 30-file rotation, gzip+scrypt+AES-256-GCM `HZBK001`, Supabase private bucket, `cloudFetch` 10 s timeout, live `latest-auto.enc`, `listCloud`, `restoreCloudObject`, staged restore applied by `openDb`), `services/auto-backup.ts` (`AutoBackupScheduler`) | `components/SyncStatusIndicator.tsx` (header), `screens/settings/CloudRestore.tsx`, Settings → backup tab |
 | Printing / PDF | — | `lib/print.ts` (80 mm / A4 templates), desktop IPC `print:html`, `pdf:save` |

@@ -7,6 +7,7 @@ import {
   purchaseReturns, salesInvoices, salesReturns, users, vouchers,
 } from '../db/schema';
 import { postTransfer } from '../services/box-transfers';
+import { OWNER_FUND_TYPES } from '../services/reports';
 import { requireOpenSession } from '../services/cash';
 import { postExpense } from '../services/finance';
 import { voidExpense } from '../services/voids';
@@ -88,6 +89,6 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
     return rows.map((row) => SUPPLIER_CASH_TYPES.includes(row.type) ? {
       ...row, type: MASKED_CASH_TYPE, docId: null, documentNumber: null, reference: null,
       expenseNumber: null, transferNumber: null, category: null, expenseNotes: null, transferNotes: null,
-    } : row);
+    } : OWNER_FUND_TYPES.includes(row.type) ? { ...row, transferNotes: null } : row);
   });
 }
