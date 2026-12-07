@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.5.1 (2026-12-05)
+# HANDOVER — Herzallah POS v1.5.2 (2026-12-07)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **312 tests pass across 32 test files and typecheck is clean (2026-12-05, v1.5.1 = v1.5.0 + §6.15; v1.5.0 = v1.4.0 + §6.14; v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **315 tests pass across 33 test files and typecheck is clean (2026-12-07, v1.5.2 = v1.5.1 + §6.16; v1.5.1 = v1.5.0 + §6.15; v1.5.0 = v1.4.0 + §6.14; v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -323,7 +323,7 @@ Tests: `test/v150.test.ts` (12). Rules: CLAUDE.md 10l.
 - SessionGate: «تجاهل مؤقتاً» + X on the open-day and stale-day dialogs (per login); bar under the header and in the POS sticky
   footer with «فتح / إغلاق اليوم الآن»; a `session.none_open` answer reopens the dialog. Reports date fields widened (w-44).
 
-### 6.15 Release v1.5.1 — interface size slider + full update dialog (2026-12-05; installer `Herzallah-POS-Setup-1.5.1.exe`, built locally, not published yet)
+### 6.15 Release v1.5.1 — interface size slider + full update dialog (2026-12-05; installer `Herzallah-POS-Setup-1.5.1.exe`, published 2026-12-05)
 Tests: 312 / 32 files (`packages/shared/test/ui-zoom.test.ts` slider range, `packages/shared/test/release-notes.test.ts`). No database change (migrations 0000–0006).
 - «حجم الواجهة» slider 60–120 % (1 % steps; «−» / «+» 5 %; «تلقائي»): header button (screen icon + %) opens it over any screen,
   Settings keeps the four buttons and adds it. `packages/shared/src/ui-zoom.ts` (`isUiZoomPreference` accepts 'auto' or 0.60–1.20
@@ -338,6 +338,14 @@ Tests: 312 / 32 files (`packages/shared/test/ui-zoom.test.ts` slider range, `pac
 - Visual check (headless Edge, mocked electronAPI): POS + slider at 1093×544 (100/75/72/65 %) and 1366×697 (100/75 %); update
   dialog at 100/80/75/65 % light + dark, all states; pay, open/close day, invoice detail, customer delete at 65/75/80/100 %:
   no horizontal overflow, dialogs centred, confirm rows visible. At 65 % on 1093×544 the POS uses its wide layout (two footer rows).
+
+### 6.16 Release v1.5.2 — owner deposits report, visible cash notes (2026-12-07; installer `Herzallah-POS-Setup-1.5.2.exe`)
+
+- Owner-only report `owner-funds` («إيداعات وسحوبات المالك»): every owner deposit / withdrawal with its note, closed days included, totals + net.
+- Notes column in the cash screen and the `cash-movements` report; notes on owner deposits / withdrawals are hidden from a cashier.
+- `cash-movements`, `close-variances`, `payment-methods`: amounts in currency units (were raw minor units), Arabic names.
+- `short:` layout also follows `data-short` (`lib/short-screen.ts`): 72 % zoom on the shop laptop shows 6 cart lines, was 3. No migration.
+- Tests: `packages/server/test/owner-funds.test.ts`.
 
 ## 7. Gotchas learned the hard way
 
