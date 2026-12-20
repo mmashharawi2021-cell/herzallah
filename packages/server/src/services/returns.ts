@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { allocate, lineTotal as lineTotalOf, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
 import { customers, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
-import { auditApprovals, authorize } from './authz';
+import { auditApprovals, authorize, OwnerApprovalRequired, verifyOwnerPin } from './authz';
 import { negativeBoxActions, recordCash, requireOpenSession, resolvePayments } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
@@ -32,10 +32,11 @@ export interface ReturnLineInput {
 export function postSalesReturn(
   db: DbLike,
   input: {
-    invoiceId?: number; customerId?: number; lines: ReturnLineInput[]; refund: { type: 'cash'; methodId: number } | { type: 'account' };
+    invoiceId?: number; customerId?: number; lines: ReturnLineInput[];
+    refund: { type: 'cash'; methodId: number; splitToAccount?: boolean } | { type: 'account' };
     userId: number; ownerPin?: string; notes?: string; allowNegativeBox?: boolean;
   },
-): { id: number; number: number; total: Agorot } {
+): { id: number; number: number; total: Agorot; cashRefunded: Agorot; accountCredited: Agorot } {
   if (input.lines.length === 0) throw new BusinessError('المرتجع فارغ', 'return.empty');
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
@@ -135,10 +136,44 @@ export function postSalesReturn(
     }
     tx.update(salesReturns).set({ total }).where(eq(salesReturns.id, returnId)).run();
 
-    const payments = input.refund.type === 'cash' && total > 0 ? resolvePayments(tx, [{ methodId: input.refund.methodId, amount: total }]) : [];
+    // D6: Cash refund on an invoice is capped at (invoice.paid - previously refunded cash).
+    // If splitToAccount is true, only the paid portion is refunded in cash and the remainder lowers the debt.
+    // Otherwise exceeding the paid amount requires explicit owner PIN (`refund.over_paid`), even for the owner.
+    let cashAmount = input.refund.type === 'cash' ? total : 0;
+    let overPaid = false;
+    if (inv && input.refund.type === 'cash' && total > 0) {
+      const prevCash = tx.get<{ v: number | null }>(sql`
+        SELECT COALESCE(SUM(t.ils_amount), 0) AS v
+        FROM cash_transactions t
+        JOIN sales_returns sr ON sr.id = t.doc_id
+        WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${inv.id} AND sr.id <> ${returnId}`).v ?? 0;
+      const maxCash = Math.max(0, inv.paid - prevCash);
+      if (total > maxCash) {
+        if (input.refund.splitToAccount && !customer.isWalkIn) {
+          cashAmount = maxCash;
+        } else {
+          overPaid = true;
+        }
+      }
+    }
+
+    const payments = input.refund.type === 'cash' && cashAmount > 0 ? resolvePayments(tx, [{ methodId: input.refund.methodId, amount: cashAmount }]) : [];
     if (payments[0] && payments[0].currency !== 'ILS') throw new BusinessError('رد المرتجع يكون بالشيكل', 'return.refund_currency');
     const box = negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'sale_return' });
-    const approval = authorize(tx, { userId: input.userId, needed: ['sale.return', ...box], ownerPin: input.ownerPin });
+    const needed = ['sale.return' as const, ...(overPaid ? ['refund.over_paid' as const] : []), ...box];
+    const approval = authorize(tx, { userId: input.userId, needed, ownerPin: input.ownerPin });
+
+    // Even when the actor IS the owner, exceeding paid cash requires re-verifying the owner PIN (D6).
+    let overPaidApprovedBy: number | null = approval.approvedBy;
+    if (overPaid && !overPaidApprovedBy) {
+      const ownerId = verifyOwnerPin(tx, input.ownerPin, input.userId);
+      if (!ownerId) {
+        if (input.ownerPin) throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
+        throw new OwnerApprovalRequired(['refund.over_paid']);
+      }
+      overPaidApprovedBy = ownerId;
+    }
+
     if (!inv) {
       const role = tx.get<{ role: string }>(sql`SELECT role FROM users WHERE id = ${input.userId}`).role;
       if (role !== 'owner' && !approval.approvedBy) throw new BusinessError('المرتجع بدون فاتورة للمالك فقط', 'return.free_owner_only');
@@ -147,13 +182,14 @@ export function postSalesReturn(
     const date = session.businessDate;
     postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'sale_return', docId: returnId, credit: total, description: `مرتجع مبيعات ${number}${inv ? ` (فاتورة ${inv.number})` : ''}`, sessionId: session.id, userId: input.userId });
     if (payments.length > 0) {
-      postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'return_refund', docId: returnId, debit: total, description: `رد مبلغ مرتجع ${number}`, sessionId: session.id, userId: input.userId });
+      postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'return_refund', docId: returnId, debit: cashAmount, description: `رد مبلغ مرتجع ${number}`, sessionId: session.id, userId: input.userId });
       recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'sale_return', docId: returnId, userId: input.userId, payments });
     }
-    if (approval.approvedBy) {
-      auditApprovals(tx, { userId: input.userId, approvedBy: approval.approvedBy, actions: approval.approvedActions, sessionId: session.id, entity: 'sales_return', entityId: returnId, details: { number, total, invoice: inv?.number ?? null } });
+    const approvedActions = [...new Set([...approval.approvedActions, ...(overPaid && overPaidApprovedBy ? ['refund.over_paid' as const] : [])])];
+    if (overPaidApprovedBy && approvedActions.length > 0) {
+      auditApprovals(tx, { userId: input.userId, approvedBy: overPaidApprovedBy, actions: approvedActions, sessionId: session.id, entity: 'sales_return', entityId: returnId, details: { number, total, cashRefunded: cashAmount, invoice: inv?.number ?? null, overPaid } });
     }
-    return { id: returnId, number, total };
+    return { id: returnId, number, total, cashRefunded: cashAmount, accountCredited: total - cashAmount };
   });
 }
 

@@ -1,9 +1,10 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { allocate, assertAgorot, lineTotal, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
-import { productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
+import { auditLog, productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
 import { businessDate, getOpenSession, negativeBoxActions, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
-import { postLedger } from './ledger';
+import { partyBalance, postLedger } from './ledger';
+import { assertPostingDate } from './posting-date';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
 import { receiveStock, removeStockAtValue } from './stock';
@@ -63,6 +64,8 @@ export function postPurchase(
     discount?: Agorot; payments?: PaymentInput[]; userId: number; notes?: string;
     /** Owner confirmed paying more than the box holds (phase-2 note: purchases were not box-checked). */
     allowNegativeBox?: boolean;
+    ownerPin?: string;
+    backdateReason?: string;
   },
 ): { id: number; number: number; total: Agorot; paid: Agorot; costChanges: CostChange[] } {
   if (input.lines.length === 0) throw new BusinessError('فاتورة الشراء فارغة', 'purchase.empty');
@@ -72,7 +75,14 @@ export function postPurchase(
     if (!tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get()) {
       throw new BusinessError('المورد غير موجود', 'supplier.not_found');
     }
-    const date = input.date ?? businessDate(tx);
+    const requestedDate = input.date ?? businessDate(tx);
+    const dateCheck = assertPostingDate(tx, {
+      date: requestedDate,
+      userId: input.userId,
+      ownerPin: input.ownerPin,
+      reason: input.backdateReason ?? input.notes,
+    });
+    const date = dateCheck.date;
     const lines = input.lines.map((l) => {
       const unit = loadUnit(tx, l.productId, l.unitId);
       assertAgorot(l.unitCost, 'سعر الشراء');
@@ -133,6 +143,13 @@ export function postPurchase(
         debit: paid, description: `دفعة على فاتورة شراء ${number}`, sessionId: session.id, userId: input.userId,
       });
       recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'purchase', docId: id, userId: input.userId, payments });
+    }
+    if (dateCheck.backdated) {
+      tx.insert(auditLog).values({
+        userId: input.userId, approvedByUserId: dateCheck.approvedBy, sessionId: session?.id ?? null,
+        action: 'purchase.backdated', entity: 'purchase_invoice', entityId: id,
+        after: { number, date, backdated: true, reason: input.backdateReason ?? input.notes ?? null },
+      }).run();
     }
     const costChanges = productIds
       .map((pid) => ({ pid, before: avgBefore.get(pid)!, after: avgCost(tx, pid) }))
@@ -196,8 +213,102 @@ export function getPurchaseDetail(db: DbLike, id: number) {
     WHERE t.doc_type = 'purchase' AND t.doc_id = ${id} AND t.direction = 'out' ORDER BY t.id`);
   const returns = db.all<{ id: number; number: number; createdAt: number; total: number }>(sql`
     SELECT id, number, created_at AS createdAt, total FROM purchase_returns WHERE purchase_id = ${id} ORDER BY id`);
+  const returnsTotal = sum(returns.map((r) => r.total));
+  const netTotal = Math.max(0, inv.total - returnsTotal);
+  const remaining = supplierPurchaseRemainingMap(db, inv.supplierId).get(inv.id)?.remaining ?? 0;
+  const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' =
+    netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
   const supplierPhone = db.get<{ phone: string | null } | undefined>(sql`SELECT phone FROM suppliers WHERE id = ${inv.supplierId}`)?.phone ?? null;
-  return { ...inv, supplierPhone, items, payments, returns };
+  return { ...inv, supplierPhone, items, payments, returns, returnsTotal, netTotal, remaining, paymentStatus };
+}
+
+/** FIFO remaining balance per purchase invoice for one supplier (mirrors customerInvoiceRemainingMap). */
+export function supplierPurchaseRemainingMap(db: DbLike, supplierId: number): Map<number, { netTotal: Agorot; remaining: Agorot }> {
+  const bal = partyBalance(db, 'supplier', supplierId);
+  const rows = db.all<{ id: number; total: number; returnsTotal: number }>(sql`
+    SELECT pi.id, pi.total, COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id), 0) AS returnsTotal
+    FROM purchase_invoices pi
+    WHERE pi.supplier_id = ${supplierId}
+    ORDER BY pi.date DESC, pi.id DESC`);
+  const map = new Map<number, { netTotal: Agorot; remaining: Agorot }>();
+  let debtLeft = Math.max(0, bal);
+  for (const r of rows) {
+    const netTotal = Math.max(0, r.total - r.returnsTotal);
+    const rem = Math.min(debtLeft, netTotal);
+    debtLeft -= rem;
+    map.set(r.id, { netTotal, remaining: rem });
+  }
+  return map;
+}
+
+/** Last paid purchase cost per supplier for a product (excludes free/bonus zero-cost lines). Owner only. */
+export function getProductLastCosts(db: DbLike, productId: number) {
+  const prod = db.select({
+    id: products.id,
+    name: products.name,
+    lastCostAgorot: products.lastCostAgorot,
+    lastCostBaseQty: products.lastCostBaseQty,
+  }).from(products).where(eq(products.id, productId)).get();
+  if (!prod) throw new BusinessError('الصنف غير موجود', 'product.not_found');
+
+  const rows = db.all<{
+    supplierId: number;
+    supplierName: string;
+    purchaseId: number;
+    purchaseNumber: number;
+    date: string;
+    unitId: number;
+    unitName: string;
+    factor: number;
+    unitCost: number;
+    stockCost: number;
+    baseQty: number;
+  }>(sql`
+    SELECT pi.supplier_id AS supplierId, s.name AS supplierName, pi.id AS purchaseId, pi.number AS purchaseNumber,
+      pi.date, it.unit_id AS unitId, u.name AS unitName, it.factor, it.unit_cost AS unitCost,
+      it.stock_cost AS stockCost, it.base_qty AS baseQty
+    FROM purchase_items it
+    JOIN purchase_invoices pi ON pi.id = it.purchase_id
+    JOIN suppliers s ON s.id = pi.supplier_id
+    JOIN product_units u ON u.id = it.unit_id
+    WHERE it.product_id = ${productId} AND it.unit_cost > 0 AND it.base_qty > 0
+    ORDER BY pi.date DESC, pi.id DESC, it.id DESC`);
+
+  const seen = new Set<number>();
+  const bySupplier: {
+    supplierId: number;
+    supplierName: string;
+    purchaseId: number;
+    purchaseNumber: number;
+    date: string;
+    unitId: number;
+    unitName: string;
+    factor: number;
+    unitCost: Agorot;
+    baseCostAgorot: Agorot;
+  }[] = [];
+  for (const r of rows) {
+    if (seen.has(r.supplierId)) continue;
+    seen.add(r.supplierId);
+    bySupplier.push({
+      supplierId: r.supplierId,
+      supplierName: r.supplierName,
+      purchaseId: r.purchaseId,
+      purchaseNumber: r.purchaseNumber,
+      date: r.date,
+      unitId: r.unitId,
+      unitName: r.unitName,
+      factor: r.factor,
+      unitCost: r.unitCost,
+      baseCostAgorot: mulDivRound(r.stockCost, 1, r.baseQty),
+    });
+  }
+  return {
+    productId: prod.id,
+    lastCostAgorot: prod.lastCostAgorot,
+    lastCostBaseQty: prod.lastCostBaseQty,
+    bySupplier,
+  };
 }
 
 export type PurchaseDetail = ReturnType<typeof getPurchaseDetail>;
@@ -223,13 +334,24 @@ export function getPurchaseReturnDetail(db: DbLike, id: number) {
 export type PurchaseReturnDetail = ReturnType<typeof getPurchaseReturnDetail>;
 
 export function listPurchases(db: DbLike, opts: { supplierId?: number; from?: string; to?: string }) {
-  return db.all<{ id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }>(sql`
-    SELECT pi.id, pi.number, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.total, pi.paid, u.name AS user,
-      (SELECT COUNT(*) FROM purchase_returns r WHERE r.purchase_id = pi.id) AS returns
+  const raw = db.all<{ id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number; returnsTotal: number }>(sql`
+    SELECT pi.id, pi.number, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.total, pi.paid, u.name AS user,
+      (SELECT COUNT(*) FROM purchase_returns r WHERE r.purchase_id = pi.id) AS returns,
+      COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id), 0) AS returnsTotal
     FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id
     WHERE (${opts.supplierId ?? null} IS NULL OR pi.supplier_id = ${opts.supplierId ?? null})
       AND pi.date >= ${opts.from ?? '0000-01-01'} AND pi.date <= ${opts.to ?? '9999-12-31'}
     ORDER BY pi.date DESC, pi.id DESC LIMIT 300`);
+  const bySupplier = new Map<number, Map<number, { netTotal: Agorot; remaining: Agorot }>>();
+  return raw.map((r) => {
+    let m = bySupplier.get(r.supplierId);
+    if (!m) { m = supplierPurchaseRemainingMap(db, r.supplierId); bySupplier.set(r.supplierId, m); }
+    const netTotal = Math.max(0, r.total - r.returnsTotal);
+    const remaining = m.get(r.id)?.remaining ?? 0;
+    const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' =
+      netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
+    return { ...r, netTotal, remaining, paymentStatus };
+  });
 }
 
 export interface PurchaseReturnLine {

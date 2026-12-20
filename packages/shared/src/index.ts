@@ -6,6 +6,8 @@ export * from './fx';
 export * from './search';
 export * from './tafqeet';
 export * from './smart-invoice';
+export * from './balance';
+
 export * from './ui-zoom';
 export * from './pricing';
 export * from './report-summary';

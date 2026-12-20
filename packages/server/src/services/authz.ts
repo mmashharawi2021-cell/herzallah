@@ -19,11 +19,23 @@ export const GUARDED_ACTIONS = {
   'fx.rate_override': 'تغيير سعر الصرف عن السعر المعتمد',
   'stock.count_approve': 'اعتماد الجرد وتسوية المخزون',
   'cash.negative_box': 'صرف مبلغ أكبر من رصيد الصندوق',
+  'discount.settlement': 'خصم تسوية عند القبض',
+  'return.price': 'تعديل سعر المرتجع',
+  'refund.over_paid': 'مرتجع نقدي يتجاوز المدفوع على الفاتورة',
+  'doc.backdate': 'تسجيل مستند بتاريخ يوم مغلق أو قديم',
 } as const;
 export type GuardedAction = keyof typeof GUARDED_ACTIONS;
 
 /** Always behind the owner PIN for a cashier, whatever the saved permissions say (older installs lack them). */
-const ALWAYS_GUARDED: GuardedAction[] = ['price.below_cost', 'fx.rate_override', 'stock.count_approve', 'cash.negative_box'];
+const ALWAYS_GUARDED: GuardedAction[] = [
+  'price.below_cost',
+  'fx.rate_override',
+  'stock.count_approve',
+  'cash.negative_box',
+  'return.price',
+  'refund.over_paid',
+  'doc.backdate',
+];
 
 export interface Permissions {
   cashierMaxDiscountPercent: number;
@@ -221,6 +233,26 @@ export function authorize(
     throw new OwnerApprovalRequired(gated);
   }
   return { approvedBy: ownerId, approvedActions: gated };
+}
+
+/**
+ * Requires the actor to be an active owner AND re-verifies the owner PIN (used for high-risk
+ * operations like backdating into a closed/old day or cash refund above paid amount).
+ */
+export function requireOwnerWithPin(
+  db: DbLike,
+  input: { userId: number; action: GuardedAction; ownerPin?: string },
+): number {
+  const user = getActiveUser(db, input.userId);
+  if (user.role !== 'owner') {
+    throw new BusinessError('هذه العملية متاحة للمالك فقط', 'auth.forbidden');
+  }
+  const ownerId = verifyOwnerPin(db, input.ownerPin, input.userId);
+  if (!ownerId) {
+    if (input.ownerPin) throw new BusinessError('رمز المالك غير صحيح', 'auth.owner_pin_wrong');
+    throw new OwnerApprovalRequired([input.action]);
+  }
+  return ownerId;
 }
 
 export function auditApprovals(

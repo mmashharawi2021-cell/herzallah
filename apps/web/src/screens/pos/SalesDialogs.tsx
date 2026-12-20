@@ -8,6 +8,7 @@ import { Badge, Select } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { useAskDialog } from '@/components/AskDialog';
+import { useRiskConfirm } from '@/components/RiskConfirmDialog';
 import { api, ApiError } from '@/lib/api';
 import { withBoxConfirm } from '@/lib/box-confirm';
 import { cn, dateText, shekel, TIER_LABELS, timeText } from '@/lib/format';
@@ -47,12 +48,14 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   const [damaged, setDamaged] = useState<Record<number, boolean>>({});
   const [freeLines, setFreeLines] = useState<{ product: ProductRow; unitId: number; qty: string; damaged: boolean }[]>([]);
   const [refund, setRefund] = useState<string>('cash');
+  const [splitToAccount, setSplitToAccount] = useState(true);
   const [methodId, setMethodId] = useState<string>('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<ReturnDetail | null>(null);
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const ask = useAskDialog();
+  const risk = useRiskConfirm();
   const target = inv?.customer ?? customer;
 
   const load = async () => {
@@ -61,7 +64,8 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
       const d = await api<SaleDetail>(`/api/sales/by-number/${Number(number)}`);
       setInv(d);
       setQty({});
-      setRefund(d.customer.isWalkIn ? 'cash' : 'account');
+      const hasRem = (d.remaining ?? d.onAccount) > 0;
+      setRefund(!d.customer.isWalkIn && hasRem ? 'account' : 'cash');
     } catch (e) {
       setInv(null);
       setError(e instanceof ApiError ? e.message : 'تعذر تحميل الفاتورة');
@@ -74,6 +78,20 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
       ? freeLines.map((l) => ({ productId: l.product.id, unitId: l.unitId, qty: Number(l.qty), toDamaged: l.damaged }))
       : (inv?.items ?? []).filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({ invoiceItemId: i.id, qty: Number(qty[i.id]), toDamaged: !!damaged[i.id] }));
     if (lines.length === 0 || lines.some((l) => !Number.isSafeInteger(l.qty) || l.qty <= 0)) return setError('أدخل كميات صحيحة للمرتجع');
+    const ok = await risk.confirm({
+      title: 'تأكيد تسجيل مرتجع مبيعات',
+      tone: 'warn',
+      impacts: [
+        refund === 'account'
+          ? 'سيُخصم مبلغ المرتجع من رصيد العميل.'
+          : splitToAccount && inv && !target?.isWalkIn
+            ? `سيُرد نقداً بحد أقصى المدفوع على الفاتورة (${shekel(inv.maxCashRefundable ?? inv.paid)})، والباقي ينزل من حساب العميل.`
+            : 'سيخرج مبلغ المرتجع نقداً من الصندوق المختار.',
+        'تُعاد الأصناف السليمة إلى نفس دفعات المخزون.',
+      ],
+      confirmLabel: 'تأكيد وحفظ المرتجع',
+    });
+    if (!ok.confirmed) return;
     const mId = Number(methodId || refundMethods[0]?.id);
     setBusy(true);
     try {
@@ -81,7 +99,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
         api<{ number: number; total: number; detail: ReturnDetail }>('/api/returns', {
           body: {
             invoiceId: free ? undefined : inv?.id, customerId: free ? target?.id : undefined, lines, ownerPin, allowNegativeBox,
-            refund: refund === 'account' ? { type: 'account' } : { type: 'cash', methodId: mId },
+            refund: refund === 'account' ? { type: 'account' } : { type: 'cash', methodId: mId, splitToAccount: !free && !target?.isWalkIn && splitToAccount },
           },
         }),
       ));
@@ -112,6 +130,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()} title="مرتجع مبيعات (F6)" className="w-[min(1000px,calc(100vw-32px))]">
       {ask.dialog}
+      {risk.dialog}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         {!free && (
           <>
@@ -192,6 +211,12 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                 {refundMethods.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </Select>
             </Field>
+          )}
+          {refund === 'cash' && inv && !free && !target?.isWalkIn && (
+            <label className="flex items-center gap-2 text-sm font-bold text-warn">
+              <input type="checkbox" checked={splitToAccount} onChange={(e) => setSplitToAccount(e.target.checked)} />
+              الحد النقدي <span className="num">{shekel(inv.maxCashRefundable ?? inv.paid)}</span> (الباقي على الحساب)
+            </label>
           )}
           <Button size="lg" className="ms-auto" disabled={busy} onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ المرتجع</Button>
         </div>

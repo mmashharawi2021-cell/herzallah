@@ -3,7 +3,9 @@ import { ArrowLeftRight, HandCoins, Image, Printer, Save, Trash2 } from 'lucide-
 import { useDeferredValue, useState } from 'react';
 import { formatShekel, parseShekel, similarNames } from '@herzallah/shared';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
+import { BalanceText } from '@/components/BalanceText';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
+import { useRiskConfirm } from '@/components/RiskConfirmDialog';
 import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
 import { Dialog, DialogActions } from '@/components/ui/dialog';
@@ -170,11 +172,28 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   const receipt = kind === 'customer';
   const approval = useOwnerApproval();
   const ask = useAskDialog();
+  const risk = useRiskConfirm();
+  const afterBal = party.balance - pay.totalIls;
+  const overPayingSupplier = !receipt && pay.totalIls > 0 && afterBal < 0;
 
   const save = useMutation({
     mutationFn: async () => {
       if (pay.invalid) throw new Error('يوجد مبلغ أو سعر صرف غير صالح');
       if (pay.totalIls <= 0) throw new Error('أدخل مبلغ السند');
+      const ok = await risk.confirm({
+        title: receipt ? 'تأكيد تسجيل سند قبض' : 'تأكيد تسجيل سند صرف للمورد',
+        tone: 'warn',
+        party: { type: kind, name: party.name, balanceBefore: party.balance, balanceAfter: afterBal },
+        amount: pay.totalIls,
+        warning: overPayingSupplier
+          ? `تنبيه: المبلغ المدفوع أكبر من المستحق للمورد — سيصبح رصيد لنا عند المورد بمبلغ ${shekel(-afterBal)}.`
+          : undefined,
+        impacts: [
+          receipt ? 'سيدخل المبلغ في الصندوق المختار.' : 'سيخرج المبلغ من الصندوق المختار.',
+        ],
+        confirmLabel: 'تأكيد وحفظ السند',
+      });
+      if (!ok.confirmed) return null;
       const post = (ownerPin?: string, allowNegativeBox?: true) => api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
         body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined, ...(ownerPin ? { ownerPin } : {}), ...(allowNegativeBox ? { allowNegativeBox } : {}) },
       });
@@ -204,22 +223,28 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`${receipt ? 'سند قبض من' : 'سند صرف إلى'}: ${party.name}`}
-      description={`${receipt ? 'الرصيد المستحق على العميل' : 'المستحق للمورد'}: ${shekel(party.balance)}`} className="w-[min(860px,calc(100vw-32px))]">
+      description={<BalanceText partyType={kind} balance={party.balance} />} className="w-[min(860px,calc(100vw-32px))]">
       <div onKeyDown={stopEnter}>
         <PaymentLines autoFocus onChange={setPay} />
+        {overPayingSupplier && (
+          <div className="mt-3 rounded-xl bg-warn-bg px-4 py-2.5 text-base font-bold text-warn">
+            تنبيه: المبلغ يتجاوز المستحق للمورد — سيُسجَّل <span className="num">{shekel(-afterBal)}</span> كـ «رصيد لنا عند المورد».
+          </div>
+        )}
         <div className="mt-3"><Field label="البيان"><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={receipt ? 'دفعة من الحساب' : 'دفعة على الحساب'} /></Field></div>
       </div>
       {/* sticky: the save button and the balance after the voucher stay on screen at 1093 × 544 (3.7) */}
       <DialogActions>
         <div className="mb-2 empty:hidden"><ErrorText>{error}</ErrorText></div>
         <div className="flex flex-wrap items-center justify-end gap-3">
-          {pay.totalIls > 0 && <p className="me-auto text-base text-muted">الرصيد بعد السند: <b className="num">{shekel(party.balance - pay.totalIls)}</b></p>}
+          {pay.totalIls > 0 && <p className="me-auto text-base text-muted">الرصيد بعد السند: <BalanceText partyType={kind} balance={afterBal} /></p>}
           <Button variant="outline" size="lg" className="short:h-12" onClick={onClose}>إلغاء</Button>
           <Button size="lg" className="short:h-12" disabled={save.isPending} onClick={() => save.mutate()}><HandCoins className="size-5" /> حفظ السند</Button>
         </div>
       </DialogActions>
       {approval.dialog}
       {ask.dialog}
+      {risk.dialog}
     </Dialog>
   );
 }
@@ -240,15 +265,29 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
   const [saved, setSaved] = useState<ClearingDetail | null>(null);
   const c = customers.data?.find((x) => x.id === Number(cId));
   const s = suppliers.data?.find((x) => x.id === Number(sId));
+  const risk = useRiskConfirm();
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!c || !s) throw new Error('اختر العميل والمورد');
       const a = parseMoney(amount);
       if (a <= 0) throw new Error('أدخل المبلغ');
+      const ok = await risk.confirm({
+        title: 'تأكيد تسجيل سند مقاصة',
+        tone: 'warn',
+        party: { type: 'customer', name: c.name, balanceBefore: c.balance, balanceAfter: c.balance - a },
+        amount: a,
+        impacts: [
+          `المورد «${s.name}»: ينخفض المستحق له بمبلغ ${shekel(a)} (بعد المقاصة: ${shekel(Math.abs(s.balance - a))})`,
+          'لا يتأثر أي صندوق نقدي أو إلكتروني في المحل.',
+        ],
+        confirmLabel: 'تأكيد وحفظ المقاصة',
+      });
+      if (!ok.confirmed) return null;
       return api<ClearingDetail>('/api/vouchers/clearing', { body: { customerId: c.id, supplierId: s.id, amount: a, reference: reference || undefined, notes: notes || undefined } });
     },
     onSuccess: (v) => {
+      if (!v) return;
       setSaved(v);
       void qc.invalidateQueries();
     },
@@ -286,6 +325,7 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
           <Button size="lg" className="short:h-12" disabled={save.isPending} onClick={() => save.mutate()}><ArrowLeftRight className="size-5" /> حفظ سند المقاصة</Button>
         </div>
       </DialogActions>
+      {risk.dialog}
     </Dialog>
   );
 }

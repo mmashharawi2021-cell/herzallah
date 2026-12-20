@@ -169,6 +169,11 @@ export interface SaleDetail {
   total: number;
   paid: number;
   onAccount: number;
+  returnsTotal?: number;
+  netTotal?: number;
+  remaining?: number;
+  paymentStatus?: 'paid' | 'partial' | 'credit' | 'returned' | 'voided';
+  maxCashRefundable?: number;
   previousBalance: number;
   currentBalance: number;
   notes: string | null;
@@ -292,6 +297,7 @@ export interface StatementRow {
   /** Voucher / clearing rows: still posted or cancelled. */
   docStatus: 'posted' | 'voided' | null;
   description: string | null;
+  itemDetails?: string[];
   debit: number;
   credit: number;
   balance: number;
@@ -303,10 +309,13 @@ export interface Statement {
   from: string | null;
   to: string | null;
   openingBalance: number;
+  openingBalanceLabel?: string;
   rows: StatementRow[];
   totalDebit: number;
   totalCredit: number;
   closingBalance: number;
+  closingBalanceLabel?: string;
+  closingBalanceShort?: string;
 }
 
 export interface Supplier {

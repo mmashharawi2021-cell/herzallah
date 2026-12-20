@@ -9,8 +9,9 @@ import { DAMAGE_REASONS, postDamage, postStockCount, previewCount } from '../ser
 import { assertNoOpenCount } from '../services/stock-counts';
 import {
   createProduct, deleteCategory, ensureCategory, findByBarcode, generateBarcode, getProductDetail, listCategories, listProducts,
-  productMovements, renameCategory, setProductActive, updateProduct, deleteProduct,
+  productMovements, renameCategory, setProductActive, updateProduct, deleteProduct, updateUnitPrices,
 } from '../services/products';
+import { getProductLastCosts } from '../services/purchases';
 
 /** Catalog writes, stock adjustments and imports are owner-only; the cashier can browse (without costs). */
 export function requireOwner(req: FastifyRequest) {
@@ -110,6 +111,35 @@ export function registerCatalogRoutes(r: FastifyInstance, db: Db) {
   r.post('/api/barcodes/generate', async (req) => {
     requireOwner(req);
     return { barcode: generateBarcode(db) };
+  });
+
+  r.get('/api/products/:id/last-costs', async (req) => {
+    requireOwner(req);
+    return getProductLastCosts(db, z.object({ id: z.coerce.number().int() }).parse(req.params).id);
+  });
+  r.put('/api/product-units/prices/bulk', async (req) => {
+    requireOwner(req);
+    const body = z.object({
+      updates: z.array(z.object({
+        productId: z.number().int(),
+        unitId: z.number().int(),
+        priceRetail: money,
+        priceWholesale: money,
+        priceSuperWholesale: money,
+      })).min(1).max(500),
+    }).parse(req.body);
+    const byProduct = new Map<number, { id: number; priceRetail: number; priceWholesale: number; priceSuperWholesale: number }[]>();
+    for (const u of body.updates) {
+      const list = byProduct.get(u.productId) ?? [];
+      list.push({ id: u.unitId, priceRetail: u.priceRetail, priceWholesale: u.priceWholesale, priceSuperWholesale: u.priceSuperWholesale });
+      byProduct.set(u.productId, list);
+    }
+    db.transaction((tx) => {
+      for (const [productId, units] of byProduct) {
+        updateUnitPrices(tx, productId, units, req.user!.id);
+      }
+    });
+    return { ok: true, updated: body.updates.length };
   });
 
   // ---- stock adjustments

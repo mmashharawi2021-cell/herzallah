@@ -1,4 +1,4 @@
-import { matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
+import { balanceWords, matchesAll, normalizeArabic, type Agorot } from '@herzallah/shared';
 import { eq, sql } from 'drizzle-orm';
 import { auditLog, customers, suppliers, type PriceTier } from '../db/schema';
 import { BusinessError, today, type DbLike } from './context';
@@ -247,9 +247,160 @@ export interface StatementRow {
   /** For voucher and clearing rows: whether the document is still posted or was cancelled. */
   docStatus: 'posted' | 'voided' | null;
   description: string | null;
+  /** Optional expanded item lines when printing with item details. */
+  itemDetails?: string[];
   debit: Agorot;
   credit: Agorot;
   balance: Agorot;
+}
+
+/** Builds a rich, role-safe Arabic description for a statement row on read (no schema change). */
+function enrichStatementRow(
+  db: DbLike,
+  r: Omit<StatementRow, 'label' | 'balance'>,
+  opts: { partyType: 'customer' | 'supplier'; role: 'owner' | 'cashier'; includeItemDetails?: boolean },
+): { description: string | null; itemDetails?: string[] } {
+  const isCashier = opts.role === 'cashier';
+  const id = r.docId;
+  if (!id) return { description: r.description };
+
+  // Vouchers (receipt / payment / void)
+  if (r.docType === 'receipt' || r.docType === 'payment' || r.docType === 'receipt_void' || r.docType === 'payment_void') {
+    const v = db.get<{ number: number; notes: string | null; userRole: string } | undefined>(sql`
+      SELECT v.number, v.notes, u.role AS userRole FROM vouchers v JOIN users u ON u.id = v.user_id WHERE v.id = ${id}`);
+    const baseType = r.docType.replace('_void', '');
+    const methods = db.all<{ name: string; reference: string | null }>(sql`
+      SELECT m.name, t.reference FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id
+      WHERE t.doc_type = ${baseType} AND t.doc_id = ${id} ORDER BY t.id`);
+    const parts: string[] = [];
+    if (r.docType.endsWith('_void')) {
+      parts.push(`إلغاء ${baseType === 'receipt' ? 'سند قبض' : 'سند صرف'} ${v?.number ?? r.docNumber ?? ''}`.trim());
+      if (r.description && r.description.includes('—')) parts.push(r.description.split('—').slice(1).join('—').trim());
+    } else {
+      const mText = [...new Set(methods.map((m) => m.name))].join(' + ');
+      const refs = methods.map((m) => m.reference?.trim()).filter(Boolean);
+      if (mText) parts.push(mText);
+      if (refs.length) parts.push(`مرجع: ${refs.join('، ')}`);
+      // Cashier: omit notes authored by owner
+      if (v?.notes?.trim() && !(isCashier && v.userRole === 'owner')) parts.push(v.notes.trim());
+    }
+    return { description: parts.length ? parts.join(' · ') : r.description };
+  }
+
+  // Sales invoices
+  if (r.docType === 'sale' || r.docType === 'sale_payment' || r.docType === 'sale_void' || r.docType === 'sale_void_refund') {
+    const inv = db.get<{ number: number | null; paid: number; onAccount: number; notes: string | null; userRole: string } | undefined>(sql`
+      SELECT i.number, i.paid, i.on_account AS onAccount, i.notes, u.role AS userRole
+      FROM sales_invoices i JOIN users u ON u.id = i.user_id WHERE i.id = ${id}`);
+    if (r.docType === 'sale_payment') {
+      const methods = db.all<{ name: string; reference: string | null }>(sql`
+        SELECT m.name, t.reference FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id
+        WHERE t.doc_type = 'sale' AND t.doc_id = ${id} AND t.direction = 'in' ORDER BY t.id`);
+      const mText = [...new Set(methods.map((m) => m.name))].join(' + ');
+      return { description: mText ? `دفعة فاتورة ${inv?.number ?? r.docNumber ?? ''} — ${mText}` : r.description };
+    }
+    if (r.docType === 'sale_void' || r.docType === 'sale_void_refund') {
+      const voidAudit = db.get<{ after: string | null } | undefined>(sql`
+        SELECT after FROM audit_log WHERE entity = 'sales_invoice' AND entity_id = ${id} AND action IN ('invoice.void', 'invoice.reissue') ORDER BY id DESC LIMIT 1`);
+      let reason = '';
+      if (voidAudit?.after) {
+        try {
+          const parsed = typeof voidAudit.after === 'string' ? JSON.parse(voidAudit.after) : voidAudit.after;
+          if (parsed?.reason) reason = String(parsed.reason).trim();
+        } catch { /* ignore */ }
+      }
+      const prefix = r.docType === 'sale_void_refund' ? `رد مدفوع فاتورة ملغاة ${inv?.number ?? ''}` : `إلغاء فاتورة ${inv?.number ?? ''}`;
+      return { description: reason ? `${prefix.trim()} — ${reason}` : (r.description ?? prefix.trim()) };
+    }
+    const items = db.all<{ name: string; qty: number; unitName: string }>(sql`
+      SELECT p.name, si.qty, u.name AS unitName
+      FROM sales_invoice_items si JOIN products p ON p.id = si.product_id JOIN product_units u ON u.id = si.unit_id
+      WHERE si.invoice_id = ${id} ORDER BY si.line_no`);
+    const payMode = inv ? (inv.onAccount === 0 ? 'نقدي' : inv.paid === 0 ? 'آجل' : 'دفع جزئي') : '';
+    const itemSummary = items.length === 0 ? ''
+      : items.length === 1 ? items[0]!.name
+      : `${items.length} أصناف: ${items[0]!.name}…`;
+    const parts = [payMode, itemSummary].filter(Boolean);
+    if (inv?.notes?.trim() && !(isCashier && inv.userRole === 'owner')) parts.push(inv.notes.trim());
+    const itemDetails = opts.includeItemDetails ? items.map((i) => `${i.name} (${i.qty} ${i.unitName})`) : undefined;
+    return { description: parts.length ? parts.join(' — ') : r.description, itemDetails };
+  }
+
+  // Purchases (owner only; cashier never gets supplier statements, but guard defensively)
+  if (r.docType === 'purchase' || r.docType === 'purchase_payment') {
+    if (isCashier) return { description: DOC_LABELS[r.docType] ?? r.docType };
+    const p = db.get<{ number: number; supplierInvoiceNo: string | null; notes: string | null } | undefined>(sql`
+      SELECT number, supplier_invoice_no AS supplierInvoiceNo, notes FROM purchase_invoices WHERE id = ${id}`);
+    if (r.docType === 'purchase_payment') {
+      const methods = db.all<{ name: string }>(sql`
+        SELECT m.name FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id
+        WHERE t.doc_type = 'purchase' AND t.doc_id = ${id} ORDER BY t.id`);
+      const mText = [...new Set(methods.map((m) => m.name))].join(' + ');
+      return { description: mText ? `دفعة فاتورة شراء ${p?.number ?? ''} — ${mText}` : r.description };
+    }
+    const items = db.all<{ name: string; qty: number; unitName: string }>(sql`
+      SELECT pr.name, pi.qty, u.name AS unitName
+      FROM purchase_items pi JOIN products pr ON pr.id = pi.product_id JOIN product_units u ON u.id = pi.unit_id
+      WHERE pi.purchase_id = ${id} ORDER BY pi.id`);
+    const parts: string[] = [];
+    if (p?.supplierInvoiceNo?.trim()) parts.push(`فاتورة المورد ${p.supplierInvoiceNo.trim()}`);
+    if (items.length === 1) parts.push(items[0]!.name);
+    else if (items.length > 1) parts.push(`${items.length} أصناف: ${items[0]!.name}…`);
+    if (p?.notes?.trim()) parts.push(p.notes.trim());
+    const itemDetails = opts.includeItemDetails ? items.map((i) => `${i.name} (${i.qty} ${i.unitName})`) : undefined;
+    return { description: parts.length ? parts.join(' — ') : r.description, itemDetails };
+  }
+
+  // Sales returns
+  if (r.docType === 'sale_return' || r.docType === 'return_refund') {
+    const ret = db.get<{ number: number; invoiceNumber: number | null; notes: string | null; userRole: string } | undefined>(sql`
+      SELECT sr.number, i.number AS invoiceNumber, sr.notes, u.role AS userRole
+      FROM sales_returns sr LEFT JOIN sales_invoices i ON i.id = sr.invoice_id JOIN users u ON u.id = sr.user_id
+      WHERE sr.id = ${id}`);
+    const parts: string[] = [];
+    parts.push(ret?.invoiceNumber ? `من فاتورة ${ret.invoiceNumber}` : 'مرتجع حر');
+    if (ret?.notes?.trim() && !(isCashier && ret.userRole === 'owner')) parts.push(ret.notes.trim());
+    return { description: parts.join(' · ') };
+  }
+
+  // Purchase returns
+  if (r.docType === 'purchase_return' || r.docType === 'purchase_return_refund') {
+    if (isCashier) return { description: DOC_LABELS[r.docType] ?? r.docType };
+    const ret = db.get<{ number: number; purchaseNumber: number | null; notes: string | null } | undefined>(sql`
+      SELECT pr.number, pi.number AS purchaseNumber, pr.notes
+      FROM purchase_returns pr LEFT JOIN purchase_invoices pi ON pi.id = pr.purchase_id
+      WHERE pr.id = ${id}`);
+    const parts: string[] = [];
+    parts.push(ret?.purchaseNumber ? `من فاتورة شراء ${ret.purchaseNumber}` : 'مرتجع مشتريات حر');
+    if (ret?.notes?.trim()) parts.push(ret.notes.trim());
+    return { description: parts.join(' · ') };
+  }
+
+  // Clearing vouchers (CRITICAL for cashier: NEVER expose supplier name or owner notes!)
+  if (r.docType === 'clearing' || r.docType === 'clearing_void') {
+    const cl = db.get<{ number: number; reference: string | null; notes: string | null; supplierName: string; customerName: string } | undefined>(sql`
+      SELECT c.number, c.reference, c.notes, s.name AS supplierName, cu.name AS customerName
+      FROM clearing_vouchers c JOIN suppliers s ON s.id = c.supplier_id JOIN customers cu ON cu.id = c.customer_id
+      WHERE c.id = ${id}`);
+    const isVoid = r.docType === 'clearing_void';
+    if (isCashier) {
+      const parts = [isVoid ? `إلغاء سند مقاصة ${cl?.number ?? r.docNumber ?? ''}` : 'تحويل مباشر'];
+      if (cl?.reference?.trim()) parts.push(`حوالة ${cl.reference.trim()}`);
+      return { description: parts.join(' — ') };
+    }
+    const parts: string[] = [];
+    if (isVoid) {
+      parts.push(`إلغاء سند مقاصة ${cl?.number ?? r.docNumber ?? ''}`);
+      if (r.description && r.description.includes('—')) parts.push(r.description.split('—').slice(1).join('—').trim());
+    } else if (cl) {
+      parts.push(opts.partyType === 'customer' ? `تحويل مباشر للمورد ${cl.supplierName}` : `تحويل مباشر من العميل ${cl.customerName}`);
+      if (cl.reference?.trim()) parts.push(`حوالة ${cl.reference.trim()}`);
+      if (cl.notes?.trim()) parts.push(cl.notes.trim());
+    }
+    return { description: parts.length ? parts.join(' · ') : r.description };
+  }
+
+  return { description: r.description };
 }
 
 /**
@@ -257,7 +408,16 @@ export interface StatementRow {
  * with a running balance, totals and closing balance. Customer balance = debit − credit (owes the shop);
  * supplier balance = credit − debit (the shop owes).
  */
-export function getStatement(db: DbLike, partyType: 'customer' | 'supplier', partyId: number, opts: { from?: string; to?: string } = {}) {
+export function getStatement(
+  db: DbLike,
+  partyType: 'customer' | 'supplier',
+  partyId: number,
+  opts: { from?: string; to?: string; role?: 'owner' | 'cashier'; includeItemDetails?: boolean } = {},
+) {
+  const role = opts.role ?? 'owner';
+  if (partyType === 'supplier' && role !== 'owner') {
+    throw new BusinessError('كشف حساب المورد متاح للمالك فقط', 'auth.forbidden');
+  }
   const party = partyType === 'customer' ? getCustomer(db, partyId) : getSupplier(db, partyId);
   const from = opts.from ?? '0000-01-01';
   const to = opts.to ?? '9999-12-31';
@@ -285,9 +445,31 @@ export function getStatement(db: DbLike, partyType: 'customer' | 'supplier', par
   let running = sign * before;
   const out: StatementRow[] = rows.map((r) => {
     running += sign * (r.debit - r.credit);
-    return { ...r, label: DOC_LABELS[r.docType] ?? r.docType, balance: running };
+    const enriched = enrichStatementRow(db, r, { partyType, role, includeItemDetails: opts.includeItemDetails });
+    return {
+      ...r,
+      description: enriched.description,
+      ...(enriched.itemDetails ? { itemDetails: enriched.itemDetails } : {}),
+      label: DOC_LABELS[r.docType] ?? r.docType,
+      balance: running,
+    };
   });
   const totalDebit = out.reduce((a, r) => a + r.debit, 0);
   const totalCredit = out.reduce((a, r) => a + r.credit, 0);
-  return { partyType, party, from: opts.from ?? null, to: opts.to ?? null, openingBalance: sign * before, rows: out, totalDebit, totalCredit, closingBalance: running };
+  const closingDesc = balanceWords(partyType, running);
+  const openingDesc = balanceWords(partyType, sign * before);
+  return {
+    partyType,
+    party,
+    from: opts.from ?? null,
+    to: opts.to ?? null,
+    openingBalance: sign * before,
+    openingBalanceLabel: openingDesc.label,
+    rows: out,
+    totalDebit,
+    totalCredit,
+    closingBalance: running,
+    closingBalanceLabel: closingDesc.label,
+    closingBalanceShort: closingDesc.short,
+  };
 }

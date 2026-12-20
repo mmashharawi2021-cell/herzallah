@@ -1,4 +1,4 @@
-import { amountToArabicWords, formatShekel, isCountSummary, summaryLabel } from '@herzallah/shared';
+import { amountToArabicWords, balanceWords, formatShekel, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { dateText, money, TIER_LABELS, timeText } from './format';
 import type { ClearingDetail, CountSession, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
 import { fetchShop } from '@/lib/shop';
@@ -446,21 +446,28 @@ export function clearingHtml(c: ClearingDetail, shop: ShopInfo['shop'], template
 
 export function statementHtml(st: Statement, shop: ShopInfo['shop']): string {
   const who = st.partyType === 'customer' ? 'العميل' : 'المورد';
-  const rows = st.rows.map((r) => `<tr><td class="num">${dateText(r.date)}</td><td>${esc(r.label)}</td><td class="num">${r.docNumber ?? ''}</td><td>${esc(r.description ?? '')}</td><td class="num">${r.debit ? n(r.debit) : ''}</td><td class="num">${r.credit ? n(r.credit) : ''}</td><td class="num"><b>${n(r.balance)}</b></td></tr>`).join('');
+  const openDesc = balanceWords(st.partyType, st.openingBalance);
+  const closeDesc = balanceWords(st.partyType, st.closingBalance);
+  const rows = st.rows.map((r) => {
+    const details = r.itemDetails?.length
+      ? `<div style="font-size:10px;color:#475569;margin-top:2px">${esc(r.itemDetails.join(' · '))}</div>`
+      : '';
+    return `<tr><td class="num">${dateText(r.date)}</td><td>${esc(r.label)}</td><td class="num">${r.docNumber ?? ''}</td><td>${esc(r.description ?? '')}${details}</td><td class="num">${r.debit ? n(r.debit) : ''}</td><td class="num">${r.credit ? n(r.credit) : ''}</td><td class="num"><b>${n(r.balance)}</b></td></tr>`;
+  }).join('');
   return a4Frame(shop, `كشف حساب ${who}: ${st.party.name}`, `
     <div class="meta">
       <div><b>الفترة:</b> <span class="num">${st.from ? dateText(st.from) : 'البداية'}</span> — <span class="num">${st.to ? dateText(st.to) : 'اليوم'}</span></div>
       <div><b>تاريخ الطباعة:</b> <span class="num">${when(Date.now())}</span></div>
-      <div><b>الرصيد الافتتاحي:</b> <span class="num">${n(st.openingBalance)} ₪</span></div>
-      <div><b>الرصيد الختامي:</b> <span class="num" style="color:#b91c1c">${n(st.closingBalance)} ₪</span></div>
+      <div><b>الرصيد الافتتاحي:</b> <span class="num">${n(openDesc.abs)} ₪</span> (${esc(openDesc.label)})</div>
+      <div><b>الرصيد الختامي:</b> <span class="num" style="color:${closeDesc.tone === 'debt' ? '#b91c1c' : '#0f172a'}">${n(closeDesc.abs)} ₪</span> (${esc(closeDesc.label)})</div>
     </div>
     <table style="font-size:12px">
-      <tr><th>التاريخ</th><th>المستند</th><th>رقم</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th></tr>
-      <tr><td colspan="6"><b>رصيد افتتاحي للفترة</b></td><td class="num"><b>${n(st.openingBalance)}</b></td></tr>
+      <tr><th>التاريخ</th><th>المستند</th><th>رقم</th><th>البيان</th><th>عليه (مدين)</th><th>له (دائن)</th><th>الرصيد</th></tr>
+      <tr><td colspan="6"><b>رصيد افتتاحي للفترة (${esc(openDesc.label)})</b></td><td class="num"><b>${n(st.openingBalance)}</b></td></tr>
       ${rows}
-      <tr style="background:#f1f5f9"><td colspan="4"><b>الإجمالي</b></td><td class="num"><b>${n(st.totalDebit)}</b></td><td class="num"><b>${n(st.totalCredit)}</b></td><td class="num"><b>${n(st.closingBalance)}</b></td></tr>
+      <tr style="background:#f1f5f9"><td colspan="4"><b>الإجمالي — ${esc(closeDesc.label)}</b></td><td class="num"><b>${n(st.totalDebit)}</b></td><td class="num"><b>${n(st.totalCredit)}</b></td><td class="num"><b>${n(st.closingBalance)}</b></td></tr>
     </table>
-    <p style="font-size:12px">${esc(st.partyType === 'customer' ? 'الرصيد الموجب = مستحق على العميل للمحل.' : 'الرصيد الموجب = مستحق على المحل للمورد.')} ${esc(amountToArabicWords(Math.abs(st.closingBalance)))}</p>`, ['توقيع المحاسب']);
+    <p style="font-size:12px"><b>${esc(closeDesc.label)}:</b> ${esc(amountToArabicWords(closeDesc.abs))}</p>`, ['توقيع المحاسب']);
 }
 
 export const printDoc = printHtml;

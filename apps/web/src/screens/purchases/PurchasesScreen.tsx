@@ -199,8 +199,17 @@ function PurchaseForm() {
   const add = async (p: ProductRow, scannedUnitId?: number) => {
     const d = await api<ProductDetail>(`/api/products/${p.id}`);
     const unit = d.units.find((u) => u.id === scannedUnitId) ?? d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
-    const { last } = unitCostHint(d, unit.factor);
-    setLines((ls) => [...ls, { key: Math.max(Date.now(), ...ls.map((l) => l.key + 1)), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
+    let costAgorot = unitCostHint(d, unit.factor).last;
+    if (supplierId) {
+      try {
+        const lc = await api<{ bySupplier: { supplierId: number; baseCostAgorot: number; unitId: number; unitCost: number }[] }>(`/api/products/${p.id}/last-costs`);
+        const sup = lc.bySupplier.find((s) => s.supplierId === Number(supplierId));
+        if (sup) {
+          costAgorot = sup.unitId === unit.id ? sup.unitCost : sup.baseCostAgorot * unit.factor;
+        }
+      } catch { /* fallback to overall last cost */ }
+    }
+    setLines((ls) => [...ls, { key: Math.max(Date.now(), ...ls.map((l) => l.key + 1)), product: d, unitId: unit.id, qty: '1', cost: costAgorot ? toText(costAgorot) : '', isBonus: false, expiry: '' }]);
   };
   const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
   /** Same integer math as the server (fractionalLine): qty in thousandths × cost ÷ 1000, half-up; never a float product (3.10). */

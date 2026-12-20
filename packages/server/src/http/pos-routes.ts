@@ -144,7 +144,10 @@ export function registerPosRoutes(r: FastifyInstance, db: Db, backupManager?: Ba
         invoiceItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(),
         qty: lineQty, toDamaged: z.boolean().optional(),
       })).min(1).max(200),
-      refund: z.discriminatedUnion('type', [z.object({ type: z.literal('cash'), methodId: z.number().int() }), z.object({ type: z.literal('account') })]),
+      refund: z.discriminatedUnion('type', [
+        z.object({ type: z.literal('cash'), methodId: z.number().int(), splitToAccount: z.boolean().optional() }),
+        z.object({ type: z.literal('account') }),
+      ]),
       ownerPin,
       notes: z.string().max(500).optional(),
       allowNegativeBox: z.boolean().optional(),

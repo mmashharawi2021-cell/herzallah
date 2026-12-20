@@ -45,7 +45,7 @@ const activeBody = z.object({ active: z.boolean() });
 const listQuery = z.object({ q: z.string().max(100).optional(), includeInactive: z.enum(['true', 'false']).optional().transform((v) => v === 'true') });
 /** Owner only: pay out more than the box holds (the UI asks first). A cashier needs the owner PIN instead. */
 const allowNegativeBox = z.boolean().optional();
-const period = z.object({ from: date.optional(), to: date.optional() });
+const period = z.object({ from: date.optional(), to: date.optional(), includeItemDetails: z.enum(['true', 'false']).optional().transform((v) => v === 'true') });
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?: BackupManager) {
@@ -95,9 +95,9 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     const backupError = safetyCopy(backupManager, 'before-customer-delete');
     return { ...purgeCustomer(db, { customerId, userId: req.user!.id, ownerPin: body.ownerPin }), backupError };
   });
-  r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
+  r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role }));
   r.get('/api/customers/:id/statement.xlsx', async (req, reply) => {
-    const buf = await exportStatement(getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
+    const buf = await exportStatement(getStatement(db, 'customer', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role }));
     return reply.header('content-type', XLSX).send(buf);
   });
 
@@ -132,11 +132,11 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
   });
   r.get('/api/suppliers/:id/statement', async (req) => {
     requireOwner(req);
-    return getStatement(db, 'supplier', id.parse(req.params).id, period.parse(req.query));
+    return getStatement(db, 'supplier', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role });
   });
   r.get('/api/suppliers/:id/statement.xlsx', async (req, reply) => {
     requireOwner(req);
-    const buf = await exportStatement(getStatement(db, 'supplier', id.parse(req.params).id, period.parse(req.query)));
+    const buf = await exportStatement(getStatement(db, 'supplier', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role }));
     return reply.header('content-type', XLSX).send(buf);
   });
 
@@ -161,7 +161,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     requireOwner(req);
     const b = z.object({
       customerId: z.number().int(), supplierId: z.number().int(), amount: money.positive(), reference: z.string().max(60).optional(),
-      date: date.optional(), notes: z.string().max(500).optional(),
+      date: date.optional(), notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(),
     }).parse(req.body);
     const c = postClearing(db, { ...b, userId: req.user!.id });
     return getClearingDetail(db, c.id);
@@ -222,6 +222,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     const b = z.object({
       supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
       notes: z.string().max(500).optional(), payments: payments.default([]), allowNegativeBox,
+      ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(),
       lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().positive().max(1_000_000), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
     }).parse(req.body);
     const res = postPurchase(db, { ...b, userId: req.user!.id });

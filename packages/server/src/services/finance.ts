@@ -4,7 +4,8 @@ import { auditLog, clearingVouchers, customers, expenseCategories, expenses, sup
 import { auditApprovals, authorize } from './authz';
 import { businessDate, fxOverrideActions, getOpenSession, negativeBoxActions, recordCash, requireOpenSession, resolvePayments, type PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
-import { postLedger } from './ledger';
+import { partyBalance, postLedger } from './ledger';
+import { assertPostingDate } from './posting-date';
 import { nextNumber } from './sequences';
 
 /** سند قبض from a customer (spec §10). Credits the customer ledger with the ILS equivalent. */
@@ -47,11 +48,14 @@ export function postSupplierPayment(
 ): { id: number; number: number; amountIls: Agorot } {
   return db.transaction((tx) => {
     const session = requireOpenSession(tx);
-    if (!tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get()) {
+    const supplier = tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get();
+    if (!supplier) {
       throw new BusinessError('المورد غير موجود', 'supplier.not_found');
     }
+    const balanceBefore = partyBalance(tx, 'supplier', input.supplierId);
     const payments = resolvePayments(tx, input.payments);
     const amountIls = sum(payments.map((p) => p.ilsAmount));
+    if (amountIls <= 0) throw new BusinessError('مبلغ السند يجب أن يكون أكبر من صفر', 'voucher.amount');
     authorize(tx, {
       userId: input.userId, ownerPin: input.ownerPin,
       needed: negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'payment' }),
@@ -68,6 +72,11 @@ export function postSupplierPayment(
       description: `سند صرف ${number}`, sessionId: session.id, userId: input.userId,
     });
     recordCash(tx, { sessionId: session.id, direction: 'out', docType: 'payment', docId: id, userId: input.userId, payments });
+    const balanceAfterPayment = balanceBefore - amountIls;
+    tx.insert(auditLog).values({
+      userId: input.userId, sessionId: session.id, action: 'voucher.payment', entity: 'voucher', entityId: id,
+      after: { number, supplier: supplier.name, amountIls, balanceBefore, balanceAfter: balanceAfterPayment, overpaid: balanceAfterPayment < 0, notes: input.notes ?? null },
+    }).run();
     return { id, number, amountIls };
   });
 }
@@ -109,7 +118,7 @@ export function postExpense(
  */
 export function postClearing(
   db: DbLike,
-  input: { customerId: number; supplierId: number; amount: Agorot; reference?: string; date?: string; notes?: string; userId: number },
+  input: { customerId: number; supplierId: number; amount: Agorot; reference?: string; date?: string; notes?: string; userId: number; ownerPin?: string; backdateReason?: string },
 ): { id: number; number: number; amount: Agorot } {
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) throw new BusinessError('مبلغ المقاصة يجب أن يكون أكبر من صفر', 'clearing.amount');
   return db.transaction((tx) => {
@@ -118,7 +127,14 @@ export function postClearing(
     if (customer.isWalkIn) throw new BusinessError('المقاصة تكون لعميل مسجل', 'clearing.walk_in');
     const supplier = tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId)).get();
     if (!supplier) throw new BusinessError('المورد غير موجود', 'supplier.not_found');
-    const date = input.date ?? businessDate(tx);
+    const requestedDate = input.date ?? businessDate(tx);
+    const dateCheck = assertPostingDate(tx, {
+      date: requestedDate,
+      userId: input.userId,
+      ownerPin: input.ownerPin,
+      reason: input.backdateReason ?? input.notes,
+    });
+    const date = dateCheck.date;
     const number = nextNumber(tx, 'clearing');
     const sessionId = getOpenSession(tx)?.id ?? null;
     const id = tx.insert(clearingVouchers).values({
@@ -128,7 +144,10 @@ export function postClearing(
     const ref = input.reference?.trim() ? ` — حوالة ${input.reference.trim()}` : '';
     postLedger(tx, { partyType: 'customer', partyId: customer.id, date, docType: 'clearing', docId: id, credit: input.amount, description: `سند مقاصة ${number}: تحويل مباشر للمورد ${supplier.name}${ref}`, sessionId, userId: input.userId });
     postLedger(tx, { partyType: 'supplier', partyId: supplier.id, date, docType: 'clearing', docId: id, debit: input.amount, description: `سند مقاصة ${number}: تحويل مباشر من العميل ${customer.name}${ref}`, sessionId, userId: input.userId });
-    tx.insert(auditLog).values({ userId: input.userId, sessionId, action: 'voucher.clearing', entity: 'clearing_voucher', entityId: id, after: { number, customer: customer.name, supplier: supplier.name, amount: input.amount, reference: input.reference ?? null } }).run();
+    tx.insert(auditLog).values({
+      userId: input.userId, approvedByUserId: dateCheck.approvedBy, sessionId, action: 'voucher.clearing', entity: 'clearing_voucher', entityId: id,
+      after: { number, customer: customer.name, supplier: supplier.name, amount: input.amount, reference: input.reference ?? null, ...(dateCheck.backdated ? { backdated: true, date } : {}) },
+    }).run();
     return { id, number, amount: input.amount };
   });
 }

@@ -20,6 +20,11 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
   const [tab, setTab] = useState<Tab>('units');
   const [editing, setEditing] = useState(false);
   const product = useQuery({ queryKey: ['product', productId], queryFn: () => api<ProductDetail>(`/api/products/${productId}`) });
+  const lastCosts = useQuery({
+    queryKey: ['product', productId, 'last-costs'],
+    queryFn: () => api<{ bySupplier: { supplierId: number; supplierName: string; purchaseNumber: number; date: string; unitName: string; factor: number; unitCost: number; baseCostAgorot: number }[] }>(`/api/products/${productId}/last-costs`),
+    enabled: isOwner && tab === 'units',
+  });
   const movements = useQuery({ queryKey: ['product', productId, 'movements'], queryFn: () => api<Movement[]>(`/api/products/${productId}/movements`), enabled: tab === 'movements' });
   const toggle = useMutation({
     mutationFn: (active: boolean) => api(`/api/products/${productId}/active`, { body: { active } }),
@@ -119,6 +124,36 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
                 ))}
               </tbody>
             </table>
+          )}
+
+          {isOwner && tab === 'units' && lastCosts.data && lastCosts.data.bySupplier.length > 0 && (
+            <div className="mt-5">
+              <h3 className="mb-2 text-lg font-extrabold text-primary">أسعار الموردين (آخر شراء من كل مورد)</h3>
+              <table className="w-full text-base">
+                <thead className="border-b-2 border-border text-muted">
+                  <tr>
+                    <th className="py-2 text-start">المورد</th>
+                    <th className="py-2 text-start">التاريخ</th>
+                    <th className="py-2 text-start">فاتورة</th>
+                    <th className="py-2 text-start">الوحدة</th>
+                    <th className="py-2 text-start">آخر سعر شراء</th>
+                    <th className="py-2 text-start">للحبة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lastCosts.data.bySupplier.map((s) => (
+                    <tr key={s.supplierId} className="border-b border-border">
+                      <td className="py-2 font-bold">{s.supplierName}</td>
+                      <td className="py-2"><span className="num">{dateText(s.date)}</span></td>
+                      <td className="py-2"><span className="num">#{s.purchaseNumber}</span></td>
+                      <td className="py-2">{s.unitName}{s.factor > 1 ? ` (×${s.factor})` : ''}</td>
+                      <td className="py-2"><span className="num font-bold">{shekel(s.unitCost)}</span></td>
+                      <td className="py-2"><span className="num text-muted">{shekel(s.baseCostAgorot)}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
           {tab === 'batches' && (
