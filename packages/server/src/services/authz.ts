@@ -23,6 +23,7 @@ export const GUARDED_ACTIONS = {
   'return.price': 'تعديل سعر المرتجع',
   'refund.over_paid': 'مرتجع نقدي يتجاوز المدفوع على الفاتورة',
   'doc.backdate': 'تسجيل مستند بتاريخ يوم مغلق أو قديم',
+  'party.transfer': 'تحويل رصيد بين حسابين',
 } as const;
 export type GuardedAction = keyof typeof GUARDED_ACTIONS;
 
@@ -35,6 +36,7 @@ const ALWAYS_GUARDED: GuardedAction[] = [
   'return.price',
   'refund.over_paid',
   'doc.backdate',
+  'party.transfer',
 ];
 
 export interface Permissions {

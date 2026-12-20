@@ -234,11 +234,14 @@ export const DOC_LABELS: Record<string, string> = {
   sale_void: 'إلغاء فاتورة', sale_void_refund: 'رد مدفوع فاتورة ملغاة', receipt: 'سند قبض', payment: 'سند صرف', purchase: 'فاتورة شراء',
   purchase_payment: 'دفعة على فاتورة شراء', purchase_return: 'مرتجع مشتريات', purchase_return_refund: 'استرداد مرتجع مشتريات', clearing: 'سند مقاصة',
   receipt_void: 'إلغاء سند قبض', payment_void: 'إلغاء سند صرف', clearing_void: 'إلغاء سند مقاصة',
+  settlement_discount: 'خصم تسوية', settlement_discount_void: 'إلغاء خصم تسوية',
+  transfer_out: 'سند تحويل رصيد (صادر)', transfer_in: 'سند تحويل رصيد (وارد)', transfer_void: 'إلغاء سند تحويل رصيد',
 };
 
 export interface StatementRow {
   id: number;
   date: string;
+  docAt: string | null;
   docType: string;
   label: string;
   docNumber: number | null;
@@ -426,22 +429,33 @@ export function getStatement(
   const before = db.get<{ v: number | null }>(sql`
     SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = ${partyType} AND party_id = ${partyId} AND date < ${from}`).v ?? 0;
   const rows = db.all<Omit<StatementRow, 'label' | 'balance'>>(sql`
-    SELECT l.id, l.date, l.doc_type AS docType, l.doc_id AS docId, l.description, l.debit, l.credit,
+    SELECT l.id, l.date,
+      COALESCE(
+        CASE
+          WHEN l.doc_type IN ('receipt', 'payment', 'settlement_discount') THEN (SELECT doc_at FROM vouchers WHERE id = l.doc_id)
+          WHEN l.doc_type = 'clearing' THEN (SELECT doc_at FROM clearing_vouchers WHERE id = l.doc_id)
+          WHEN l.doc_type IN ('transfer_out', 'transfer_in') THEN (SELECT doc_at FROM party_transfers WHERE id = l.doc_id)
+        END,
+        strftime('%H:%M', l.created_at / 1000, 'unixepoch', 'localtime')
+      ) AS docAt,
+      l.doc_type AS docType, l.doc_id AS docId, l.description, l.debit, l.credit,
       CASE
         WHEN l.doc_type IN ('receipt', 'payment', 'receipt_void', 'payment_void') THEN (SELECT status FROM vouchers WHERE id = l.doc_id)
         WHEN l.doc_type IN ('clearing', 'clearing_void') THEN (SELECT status FROM clearing_vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('transfer_out', 'transfer_in', 'transfer_void') THEN (SELECT status FROM party_transfers WHERE id = l.doc_id)
       END AS docStatus,
       CASE
         WHEN l.doc_type IN ('sale', 'sale_payment', 'sale_void', 'sale_void_refund') THEN (SELECT number FROM sales_invoices WHERE id = l.doc_id)
         WHEN l.doc_type IN ('sale_return', 'return_refund') THEN (SELECT number FROM sales_returns WHERE id = l.doc_id)
-        WHEN l.doc_type IN ('receipt', 'payment', 'receipt_void', 'payment_void') THEN (SELECT number FROM vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('receipt', 'payment', 'receipt_void', 'payment_void', 'settlement_discount', 'settlement_discount_void') THEN (SELECT number FROM vouchers WHERE id = l.doc_id)
         WHEN l.doc_type IN ('purchase', 'purchase_payment') THEN (SELECT number FROM purchase_invoices WHERE id = l.doc_id)
         WHEN l.doc_type IN ('purchase_return', 'purchase_return_refund') THEN (SELECT number FROM purchase_returns WHERE id = l.doc_id)
         WHEN l.doc_type IN ('clearing', 'clearing_void') THEN (SELECT number FROM clearing_vouchers WHERE id = l.doc_id)
+        WHEN l.doc_type IN ('transfer_out', 'transfer_in', 'transfer_void') THEN (SELECT number FROM party_transfers WHERE id = l.doc_id)
       END AS docNumber
     FROM party_ledger l
     WHERE l.party_type = ${partyType} AND l.party_id = ${partyId} AND l.date >= ${from} AND l.date <= ${to}
-    ORDER BY l.date, l.id`);
+    ORDER BY l.date, docAt, l.id`);
   let running = sign * before;
   const out: StatementRow[] = rows.map((r) => {
     running += sign * (r.debit - r.credit);

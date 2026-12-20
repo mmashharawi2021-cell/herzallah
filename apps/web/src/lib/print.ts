@@ -1,6 +1,6 @@
 import { amountToArabicWords, balanceWords, formatShekel, isCountSummary, summaryLabel } from '@herzallah/shared';
 import { dateText, money, TIER_LABELS, timeText } from './format';
-import type { ClearingDetail, CountSession, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
+import type { ClearingDetail, CountSession, PartyTransferDetail, PurchaseDetail, PurchaseReturnDetail, ReturnDetail, SaleDetail, ShopInfo, Statement, VoucherDetail } from './types';
 import { fetchShop } from '@/lib/shop';
 
 /**
@@ -377,46 +377,59 @@ export function printReturn(r: ReturnDetail, shop: ShopInfo['shop'], template: P
 
 // ------------------------------------------------------------------ vouchers
 
+const docDateTime = (date: string, docAt?: string | null, fallbackMs?: number) => {
+  const t = docAt?.trim() || (fallbackMs ? timeText(fallbackMs) : '');
+  return t ? `${dateText(date)} الساعة ${t}` : dateText(date);
+};
+
 export function voucherHtml(v: VoucherDetail, shop: ShopInfo['shop'], template: PrintTemplate): string {
   const title = `${v.type === 'receipt' ? 'سند قبض' : 'سند صرف'} رقم ${v.number}`;
   const who = v.type === 'receipt' ? 'استلمنا من' : 'صرفنا إلى';
+  const paidLabel = v.type === 'receipt' ? 'المقبوض' : 'المدفوع';
+  const disc = v.discount ?? 0;
+  const settled = v.totalSettled ?? (v.amountIls + disc);
   const lines = v.lines.map((l) => `<div class="r"><span>${esc(l.method)}${l.reference ? ` <small>(${esc(l.reference)})</small>` : ''}</span><span class="num">${money(l.amount, l.currency)}${l.currency !== 'ILS' ? ` = ${n(l.ilsAmount)} ₪` : ''}</span></div>`).join('');
-  const balLabel = v.party?.type === 'supplier' ? 'المستحق للمورد بعد السند' : 'رصيد العميل بعد السند';
+  const balDesc = v.balanceAfter !== null && v.party ? balanceWords(v.party.type, v.balanceAfter) : null;
+  const balLabel = v.party?.type === 'supplier' ? 'الرصيد بعد السند' : 'رصيد العميل بعد السند';
+  const dt = docDateTime(v.date, v.docAt, v.createdAt);
   if (template === 'thermal') {
     return thermalFrame(shop, title, `
       <div class="dash"></div>
-      <div>التاريخ: <span class="num">${when(v.createdAt)}</span></div>
+      <div>التاريخ: <span class="num">${esc(dt)}</span></div>
       <div>${who}: <b>${esc(v.party?.name ?? '—')}</b></div>
       <div class="dash"></div>
       ${lines}
       <div class="dash"></div>
-      <div class="r big"><span>المبلغ</span><span class="num">${n(v.amountIls)} ₪</span></div>
-      <div style="font-size:11px">${esc(amountToArabicWords(v.amountIls))}</div>
-      ${v.balanceAfter !== null ? `<div class="r"><span>${balLabel}</span><span class="num">${n(v.balanceAfter)}</span></div>` : ''}
+      <div class="r big"><span>${paidLabel}</span><span class="num">${n(v.amountIls)} ₪</span></div>
+      ${disc > 0 ? `<div class="r"><span>خصم التسوية</span><span class="num">${n(disc)} ₪</span></div><div class="r"><span><b>إجمالي المسدد</b></span><span class="num"><b>${n(settled)} ₪</b></span></div>` : ''}
+      <div style="font-size:11px">${esc(amountToArabicWords(settled))}</div>
+      ${balDesc ? `<div class="r"><span>${balLabel}</span><span class="num">${n(balDesc.abs)} (${esc(balDesc.short)})</span></div>` : ''}
       ${v.notes ? `<div>البيان: ${esc(v.notes)}</div>` : ''}
       <div class="dash"></div>
       <div class="c" style="font-size:12px">المستلم: ${esc(v.user)} · التوقيع: ________</div>`);
   }
   return a4Frame(shop, title, `
     <div class="meta">
-      <div><b>رقم السند:</b> <span class="num">${v.number}</span></div><div><b>التاريخ:</b> <span class="num">${when(v.createdAt)}</span></div>
+      <div><b>رقم السند:</b> <span class="num">${v.number}</span></div><div><b>التاريخ:</b> <span class="num">${esc(dt)}</span></div>
       <div><b>${who}:</b> ${esc(v.party?.name ?? '—')}</div><div><b>الهاتف:</b> <span class="num">${esc(v.party?.phone ?? '—')}</span></div>
     </div>
     <div class="box">${lines}
-      <div style="font-size:17px;border-top:1.5px solid #0f3d5e;margin-top:4px;padding-top:4px"><span>المبلغ</span><b class="num">${n(v.amountIls)} ₪</b></div>
-      <div style="font-size:12px">${esc(amountToArabicWords(v.amountIls))}</div>
+      <div style="font-size:17px;border-top:1.5px solid #0f3d5e;margin-top:4px;padding-top:4px"><span>${paidLabel}</span><b class="num">${n(v.amountIls)} ₪</b></div>
+      ${disc > 0 ? `<div><span>خصم التسوية</span><b class="num">${n(disc)} ₪</b></div><div style="font-size:16px"><span>إجمالي المسدد</span><b class="num">${n(settled)} ₪</b></div>` : ''}
+      <div style="font-size:12px">${esc(amountToArabicWords(settled))}</div>
     </div>
-    ${v.balanceAfter !== null ? `<div class="box"><div><span>${balLabel}</span><b class="num">${n(v.balanceAfter)} ₪</b></div></div>` : ''}
+    ${balDesc ? `<div class="box"><div><span>${balLabel} (${esc(balDesc.label)})</span><b class="num">${n(balDesc.abs)} ₪</b></div></div>` : ''}
     ${v.notes ? `<p><b>البيان:</b> ${esc(v.notes)}</p>` : ''}`, [v.type === 'receipt' ? 'توقيع المستلم' : 'توقيع المستفيد', 'توقيع المحاسب']);
 }
 
 export function clearingHtml(c: ClearingDetail, shop: ShopInfo['shop'], template: PrintTemplate): string {
   const title = `سند مقاصة رقم ${c.number}`;
+  const dt = docDateTime(c.date, c.docAt, c.createdAt);
   const text = `حوّل العميل ${c.customer.name} مبلغ ${n(c.amount)} ₪ مباشرة إلى المورد ${c.supplier.name}${c.reference ? ` (رقم الحوالة ${c.reference})` : ''}، فخُصم من ذمة العميل ومن المستحق للمورد. لم يمر المبلغ بصندوق المحل.`;
   if (template === 'thermal') {
     return thermalFrame(shop, title, `
       <div class="dash"></div>
-      <div>التاريخ: <span class="num">${when(c.createdAt)}</span></div>
+      <div>التاريخ: <span class="num">${esc(dt)}</span></div>
       <div class="dash"></div>
       <div>${esc(text)}</div>
       <div class="dash"></div>
@@ -428,7 +441,7 @@ export function clearingHtml(c: ClearingDetail, shop: ShopInfo['shop'], template
   }
   return a4Frame(shop, title, `
     <div class="meta">
-      <div><b>رقم السند:</b> <span class="num">${c.number}</span></div><div><b>التاريخ:</b> <span class="num">${when(c.createdAt)}</span></div>
+      <div><b>رقم السند:</b> <span class="num">${c.number}</span></div><div><b>التاريخ:</b> <span class="num">${esc(dt)}</span></div>
       <div><b>العميل (المحوِّل):</b> ${esc(c.customer.name)}</div><div><b>المورد (المستفيد):</b> ${esc(c.supplier.name)}</div>
     </div>
     <p style="font-size:14px;line-height:1.9">${esc(text)}</p>
@@ -440,6 +453,45 @@ export function clearingHtml(c: ClearingDetail, shop: ShopInfo['shop'], template
       <div><span>رصيد العميل بعد السند</span><b class="num">${n(c.customer.balanceAfter)} ₪</b></div>
       <div><span>المستحق للمورد بعد السند</span><b class="num">${n(c.supplier.balanceAfter)} ₪</b></div>
     </div>`, ['توقيع العميل', 'توقيع المحاسب']);
+}
+
+export function partyTransferHtml(t: PartyTransferDetail, shop: ShopInfo['shop'], template: PrintTemplate): string {
+  const title = `سند تحويل رصيد رقم ${t.number}`;
+  const dt = docDateTime(t.date, t.docAt, t.createdAt);
+  const kindWord = t.partyType === 'customer' ? 'العميل' : 'المورد';
+  const invText = t.referenceInvoiceNumber ? ` (مرجع فاتورة رقم ${t.referenceInvoiceNumber})` : '';
+  const text = `تم تحويل رصيد بمبلغ ${n(t.amount)} ₪ من حساب ${kindWord} «${t.fromParty.name}» إلى حساب ${kindWord} «${t.toParty.name}»${invText}${t.reference ? ` — مرجع ${t.reference}` : ''}. لا يترتب على هذا السند أي حركة نقدية في الصندوق.`;
+  const fromDesc = balanceWords(t.partyType, t.fromParty.balanceAfter);
+  const toDesc = balanceWords(t.partyType, t.toParty.balanceAfter);
+  if (template === 'thermal') {
+    return thermalFrame(shop, title, `
+      <div class="dash"></div>
+      <div>التاريخ: <span class="num">${esc(dt)}</span></div>
+      <div class="dash"></div>
+      <div>${esc(text)}</div>
+      <div class="dash"></div>
+      <div class="r big"><span>المبلغ</span><span class="num">${n(t.amount)} ₪</span></div>
+      <div class="r"><span>${esc(t.fromParty.name)} بعد</span><span class="num">${n(fromDesc.abs)} (${esc(fromDesc.short)})</span></div>
+      <div class="r"><span>${esc(t.toParty.name)} بعد</span><span class="num">${n(toDesc.abs)} (${esc(toDesc.short)})</span></div>
+      ${t.notes ? `<div>ملاحظات: ${esc(t.notes)}</div>` : ''}
+      <div class="dash"></div>
+      <div class="c" style="font-size:12px">${esc(t.user)} · التوقيع: ________</div>`);
+  }
+  return a4Frame(shop, title, `
+    <div class="meta">
+      <div><b>رقم السند:</b> <span class="num">${t.number}</span></div><div><b>التاريخ:</b> <span class="num">${esc(dt)}</span></div>
+      <div><b>من ${kindWord}:</b> ${esc(t.fromParty.name)}</div><div><b>إلى ${kindWord}:</b> ${esc(t.toParty.name)}</div>
+      ${t.referenceInvoiceNumber ? `<div><b>فاتورة مرجعية:</b> <span class="num">${t.referenceInvoiceNumber}</span></div>` : ''}
+      ${t.reference ? `<div><b>المرجع:</b> <span class="num">${esc(t.reference)}</span></div>` : ''}
+    </div>
+    <p style="font-size:14px;line-height:1.9">${esc(text)}</p>
+    <div class="box">
+      <div style="font-size:17px"><span>مبلغ التحويل</span><b class="num">${n(t.amount)} ₪</b></div>
+      <div style="font-size:12px">${esc(amountToArabicWords(t.amount))}</div>
+      <div><span>رصيد ${esc(t.fromParty.name)} بعد السند (${esc(fromDesc.label)})</span><b class="num">${n(fromDesc.abs)} ₪</b></div>
+      <div><span>رصيد ${esc(t.toParty.name)} بعد السند (${esc(toDesc.label)})</span><b class="num">${n(toDesc.abs)} ₪</b></div>
+    </div>
+    ${t.notes ? `<p><b>ملاحظات:</b> ${esc(t.notes)}</p>` : ''}`, [`توقيع ${t.fromParty.name}`, `توقيع ${t.toParty.name}`, 'توقيع المحاسب']);
 }
 
 // ------------------------------------------------------------------ account statement (A4)

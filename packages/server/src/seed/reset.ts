@@ -6,6 +6,7 @@ import { ensureDefaults } from './defaults';
 
 /** Child tables first so foreign keys are never violated. */
 const WIPE_ORDER = [
+  'party_transfers',
   'invoice_item_batches', 'return_item_batches', 'sales_return_items', 'sales_returns',
   'sales_invoice_items', 'sales_invoices',
   'purchase_return_items', 'purchase_returns', 'purchase_items', 'purchase_invoices',

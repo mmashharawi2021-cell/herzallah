@@ -265,9 +265,12 @@ export interface VoucherDetail {
   type: 'receipt' | 'payment';
   number: number;
   date: string;
+  docAt?: string | null;
   createdAt: number;
   party: { type: 'customer' | 'supplier'; id: number; name: string; phone: string | null } | null;
   amountIls: number;
+  discount?: number;
+  totalSettled?: number;
   lines: { method: string; currency: Currency; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
   balanceAfter: number | null;
   user: string;
@@ -278,6 +281,7 @@ export interface ClearingDetail {
   id: number;
   number: number;
   date: string;
+  docAt?: string | null;
   createdAt: number;
   amount: number;
   reference: string | null;
@@ -287,9 +291,29 @@ export interface ClearingDetail {
   notes: string | null;
 }
 
+export interface PartyTransferDetail {
+  id: number;
+  number: number;
+  partyType: 'customer' | 'supplier';
+  date: string;
+  docAt?: string | null;
+  createdAt: number;
+  amount: number;
+  referenceInvoiceId: number | null;
+  referenceInvoiceNumber: number | null;
+  reference: string | null;
+  fromParty: { id: number; name: string; balanceAfter: number };
+  toParty: { id: number; name: string; balanceAfter: number };
+  user: string;
+  notes: string | null;
+  status: 'posted' | 'voided';
+  creditLimitExceeded?: boolean;
+}
+
 export interface StatementRow {
   id: number;
   date: string;
+  docAt?: string | null;
   docType: string;
   label: string;
   docNumber: number | null;

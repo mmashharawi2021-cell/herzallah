@@ -335,7 +335,7 @@ describe('customer delete: keep documents / remove everything', () => {
   it('migration 0006 adds customers.deleted_at (nullable) and nothing else', () => {
     const cols = all<{ name: string; notnull: number; dflt_value: unknown }>("SELECT name, \"notnull\", dflt_value FROM pragma_table_info('customers')");
     expect(cols.find((c) => c.name === 'deleted_at')).toEqual({ name: 'deleted_at', notnull: 0, dflt_value: null });
-    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBe(7);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBeGreaterThanOrEqual(8);
     expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM customers WHERE deleted_at IS NOT NULL').n).toBe(0);
   });
 

@@ -41,7 +41,7 @@ describe('database', () => {
       [
         'audit_log', 'backups', 'batches', 'box_transfers', 'cash_sessions', 'cash_transactions', 'categories', 'clearing_vouchers',
         'customers', 'doc_sequences', 'exchange_rates', 'expense_categories', 'expenses', 'invoice_item_batches',
-        'party_ledger', 'payment_methods', 'product_units', 'products', 'purchase_invoices', 'purchase_items',
+        'party_ledger', 'party_transfers', 'payment_methods', 'product_units', 'products', 'purchase_invoices', 'purchase_items',
         'purchase_return_items', 'purchase_returns', 'return_item_batches', 'sales_invoice_items', 'sales_invoices',
         'sales_return_items', 'sales_returns', 'session_counts', 'settings', 'stock_adjustment_items',
         'stock_adjustments', 'stock_count_lines', 'stock_count_sessions', 'stock_movements', 'suppliers', 'unit_barcodes', 'users', 'vouchers',

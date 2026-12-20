@@ -5,10 +5,10 @@ import type { Db } from '../db/client';
 import { exportPurchaseDocument, exportStatement } from '../services/excel';
 import { settings } from '../db/schema';
 import { eq } from 'drizzle-orm';
-import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
+import { getClearingDetail, getPartyTransferDetail, getVoucherDetail, postClearing, postPartyTransfer, postReceipt, postSupplierPayment } from '../services/finance';
 import { createCustomer, createSupplier, deleteCustomer, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
-import { voidClearing, voidVoucher } from '../services/voids';
+import { voidClearing, voidPartyTransfer, voidVoucher } from '../services/voids';
 import {
   clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
   savePurchaseFormDraft,
@@ -141,16 +141,17 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
   });
 
   // ---- vouchers
+  const docAt = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional();
   /** سند قبض — owner and cashier. */
   r.post('/api/vouchers/receipt', async (req) => {
-    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional() }).parse(req.body);
+    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), discount: money.min(0).optional(), docAt, notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional() }).parse(req.body);
     const v = postReceipt(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });
   /** سند صرف لمورد — owner. */
   r.post('/api/vouchers/payment', async (req) => {
     requireOwner(req);
-    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional(), allowNegativeBox }).parse(req.body);
+    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), discount: money.min(0).optional(), docAt, notes: z.string().max(500).optional(), allowNegativeBox }).parse(req.body);
     const v = postSupplierPayment(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });
@@ -161,7 +162,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     requireOwner(req);
     const b = z.object({
       customerId: z.number().int(), supplierId: z.number().int(), amount: money.positive(), reference: z.string().max(60).optional(),
-      date: date.optional(), notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(),
+      date: date.optional(), docAt, notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(),
     }).parse(req.body);
     const c = postClearing(db, { ...b, userId: req.user!.id });
     return getClearingDetail(db, c.id);
@@ -169,6 +170,34 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
   r.get('/api/vouchers/clearing/:id', async (req) => {
     requireOwner(req);
     return getClearingDetail(db, id.parse(req.params).id);
+  });
+  /** سند تحويل رصيد بين حسابين (عميل ↔ عميل أو مورد ↔ مورد) — owner + PIN. */
+  r.post('/api/party-transfers', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      partyType: z.enum(['customer', 'supplier']),
+      fromPartyId: z.number().int(),
+      toPartyId: z.number().int(),
+      amount: money.positive(),
+      date: date.optional(),
+      docAt,
+      referenceInvoiceId: z.number().int().optional(),
+      reference: z.string().max(60).optional(),
+      notes: z.string().max(500).optional(),
+      ownerPin: z.string().min(1).max(12).optional(),
+      backdateReason: z.string().max(200).optional(),
+    }).parse(req.body);
+    const res = postPartyTransfer(db, { ...b, userId: req.user!.id });
+    return { ...getPartyTransferDetail(db, res.id), creditLimitExceeded: res.creditLimitExceeded };
+  });
+  r.get('/api/party-transfers/:id', async (req) => {
+    requireOwner(req);
+    return getPartyTransferDetail(db, id.parse(req.params).id);
+  });
+  r.post('/api/party-transfers/:id/void', async (req) => {
+    requireOwner(req);
+    const t = voidPartyTransfer(db, { transferId: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    return getPartyTransferDetail(db, t.id);
   });
 
   // ---- cancelling (owner): reversing entries in today's day, the document stays with status 'voided'

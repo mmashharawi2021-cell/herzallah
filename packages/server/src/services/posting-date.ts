@@ -69,3 +69,28 @@ export function assertPostingDate(
   const approvedBy = requireOwnerWithPin(db, { userId: input.userId, action: 'doc.backdate', ownerPin: input.ownerPin });
   return { date: d, backdated: true, approvedBy };
 }
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Local current time as HH:mm. */
+export function currentTimeHHMM(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * Validates optional document time `HH:mm` (D7):
+ *  - If omitted, defaults to current local HH:mm.
+ *  - Format must be HH:mm (00:00–23:59).
+ *  - If `date === today()`, rejects a future time (> current HH:mm).
+ */
+export function assertDocTime(date: string, docAt?: string | null): string {
+  if (!docAt || !docAt.trim()) return currentTimeHHMM();
+  const t = docAt.trim();
+  if (!HHMM.test(t)) throw new BusinessError('صيغة الوقت غير صالحة (المطلوب HH:mm)', 'time.invalid');
+  if (date === today() && t > currentTimeHHMM()) {
+    throw new BusinessError('لا يمكن تسجيل مستند بوقت مستقبلي', 'time.future');
+  }
+  return t;
+}
+

@@ -17,7 +17,7 @@ import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, ShopInfo, Statement, StatementRow, Supplier } from '@/lib/types';
 import { fetchShop } from '@/lib/shop';
 import { CustomerDeleteDialog } from './CustomerDeleteDialog';
-import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
+import { ClearingDialog, PartyFormDialog, PartyTransferDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -30,7 +30,7 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   const [q, setQ] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
-  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing' | 'delete'>(null);
+  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing' | 'transfer' | 'delete'>(null);
   const [notice, setNotice] = useState<string>();
   const base = kind === 'customer' ? '/api/customers' : '/api/suppliers';
   const list = useQuery({
@@ -98,6 +98,9 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
       {dialog === 'clearing' && party && (
         <ClearingDialog customerId={kind === 'customer' ? party.id : undefined} supplierId={kind === 'supplier' ? party.id : undefined} onClose={() => setDialog(null)} />
       )}
+      {dialog === 'transfer' && party && (
+        <PartyTransferDialog partyType={kind} fromPartyId={party.id} onClose={() => setDialog(null)} />
+      )}
     </div>
   );
 }
@@ -108,7 +111,7 @@ function EditLoader({ kind, id, onClose, onDeleted }: { kind: PartyKind; id: num
   return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} onDeleted={onDeleted} />;
 }
 
-function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing' | 'delete') => void; onHidden: () => void }) {
+function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing' | 'transfer' | 'delete') => void; onHidden: () => void }) {
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const now = new Date();
   const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
@@ -132,6 +135,7 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
     setCancelling(r.id);
     try {
       if (r.docType === 'clearing') await api(`/api/vouchers/clearing/${r.docId}/void`, { body: {} });
+      else if (r.docType === 'transfer_out' || r.docType === 'transfer_in') await api(`/api/party-transfers/${r.docId}/void`, { body: {} });
       // a receipt's money leaves the box again: confirm when the box does not hold it (cash.box_short)
       else await withBoxConfirm(ask.confirm, (allowNegativeBox) => api(`/api/vouchers/${r.docId}/void`, { body: { allowNegativeBox } }));
       void qc.invalidateQueries();
@@ -187,6 +191,7 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
             <Button size="lg" onClick={() => onAction('voucher')}><HandCoins className="size-5" /> {kind === 'customer' ? 'سند قبض' : 'سند صرف'}</Button>
           )}
           {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('clearing')}><ArrowLeftRight className="size-5" /> سند مقاصة</Button>}
+          {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('transfer')}><ArrowLeftRight className="size-5" /> تحويل رصيد</Button>}
           {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('edit')}><Pencil className="size-5" /> تعديل البيانات</Button>}
           {isOwner && (
             <Button size="lg" variant="outline" disabled={toggling} onClick={() => void toggleActive()}>
@@ -226,11 +231,11 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
               <tr className="border-b border-border bg-canvas font-bold"><td className="px-4 py-2" colSpan={6}>رصيد افتتاحي للفترة {st.data.openingBalanceLabel ? `(${st.data.openingBalanceLabel})` : ''}</td><td className="px-3 py-2"><span className="num">{shekel(st.data.openingBalance)}</span></td></tr>
               {st.data.rows.map((r) => (
                 <tr key={r.id} className="border-b border-border">
-                  <td className="px-4 py-2"><span className="num">{dateText(r.date)}</span></td>
+                  <td className="px-4 py-2"><span className="num">{dateText(r.date)}{r.docAt ? ` ${r.docAt}` : ''}</span></td>
                   <td className="px-3 py-2 font-bold">
                     <span className="flex flex-wrap items-center gap-2">{r.label}
-                      {r.docStatus === 'voided' && ['receipt', 'payment', 'clearing'].includes(r.docType) && <Badge tone="danger">ملغى</Badge>}
-                      {isOwner && r.docStatus === 'posted' && ['receipt', 'payment', 'clearing'].includes(r.docType) && (
+                      {r.docStatus === 'voided' && ['receipt', 'payment', 'clearing', 'transfer_out', 'transfer_in'].includes(r.docType) && <Badge tone="danger">ملغى</Badge>}
+                      {isOwner && r.docStatus === 'posted' && ['receipt', 'payment', 'clearing', 'transfer_out', 'transfer_in'].includes(r.docType) && (
                         <Button variant="ghost" className="h-8 px-2 text-sm text-danger" disabled={cancelling === r.id} onClick={() => void cancelDoc(r)}><Ban className="size-4" /> إلغاء</Button>
                       )}
                     </span>

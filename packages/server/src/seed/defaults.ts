@@ -36,7 +36,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     cashierMaxDiscountPercent: 5,
     cashierCanSellOnCredit: true,
     cashierCanAddPaymentMethod: true,
-    ownerPinRequired: ['discount.over_limit', 'price.override', 'price.below_cost', 'sale.return', 'credit.over_limit', 'stock.negative', 'invoice.void', 'tier.downgrade'],
+    ownerPinRequired: ['discount.over_limit', 'discount.settlement', 'price.override', 'price.below_cost', 'sale.return', 'credit.over_limit', 'stock.negative', 'invoice.void', 'tier.downgrade'],
   },
   alerts: { expiryDays: 60, ownerPinDailyThreshold: 5 },
   printers: { thermal: null, a4: null },

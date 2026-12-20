@@ -8,14 +8,16 @@ import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
 import { useRiskConfirm } from '@/components/RiskConfirmDialog';
 import { Button } from '@/components/ui/button';
 import { Select, stopEnter } from '@/components/ui/controls';
+import { DateInput } from '@/components/ui/date-input';
 import { Dialog, DialogActions } from '@/components/ui/dialog';
 import { ErrorText, Field, Input, SimilarNameHint } from '@/components/ui/field';
+import { nowHHMM, TimeInput } from '@/components/ui/time-input';
 import { useAskDialog } from '@/components/AskDialog';
 import { api, ApiError } from '@/lib/api';
 import { withBoxConfirm } from '@/lib/box-confirm';
 import { shekel, TIER_LABELS } from '@/lib/format';
-import { clearingHtml, printDoc, voucherHtml, type PrintTemplate } from '@/lib/print';
-import type { ClearingDetail, Customer, PriceTier, ShopInfo, Supplier, VoucherDetail } from '@/lib/types';
+import { clearingHtml, partyTransferHtml, printDoc, voucherHtml, type PrintTemplate } from '@/lib/print';
+import type { ClearingDetail, Customer, PartyTransferDetail, PriceTier, ShopInfo, Supplier, VoucherDetail } from '@/lib/types';
 import { fetchShop } from '@/lib/shop';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 
@@ -166,6 +168,8 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   const qc = useQueryClient();
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const [pay, setPay] = useState<{ lines: PaymentLineValue[]; totalIls: number; invalid: boolean }>({ lines: [], totalIls: 0, invalid: false });
+  const [discountText, setDiscountText] = useState('');
+  const [docAt, setDocAt] = useState(nowHHMM);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<VoucherDetail | null>(null);
@@ -173,29 +177,41 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
   const approval = useOwnerApproval();
   const ask = useAskDialog();
   const risk = useRiskConfirm();
-  const afterBal = party.balance - pay.totalIls;
+  const disc = (() => { try { return Math.max(0, parseMoney(discountText)); } catch { return 0; } })();
+  const totalSettled = pay.totalIls + disc;
+  const afterBal = party.balance - totalSettled;
   const overPayingSupplier = !receipt && pay.totalIls > 0 && afterBal < 0;
 
   const save = useMutation({
     mutationFn: async () => {
       if (pay.invalid) throw new Error('يوجد مبلغ أو سعر صرف غير صالح');
       if (pay.totalIls <= 0) throw new Error('أدخل مبلغ السند');
+      const discount = parseMoney(discountText);
       const ok = await risk.confirm({
         title: receipt ? 'تأكيد تسجيل سند قبض' : 'تأكيد تسجيل سند صرف للمورد',
         tone: 'warn',
-        party: { type: kind, name: party.name, balanceBefore: party.balance, balanceAfter: afterBal },
-        amount: pay.totalIls,
+        party: { type: kind, name: party.name, balanceBefore: party.balance, balanceAfter: party.balance - pay.totalIls - discount },
+        amount: pay.totalIls + discount,
         warning: overPayingSupplier
           ? `تنبيه: المبلغ المدفوع أكبر من المستحق للمورد — سيصبح رصيد لنا عند المورد بمبلغ ${shekel(-afterBal)}.`
           : undefined,
         impacts: [
-          receipt ? 'سيدخل المبلغ في الصندوق المختار.' : 'سيخرج المبلغ من الصندوق المختار.',
+          receipt ? `سيدخل الصندوق: ${shekel(pay.totalIls)}.` : `سيخرج من الصندوق: ${shekel(pay.totalIls)}.`,
+          ...(discount > 0 ? [`خصم تسوية (لا يمس الصندوق): ${shekel(discount)}.`] : []),
         ],
         confirmLabel: 'تأكيد وحفظ السند',
       });
       if (!ok.confirmed) return null;
       const post = (ownerPin?: string, allowNegativeBox?: true) => api<VoucherDetail>(receipt ? '/api/vouchers/receipt' : '/api/vouchers/payment', {
-        body: { [receipt ? 'customerId' : 'supplierId']: party.id, payments: pay.lines, notes: notes || undefined, ...(ownerPin ? { ownerPin } : {}), ...(allowNegativeBox ? { allowNegativeBox } : {}) },
+        body: {
+          [receipt ? 'customerId' : 'supplierId']: party.id,
+          payments: pay.lines,
+          ...(discount > 0 ? { discount } : {}),
+          ...(docAt.trim() ? { docAt: docAt.trim() } : {}),
+          notes: notes || undefined,
+          ...(ownerPin ? { ownerPin } : {}),
+          ...(allowNegativeBox ? { allowNegativeBox } : {}),
+        },
       });
       // a supplier payment larger than the box holds asks the owner to confirm first
       return withBoxConfirm(ask.confirm, async (allowNegativeBox) => {
@@ -231,7 +247,17 @@ export function VoucherDialog({ kind, party, onClose }: { kind: PartyKind; party
             تنبيه: المبلغ يتجاوز المستحق للمورد — سيُسجَّل <span className="num">{shekel(-afterBal)}</span> كـ «رصيد لنا عند المورد».
           </div>
         )}
-        <div className="mt-3"><Field label="البيان"><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={receipt ? 'دفعة من الحساب' : 'دفعة على الحساب'} /></Field></div>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field label="خصم التسوية ₪ (اختياري)" hint="ينزل من الرصيد دون مرور بالصندوق">
+            <Input dir="ltr" className="num text-right" inputMode="decimal" value={discountText} onChange={(e) => setDiscountText(e.target.value)} placeholder="0" />
+          </Field>
+          <Field label="الوقت (اليوم المفتوح)">
+            <TimeInput value={docAt} onChange={setDocAt} />
+          </Field>
+          <Field label="البيان">
+            <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={receipt ? 'دفعة من الحساب' : 'دفعة على الحساب'} />
+          </Field>
+        </div>
       </div>
       {/* sticky: the save button and the balance after the voucher stay on screen at 1093 × 544 (3.7) */}
       <DialogActions>
@@ -260,12 +286,15 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
   const [sId, setSId] = useState(supplierId ? String(supplierId) : '');
   const [amount, setAmount] = useState('');
   const [reference, setReference] = useState('');
+  const [date, setDate] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  const [docAt, setDocAt] = useState(nowHHMM);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<ClearingDetail | null>(null);
   const c = customers.data?.find((x) => x.id === Number(cId));
   const s = suppliers.data?.find((x) => x.id === Number(sId));
   const risk = useRiskConfirm();
+  const approval = useOwnerApproval();
 
   const save = useMutation({
     mutationFn: async () => {
@@ -284,7 +313,17 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
         confirmLabel: 'تأكيد وحفظ المقاصة',
       });
       if (!ok.confirmed) return null;
-      return api<ClearingDetail>('/api/vouchers/clearing', { body: { customerId: c.id, supplierId: s.id, amount: a, reference: reference || undefined, notes: notes || undefined } });
+      const post = (ownerPin?: string) => api<ClearingDetail>('/api/vouchers/clearing', {
+        body: { customerId: c.id, supplierId: s.id, amount: a, date, ...(docAt.trim() ? { docAt: docAt.trim() } : {}), reference: reference || undefined, notes: notes || undefined, ...(ownerPin ? { ownerPin, backdateReason: notes || 'تعديل تاريخ مقاصة' } : {}) },
+      });
+      try {
+        return await post();
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.code !== 'auth.owner_required') throw err;
+        const pin = await approval.request(err.actions ?? []);
+        if (!pin) return null;
+        return post(pin);
+      }
     },
     onSuccess: (v) => {
       if (!v) return;
@@ -316,6 +355,8 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
         </Field>
         <Field label="المبلغ ₪"><Input data-autofocus="" dir="ltr" className="text-right num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
         <Field label="رقم الحوالة (اختياري)"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+        <Field label="التاريخ"><DateInput value={date} onChange={setDate} /></Field>
+        <Field label="الوقت"><TimeInput value={docAt} onChange={setDocAt} /></Field>
         <div className="col-span-2"><Field label="ملاحظات"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field></div>
       </div>
       <DialogActions>
@@ -323,6 +364,151 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
         <div className="flex justify-end gap-3">
           <Button variant="outline" size="lg" className="short:h-12" onClick={onClose}>إلغاء</Button>
           <Button size="lg" className="short:h-12" disabled={save.isPending} onClick={() => save.mutate()}><ArrowLeftRight className="size-5" /> حفظ سند المقاصة</Button>
+        </div>
+      </DialogActions>
+      {risk.dialog}
+      {approval.dialog}
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ party transfer (customer ↔ customer / supplier ↔ supplier)
+
+export function PartyTransferDialog({
+  partyType,
+  fromPartyId,
+  referenceInvoiceId,
+  defaultAmount,
+  onClose,
+}: {
+  partyType: PartyKind;
+  fromPartyId?: number;
+  referenceInvoiceId?: number;
+  defaultAmount?: number;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
+  const customers = useQuery({ queryKey: ['customers'], queryFn: () => api<Customer[]>('/api/customers'), enabled: partyType === 'customer' });
+  const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => api<Supplier[]>('/api/suppliers'), enabled: partyType === 'supplier' });
+  const list = partyType === 'customer'
+    ? (customers.data ?? []).filter((x) => !x.isWalkIn)
+    : (suppliers.data ?? []).filter((x) => x.active !== false);
+
+  const [fromId, setFromId] = useState(fromPartyId ? String(fromPartyId) : '');
+  const [toId, setToId] = useState('');
+  const [amount, setAmount] = useState(defaultAmount ? formatShekel(defaultAmount).replace(/,/g, '') : '');
+  const [date, setDate] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  const [docAt, setDocAt] = useState(nowHHMM);
+  const [reference, setReference] = useState('');
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState<PartyTransferDetail | null>(null);
+  const risk = useRiskConfirm();
+
+  const fromParty = list.find((x) => x.id === Number(fromId));
+  const toParty = list.find((x) => x.id === Number(toId));
+  const parsedAmt = (() => { try { return parseMoney(amount); } catch { return 0; } })();
+  const toCustomer = partyType === 'customer' ? (toParty as Customer | undefined) : undefined;
+  const exceedsLimit = Boolean(toCustomer && toCustomer.creditLimit > 0 && toCustomer.balance + parsedAmt > toCustomer.creditLimit);
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!fromParty || !toParty) throw new Error('اختر الحساب المحوَّل منه والحساب المحوَّل إليه');
+      if (fromParty.id === toParty.id) throw new Error('لا يمكن التحويل من وإلى نفس الحساب');
+      const a = parseMoney(amount);
+      if (a <= 0) throw new Error('أدخل المبلغ');
+      const ok = await risk.confirm({
+        title: 'تأكيد سند تحويل رصيد بين حسابين',
+        tone: 'warn',
+        level: 'risky',
+        party: { type: partyType, name: fromParty.name, balanceBefore: fromParty.balance, balanceAfter: fromParty.balance - a },
+        amount: a,
+        warning: exceedsLimit
+          ? `تنبيه: سيتجاوز «${toParty.name}» الحد الائتماني (${shekel(toCustomer!.creditLimit)}).`
+          : undefined,
+        impacts: [
+          `الحساب المحوَّل إليه «${toParty.name}»: سيزيد رصيده بمبلغ ${shekel(a)} (بعد التحويل: ${shekel(Math.abs(toParty.balance + a))})`,
+          'لا يتأثر أي صندوق نقدي أو إلكتروني في المحل.',
+        ],
+        confirmLabel: 'تأكيد التحويل برمز المالك',
+      });
+      if (!ok.confirmed) return null;
+      return api<PartyTransferDetail>('/api/party-transfers', {
+        body: {
+          partyType,
+          fromPartyId: fromParty.id,
+          toPartyId: toParty.id,
+          amount: a,
+          date,
+          ...(docAt.trim() ? { docAt: docAt.trim() } : {}),
+          ...(referenceInvoiceId ? { referenceInvoiceId } : {}),
+          reference: reference || undefined,
+          notes: notes || undefined,
+          ownerPin: ok.ownerPin,
+          backdateReason: notes || undefined,
+        },
+      });
+    },
+    onSuccess: (v) => {
+      if (!v) return;
+      setSaved(v);
+      void qc.invalidateQueries();
+    },
+    onError: (e) => setError(msg(e, 'تعذر حفظ سند التحويل')),
+  });
+
+  if (saved) {
+    return (
+      <PrintChoice
+        title="تم حفظ سند تحويل الرصيد"
+        text={`سند تحويل رقم ${saved.number}: ${saved.fromParty.name} ← ${saved.toParty.name} بمبلغ ${shekel(saved.amount)}`}
+        html={(t) => partyTransferHtml(saved, shop.data?.shop ?? null, t)}
+        onClose={onClose}
+      />
+    );
+  }
+
+  const label = partyType === 'customer' ? 'العميل' : 'المورد';
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={<span className="flex items-center gap-2"><ArrowLeftRight className="size-7" /> سند تحويل رصيد ({label} ← {label})</span>}
+      description="ينقل المبلغ بين حسابين من نفس النوع (مثلاً نقل دين فاتورة من عميل إلى آخر). لا يتأثر أي صندوق في المحل."
+      className="w-[min(820px,calc(100vw-32px))]"
+    >
+      <div className="grid grid-cols-2 gap-4" onKeyDown={stopEnter}>
+        <Field label={`من ${label}`} hint={fromParty ? `الرصيد الحالي: ${shekel(fromParty.balance)}` : undefined}>
+          <Select value={fromId} onChange={(e) => setFromId(e.target.value)} disabled={Boolean(referenceInvoiceId)}>
+            <option value="">— اختر {label} —</option>
+            {list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        <Field label={`إلى ${label}`} hint={toParty ? `الرصيد الحالي: ${shekel(toParty.balance)}` : undefined}>
+          <Select value={toId} onChange={(e) => setToId(e.target.value)}>
+            <option value="">— اختر {label} —</option>
+            {list.filter((x) => x.id !== Number(fromId)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="المبلغ ₪"><Input data-autofocus="" dir="ltr" className="text-right num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label="رقم مرجعي (اختياري)"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+        <Field label="التاريخ"><DateInput value={date} onChange={setDate} /></Field>
+        <Field label="الوقت"><TimeInput value={docAt} onChange={setDocAt} /></Field>
+        <div className="col-span-2"><Field label="البيان / السبب"><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="سبب تحويل الرصيد" /></Field></div>
+      </div>
+      {exceedsLimit && (
+        <div className="mt-3 rounded-xl bg-warn-bg px-4 py-2.5 text-base font-bold text-warn">
+          تنبيه: بعد هذا التحويل سيتجاوز «{toParty?.name}» الحد الائتماني ({shekel(toCustomer!.creditLimit)}).
+        </div>
+      )}
+      <DialogActions>
+        <div className="mb-2 empty:hidden"><ErrorText>{error}</ErrorText></div>
+        <div className="flex justify-end gap-3">
+          <Button variant="outline" size="lg" className="short:h-12" onClick={onClose}>إلغاء</Button>
+          <Button size="lg" className="short:h-12" disabled={save.isPending} onClick={() => save.mutate()}>
+            <ArrowLeftRight className="size-5" /> حفظ سند التحويل
+          </Button>
         </div>
       </DialogActions>
       {risk.dialog}

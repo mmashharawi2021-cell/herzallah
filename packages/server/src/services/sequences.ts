@@ -15,6 +15,7 @@ export type DocType =
   | 'product'
   | 'barcode'
   | 'clearing'
+  | 'party_transfer'
   | 'stock_count';
 
 /** Returns the next number of an independent per-document sequence (starts at 1). */

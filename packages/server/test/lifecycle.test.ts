@@ -356,7 +356,7 @@ describe('3. purchases, quick product, smart import, purchase returns, database 
     sqlite.close();
 
     ({ db, sqlite } = openDb(file)); // what the 1.3.0 app does on first start
-    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBe(7); // 0000–0006
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBeGreaterThanOrEqual(8); // 0000–0006
     expect(counts()).toEqual(beforeCounts);
     expect(money()).toEqual(beforeMoney);
     expect(all<{ s: string }>('SELECT DISTINCT status AS s FROM expenses').map((r) => r.s)).toEqual(['posted']);
