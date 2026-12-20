@@ -11,8 +11,8 @@ import { createCustomer, createSupplier, deleteCustomer, deleteSupplier, getCust
 import { updateUnitPrices } from '../services/products';
 import { voidClearing, voidPartyTransfer, voidVoucher } from '../services/voids';
 import {
-  clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
-  savePurchaseFormDraft, voidPurchaseReturn,
+  clearPurchaseFormDraft, editPurchase, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
+  savePurchaseFormDraft, voidPurchase, voidPurchaseReturn,
 } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
 import type { BackupManager } from '../services/backup';
@@ -280,6 +280,23 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     }).parse(req.body);
     const res = postPurchase(db, { ...b, userId: req.user!.id });
     clearPurchaseFormDraft(db, req.user!.id); // the typed invoice is now a posted document
+    return { ...res, purchase: getPurchaseDetail(db, res.id) };
+  });
+  r.post('/api/purchases/:id/void', async (req) => {
+    requireOwner(req);
+    const b = reason.parse(req.body ?? {});
+    const v = voidPurchase(db, { purchaseId: id.parse(req.params).id, userId: req.user!.id, ...b });
+    return getPurchaseDetail(db, v.id);
+  });
+  r.post('/api/purchases/:id/edit', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
+      notes: z.string().max(500).optional(), payments: payments.default([]), allowNegativeBox,
+      ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(), reason: z.string().trim().max(200).optional(),
+      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().positive().max(1_000_000), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
+    }).parse(req.body);
+    const res = editPurchase(db, { ...b, purchaseId: id.parse(req.params).id, userId: req.user!.id });
     return { ...res, purchase: getPurchaseDetail(db, res.id) };
   });
   // Unsaved purchase form, autosaved while typing (crash safety, like the POS drafts).

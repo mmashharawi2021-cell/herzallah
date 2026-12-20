@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { allocate, assertAgorot, lineTotal, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
-import { auditLog, productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
+import { auditLog, batches, productUnits, products, purchaseInvoices, purchaseItems, purchaseReturnItems, purchaseReturns, settings, suppliers } from '../db/schema';
 import { businessDate, getOpenSession, negativeBoxActions, resolvePayments, recordCash, requireOpenSession, type PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { partyBalance, postLedger } from './ledger';
@@ -66,8 +66,12 @@ export function postPurchase(
     allowNegativeBox?: boolean;
     ownerPin?: string;
     backdateReason?: string;
+    /** Internal: used by editPurchase to reissue with the same number & version + 1. */
+    _overrideNumber?: number;
+    _version?: number;
+    _replacesPurchaseId?: number;
   },
-): { id: number; number: number; total: Agorot; paid: Agorot; costChanges: CostChange[] } {
+): { id: number; number: number; version: number; total: Agorot; paid: Agorot; costChanges: CostChange[] } {
   if (input.lines.length === 0) throw new BusinessError('فاتورة الشراء فارغة', 'purchase.empty');
   return db.transaction((tx) => {
     const productIds = [...new Set(input.lines.map((l) => l.productId))];
@@ -105,11 +109,13 @@ export function postPurchase(
     // purchases are owner-only: more cash than the box holds needs the explicit confirmation (cash.box_short), audited
     if (session) negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'purchase' });
 
-    const number = nextNumber(tx, 'purchase');
+    const number = input._overrideNumber ?? nextNumber(tx, 'purchase');
+    const version = input._version ?? 1;
     const id = tx
       .insert(purchaseInvoices)
       .values({
-        number, supplierId: input.supplierId, supplierInvoiceNo: input.supplierInvoiceNo ?? null, date,
+        number, version, replacesPurchaseId: input._replacesPurchaseId ?? null,
+        supplierId: input.supplierId, supplierInvoiceNo: input.supplierInvoiceNo ?? null, date,
         subtotal, discount, total, paid, sessionId: session?.id ?? null, userId: input.userId, notes: input.notes ?? null,
       })
       .returning({ id: purchaseInvoices.id })
@@ -162,7 +168,127 @@ export function postPurchase(
           units: units.map((u) => ({ id: u.id, name: u.name, factor: u.factor, priceRetail: u.priceRetail, priceWholesale: u.priceWholesale, priceSuperWholesale: u.priceSuperWholesale, costAfter: mulDivRound(c.after!, u.factor, 1) })),
         };
       });
-    return { id, number, total, paid, costChanges };
+    return { id, number, version, total, paid, costChanges };
+  });
+}
+
+/** Checks Decision D1 preconditions: posted, no active returns/credit notes, and all purchased goods still in stock. */
+function checkPurchaseEditable(tx: DbLike, purchaseId: number): { ok: true; inv: typeof purchaseInvoices.$inferSelect; items: (typeof purchaseItems.$inferSelect)[] } | { ok: false; code: string; message: string } {
+  const inv = tx.select().from(purchaseInvoices).where(eq(purchaseInvoices.id, purchaseId)).get();
+  if (!inv) return { ok: false, code: 'purchase.not_found', message: 'فاتورة الشراء غير موجودة' };
+  if (inv.status !== 'posted') return { ok: false, code: 'purchase.not_posted', message: 'فاتورة الشراء ملغاة مسبقاً' };
+
+  const activeReturns = tx.get<{ c: number }>(sql`SELECT COUNT(*) AS c FROM purchase_returns WHERE purchase_id = ${inv.id} AND status = 'posted'`).c;
+  if (activeReturns > 0) return { ok: false, code: 'purchase.has_returns', message: 'لا يمكن تعديل أو إلغاء فاتورة شراء عليها مرتجع قائم — ألغِ المرتجع أولاً' };
+
+  const activeNotes = tx.get<{ c: number }>(sql`SELECT COUNT(*) AS c FROM credit_notes WHERE purchase_id = ${inv.id} AND status = 'posted'`).c;
+  if (activeNotes > 0) return { ok: false, code: 'purchase.has_credit_notes', message: 'لا يمكن تعديل أو إلغاء فاتورة شراء عليها خصم لاحق — ألغِ الخصم اللاحق أولاً' };
+
+  const items = tx.select().from(purchaseItems).where(eq(purchaseItems.purchaseId, inv.id)).all();
+  const byProd = new Map<number, number>();
+  for (const it of items) {
+    byProd.set(it.productId, (byProd.get(it.productId) ?? 0) + it.baseQty);
+    if (it.batchId) {
+      const b = tx.select().from(batches).where(eq(batches.id, it.batchId)).get();
+      if (!b || b.qtyRemaining < b.qtyReceived) {
+        return { ok: false, code: 'purchase.partially_sold', message: 'تم بيع أو سحب جزء من بضاعة هذه الفاتورة — يمكنك إضافة خصم لاحق أو عمل مرتجع وفاتورة جديدة' };
+      }
+    }
+  }
+  for (const [productId, neededBase] of byProd) {
+    const p = tx.select({ stockQty: products.stockQty }).from(products).where(eq(products.id, productId)).get();
+    if (!p || p.stockQty < neededBase) {
+      return { ok: false, code: 'purchase.partially_sold', message: 'تم بيع أو سحب جزء من بضاعة هذه الفاتورة — يمكنك إضافة خصم لاحق أو عمل مرتجع وفاتورة جديدة' };
+    }
+  }
+  return { ok: true, inv, items };
+}
+
+function voidPurchaseInternal(tx: DbLike, input: { purchaseId: number; userId: number; reason?: string }) {
+  const check = checkPurchaseEditable(tx, input.purchaseId);
+  if (!check.ok) throw new BusinessError(check.message, check.code);
+  const { inv, items } = check;
+
+  for (const it of items) {
+    removeStockAtValue(tx, {
+      productId: it.productId, baseQty: it.baseQty, value: it.stockCost,
+      refType: 'purchase_void', refId: inv.id, userId: input.userId, preferBatchId: it.batchId,
+    });
+  }
+
+  const origCash = tx.all<{ paymentMethodId: number; foreignAmount: number; ilsAmount: number; reference: string | null }>(sql`
+    SELECT payment_method_id AS paymentMethodId, foreign_amount AS foreignAmount, ils_amount AS ilsAmount, reference
+    FROM cash_transactions WHERE doc_type = 'purchase' AND doc_id = ${inv.id} AND direction = 'out'`);
+  const session = origCash.length > 0 ? requireOpenSession(tx) : getOpenSession(tx);
+  const date = businessDate(tx);
+  const reasonSuffix = input.reason?.trim() ? ` — ${input.reason.trim()}` : '';
+
+  postLedger(tx, {
+    partyType: 'supplier', partyId: inv.supplierId, date, docType: 'purchase_void', docId: inv.id,
+    debit: inv.total, description: `إلغاء فاتورة شراء ${inv.number}${reasonSuffix}`, sessionId: session?.id, userId: input.userId,
+  });
+  if (origCash.length > 0) {
+    const refundPayments = resolvePayments(tx, origCash.map((c) => ({ methodId: c.paymentMethodId, amount: c.foreignAmount, reference: c.reference ?? undefined })));
+    const paidTotal = sum(refundPayments.map((p) => p.ilsAmount));
+    postLedger(tx, {
+      partyType: 'supplier', partyId: inv.supplierId, date, docType: 'purchase_payment_void', docId: inv.id,
+      credit: paidTotal, description: `عكس دفعة فاتورة شراء ${inv.number}`, sessionId: session!.id, userId: input.userId,
+    });
+    recordCash(tx, { sessionId: session!.id, direction: 'in', docType: 'purchase_void', docId: inv.id, userId: input.userId, payments: refundPayments });
+  }
+
+  tx.update(purchaseInvoices).set({ status: 'voided', voidedAt: Date.now(), voidedBy: input.userId }).where(eq(purchaseInvoices.id, inv.id)).run();
+  tx.insert(auditLog).values({
+    userId: input.userId, sessionId: session?.id ?? null,
+    action: 'purchase.void', entity: 'purchase_invoice', entityId: inv.id,
+    after: { number: inv.number, version: inv.version, total: inv.total, reason: input.reason?.trim() || null },
+  }).run();
+
+  return { id: inv.id, number: inv.number, version: inv.version };
+}
+
+/** Owner-only: void a posted purchase invoice when all goods remain in stock and no active returns/credit notes exist. */
+export function voidPurchase(db: DbLike, input: { purchaseId: number; userId: number; reason?: string }) {
+  return db.transaction((tx) => voidPurchaseInternal(tx, input));
+}
+
+/**
+ * Owner-only (Decision D1): edit a posted purchase invoice by atomically voiding the old version
+ * and reissuing a new version with the same number, `version + 1`, and `replacesPurchaseId`.
+ */
+export function editPurchase(
+  db: DbLike,
+  input: {
+    purchaseId: number;
+    supplierId: number; supplierInvoiceNo?: string; date?: string; lines: PurchaseLineInput[];
+    discount?: Agorot; payments?: PaymentInput[]; userId: number; notes?: string;
+    allowNegativeBox?: boolean; ownerPin?: string; backdateReason?: string; reason?: string;
+  },
+) {
+  return db.transaction((tx) => {
+    const old = voidPurchaseInternal(tx, { purchaseId: input.purchaseId, userId: input.userId, reason: input.reason ?? 'تعديل فاتورة شراء' });
+    const next = postPurchase(tx, {
+      supplierId: input.supplierId,
+      supplierInvoiceNo: input.supplierInvoiceNo,
+      date: input.date,
+      lines: input.lines,
+      discount: input.discount,
+      payments: input.payments,
+      userId: input.userId,
+      notes: input.notes,
+      allowNegativeBox: input.allowNegativeBox,
+      ownerPin: input.ownerPin,
+      backdateReason: input.backdateReason,
+      _overrideNumber: old.number,
+      _version: old.version + 1,
+      _replacesPurchaseId: old.id,
+    });
+    tx.insert(auditLog).values({
+      userId: input.userId, action: 'purchase.edit', entity: 'purchase_invoice', entityId: next.id,
+      before: { id: old.id, number: old.number, version: old.version },
+      after: { id: next.id, number: next.number, version: next.version, total: next.total, reason: input.reason?.trim() || null },
+    }).run();
+    return next;
   });
 }
 
@@ -182,8 +308,8 @@ function avgCost(db: DbLike, productId: number): Agorot | null {
 }
 
 export function getPurchaseDetail(db: DbLike, id: number) {
-  const inv = db.get<{ id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; subtotal: number; discount: number; total: number; paid: number; user: string; notes: string | null } | undefined>(sql`
-    SELECT pi.id, pi.number, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.subtotal, pi.discount, pi.total, pi.paid, u.name AS user, pi.notes
+  const inv = db.get<{ id: number; number: number; version: number; status: 'posted' | 'voided'; replacesPurchaseId: number | null; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; subtotal: number; discount: number; total: number; paid: number; user: string; notes: string | null } | undefined>(sql`
+    SELECT pi.id, pi.number, pi.version, pi.status, pi.replaces_purchase_id AS replacesPurchaseId, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.subtotal, pi.discount, pi.total, pi.paid, u.name AS user, pi.notes
     FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id WHERE pi.id = ${id}`);
   if (!inv) throw new BusinessError('فاتورة الشراء غير موجودة', 'purchase.not_found');
   const items = db.all<{ id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: boolean; total: number; stockCost: number; expiryDate: string | null; batchId: number | null; returnedBase: number }>(sql`
@@ -220,10 +346,11 @@ export function getPurchaseDetail(db: DbLike, id: number) {
   const creditNotesTotal = sum(creditNotesList.filter((c) => c.status === 'posted').map((c) => c.amount));
   const netTotal = Math.max(0, inv.total - returnsTotal - creditNotesTotal);
   const remaining = supplierPurchaseRemainingMap(db, inv.supplierId).get(inv.id)?.remaining ?? 0;
-  const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' =
-    netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
+  const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' | 'voided' =
+    inv.status === 'voided' ? 'voided' : netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
   const supplierPhone = db.get<{ phone: string | null } | undefined>(sql`SELECT phone FROM suppliers WHERE id = ${inv.supplierId}`)?.phone ?? null;
-  return { ...inv, supplierPhone, items, payments, returns, creditNotes: creditNotesList, returnsTotal, creditNotesTotal, netTotal, remaining, paymentStatus };
+  const editCheck = checkPurchaseEditable(db, inv.id);
+  return { ...inv, supplierPhone, items, payments, returns, creditNotes: creditNotesList, returnsTotal, creditNotesTotal, netTotal, remaining, paymentStatus, canEdit: editCheck.ok, editBlockReason: editCheck.ok ? null : editCheck.message };
 }
 
 /** FIFO remaining balance per purchase invoice for one supplier (mirrors customerInvoiceRemainingMap). */
@@ -234,7 +361,7 @@ export function supplierPurchaseRemainingMap(db: DbLike, supplierId: number): Ma
       COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted'), 0) AS returnsTotal,
       COALESCE((SELECT SUM(cn.amount) FROM credit_notes cn WHERE cn.purchase_id = pi.id AND cn.status = 'posted'), 0) AS creditNotesTotal
     FROM purchase_invoices pi
-    WHERE pi.supplier_id = ${supplierId}
+    WHERE pi.supplier_id = ${supplierId} AND pi.status = 'posted'
     ORDER BY pi.date DESC, pi.id DESC`);
   const map = new Map<number, { netTotal: Agorot; remaining: Agorot }>();
   let debtLeft = Math.max(0, bal);
@@ -277,7 +404,7 @@ export function getProductLastCosts(db: DbLike, productId: number) {
     JOIN purchase_invoices pi ON pi.id = it.purchase_id
     JOIN suppliers s ON s.id = pi.supplier_id
     JOIN product_units u ON u.id = it.unit_id
-    WHERE it.product_id = ${productId} AND it.unit_cost > 0 AND it.base_qty > 0
+    WHERE it.product_id = ${productId} AND it.unit_cost > 0 AND it.base_qty > 0 AND pi.status = 'posted'
     ORDER BY pi.date DESC, pi.id DESC, it.id DESC`);
 
   const seen = new Set<number>();
@@ -340,8 +467,8 @@ export function getPurchaseReturnDetail(db: DbLike, id: number) {
 export type PurchaseReturnDetail = ReturnType<typeof getPurchaseReturnDetail>;
 
 export function listPurchases(db: DbLike, opts: { supplierId?: number; from?: string; to?: string }) {
-  const raw = db.all<{ id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number; returnsTotal: number }>(sql`
-    SELECT pi.id, pi.number, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.total, pi.paid, u.name AS user,
+  const raw = db.all<{ id: number; number: number; version: number; status: 'posted' | 'voided'; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number; returnsTotal: number }>(sql`
+    SELECT pi.id, pi.number, pi.version, pi.status, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.total, pi.paid, u.name AS user,
       (SELECT COUNT(*) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted') AS returns,
       COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted'), 0) AS returnsTotal
     FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id
@@ -353,9 +480,9 @@ export function listPurchases(db: DbLike, opts: { supplierId?: number; from?: st
     let m = bySupplier.get(r.supplierId);
     if (!m) { m = supplierPurchaseRemainingMap(db, r.supplierId); bySupplier.set(r.supplierId, m); }
     const netTotal = Math.max(0, r.total - r.returnsTotal);
-    const remaining = m.get(r.id)?.remaining ?? 0;
-    const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' =
-      netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
+    const remaining = r.status === 'voided' ? 0 : (m.get(r.id)?.remaining ?? 0);
+    const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' | 'voided' =
+      r.status === 'voided' ? 'voided' : netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
     return { ...r, netTotal, remaining, paymentStatus };
   });
 }

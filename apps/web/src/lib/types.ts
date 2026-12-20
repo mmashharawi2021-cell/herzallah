@@ -377,9 +377,10 @@ export interface CloudBackup {
 
 /** GET /api/purchases/:id — a saved purchase invoice with every line as entered. */
 export interface PurchaseDetail {
-  id: number; number: number; supplierId: number; supplier: string; supplierPhone: string | null; supplierInvoiceNo: string | null;
+  id: number; number: number; version?: number; status?: 'posted' | 'voided'; canEdit?: boolean; editBlockReason?: string | null;
+  supplierId: number; supplier: string; supplierPhone: string | null; supplierInvoiceNo: string | null;
   date: string; subtotal: number; discount: number; total: number; paid: number; user: string; notes: string | null;
-  items: { id: number; productName: string; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: number | boolean; total: number; expiryDate: string | null; returnedBase: number }[];
+  items: { id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: number | boolean; total: number; expiryDate: string | null; returnedBase: number }[];
   payments: { method: string; currency: string; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
   returns: { id: number; number: number; status?: 'posted' | 'voided'; createdAt: number; total: number }[];
   creditNotes?: { id: number; number: number; status: 'posted' | 'voided'; date: string; amount: number; stockAdjusted: number; profitEarned: number; reason: string | null }[];

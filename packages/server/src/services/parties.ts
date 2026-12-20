@@ -233,6 +233,7 @@ export const DOC_LABELS: Record<string, string> = {
   opening: 'رصيد افتتاحي', sale: 'فاتورة مبيعات', sale_payment: 'دفعة على فاتورة', sale_return: 'مرتجع مبيعات', return_refund: 'رد مبلغ مرتجع',
   sale_void: 'إلغاء فاتورة', sale_void_refund: 'رد مدفوع فاتورة ملغاة', receipt: 'سند قبض', payment: 'سند صرف', purchase: 'فاتورة شراء',
   purchase_payment: 'دفعة على فاتورة شراء', purchase_return: 'مرتجع مشتريات', purchase_return_refund: 'استرداد مرتجع مشتريات', clearing: 'سند مقاصة',
+  purchase_void: 'إلغاء فاتورة شراء', purchase_payment_void: 'عكس دفعة فاتورة شراء',
   receipt_void: 'إلغاء سند قبض', payment_void: 'إلغاء سند صرف', clearing_void: 'إلغاء سند مقاصة',
   sale_return_void: 'إلغاء مرتجع مبيعات', return_refund_void: 'عكس رد مرتجع مبيعات',
   purchase_return_void: 'إلغاء مرتجع مشتريات', purchase_return_refund_void: 'عكس استرداد مرتجع مشتريات',
