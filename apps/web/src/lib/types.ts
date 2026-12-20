@@ -382,6 +382,7 @@ export interface PurchaseDetail {
   items: { id: number; productName: string; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: number | boolean; total: number; expiryDate: string | null; returnedBase: number }[];
   payments: { method: string; currency: string; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
   returns: { id: number; number: number; status?: 'posted' | 'voided'; createdAt: number; total: number }[];
+  creditNotes?: { id: number; number: number; status: 'posted' | 'voided'; date: string; amount: number; stockAdjusted: number; profitEarned: number; reason: string | null }[];
 }
 
 /** GET /api/purchase-returns/:id — مرتجع مشتريات as a document. */

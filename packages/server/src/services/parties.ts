@@ -237,6 +237,7 @@ export const DOC_LABELS: Record<string, string> = {
   sale_return_void: 'إلغاء مرتجع مبيعات', return_refund_void: 'عكس رد مرتجع مبيعات',
   purchase_return_void: 'إلغاء مرتجع مشتريات', purchase_return_refund_void: 'عكس استرداد مرتجع مشتريات',
   settlement_discount: 'خصم تسوية', settlement_discount_void: 'إلغاء خصم تسوية',
+  credit_note: 'خصم لاحق على فاتورة', credit_note_void: 'إلغاء خصم لاحق على فاتورة',
   transfer_out: 'سند تحويل رصيد (صادر)', transfer_in: 'سند تحويل رصيد (وارد)', transfer_void: 'إلغاء سند تحويل رصيد',
 };
 

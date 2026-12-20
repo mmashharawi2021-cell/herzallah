@@ -105,9 +105,13 @@ function profitLoss(db: DbLike, role: ReportRole, options: ReportOptions): Repor
   });
   const expenses = db.get<{ v: number | null }>(sql`SELECT SUM(amount) v FROM expenses WHERE status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0;
   const adjustments = -(db.get<{ v: number | null }>(sql`SELECT SUM(value) v FROM stock_movements WHERE type IN ('damage','count','cost_variance') AND created_at>=${r.fromMs} AND created_at<${r.toMs}`).v ?? 0);
-  // D3: settlement discount allowed to customers reduces sales/profit; settlement discount earned from suppliers adds to profit
-  const discountAllowed = db.get<{ v: number | null }>(sql`SELECT SUM(discount) v FROM vouchers WHERE type='receipt' AND status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0;
-  const discountEarned = db.get<{ v: number | null }>(sql`SELECT SUM(discount) v FROM vouchers WHERE type='payment' AND status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0;
+  // D3 & D4: settlement discounts (vouchers) + post-invoice discounts (credit_notes)
+  const discountAllowed =
+    (db.get<{ v: number | null }>(sql`SELECT SUM(discount) v FROM vouchers WHERE type='receipt' AND status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0) +
+    (db.get<{ v: number | null }>(sql`SELECT SUM(amount) v FROM credit_notes WHERE kind='sale' AND status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0);
+  const discountEarned =
+    (db.get<{ v: number | null }>(sql`SELECT SUM(discount) v FROM vouchers WHERE type='payment' AND status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0) +
+    (db.get<{ v: number | null }>(sql`SELECT SUM(profit_earned) v FROM credit_notes WHERE kind='purchase' AND status='posted' AND date>=${r.from} AND date<=${r.to}`).v ?? 0);
   const totals = rows.reduce((a, x) => ({ sales: a.sales + Number(x.sales), returns: a.returns + Number(x.returns), cogs: a.cogs + Number(x.cogs), grossProfit: a.grossProfit + Number(x.grossProfit) }), { sales: 0, returns: 0, cogs: 0, grossProfit: 0 });
   return base('profit-loss', r, [
     { key: 'period', label: monthly ? 'الشهر' : 'اليوم', type: 'date' }, { key: 'tier', label: 'شريحة البيع' },

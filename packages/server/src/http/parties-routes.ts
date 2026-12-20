@@ -5,6 +5,7 @@ import type { Db } from '../db/client';
 import { exportPurchaseDocument, exportStatement } from '../services/excel';
 import { settings } from '../db/schema';
 import { eq } from 'drizzle-orm';
+import { getCreditNoteDetail, postPurchaseCreditNote, postSaleCreditNote, voidCreditNote } from '../services/credit-notes';
 import { getClearingDetail, getPartyTransferDetail, getVoucherDetail, postClearing, postPartyTransfer, postReceipt, postSupplierPayment } from '../services/finance';
 import { createCustomer, createSupplier, deleteCustomer, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
@@ -198,6 +199,29 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     requireOwner(req);
     const t = voidPartyTransfer(db, { transferId: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
     return getPartyTransferDetail(db, t.id);
+  });
+
+  // ---- post-invoice discounts (credit_notes, owner-only, Decision D4)
+  r.post('/api/credit-notes/sale', async (req) => {
+    requireOwner(req);
+    const b = z.object({ invoiceId: z.number().int(), amount: money.positive(), docAt, reason: z.string().trim().max(300).optional() }).parse(req.body);
+    const cn = postSaleCreditNote(db, { ...b, userId: req.user!.id });
+    return getCreditNoteDetail(db, cn.id);
+  });
+  r.post('/api/credit-notes/purchase', async (req) => {
+    requireOwner(req);
+    const b = z.object({ purchaseId: z.number().int(), amount: money.positive(), docAt, reason: z.string().trim().max(300).optional() }).parse(req.body);
+    const cn = postPurchaseCreditNote(db, { ...b, userId: req.user!.id });
+    return getCreditNoteDetail(db, cn.id);
+  });
+  r.get('/api/credit-notes/:id', async (req) => {
+    requireOwner(req);
+    return getCreditNoteDetail(db, id.parse(req.params).id);
+  });
+  r.post('/api/credit-notes/:id/void', async (req) => {
+    requireOwner(req);
+    const cn = voidCreditNote(db, { id: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    return getCreditNoteDetail(db, cn.id);
   });
 
   // ---- cancelling (owner): reversing entries in today's day, the document stays with status 'voided'

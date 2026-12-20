@@ -278,6 +278,29 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
   });
   const reprintReturn = async (id: number, template: 'thermal' | 'a4') => printReturn(await api<ReturnDetail>(`/api/returns/${id}`), shop.data?.shop ?? null, template);
   const [error, setError] = useState<string>();
+  const [discInvoice, setDiscInvoice] = useState<SaleRow | null>(null);
+  const [discAmt, setDiscAmt] = useState('');
+  const [discReason, setDiscReason] = useState('');
+  const [discBusy, setDiscBusy] = useState(false);
+  const postSaleDiscount = async () => {
+    if (!discInvoice) return;
+    let amt: number;
+    try { amt = parseShekel(discAmt); } catch { return setError('قيمة الخصم غير صالحة'); }
+    if (amt <= 0) return setError('أدخل قيمة خصم أكبر من صفر');
+    setError(undefined);
+    setDiscBusy(true);
+    try {
+      await api('/api/credit-notes/sale', { body: { invoiceId: discInvoice.id, amount: amt, reason: discReason.trim() || undefined } });
+      setDiscInvoice(null);
+      setDiscAmt('');
+      setDiscReason('');
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'تعذر تسجيل الخصم اللاحق');
+    } finally {
+      setDiscBusy(false);
+    }
+  };
   const doVoidReturn = async (ret: { id: number; number: number; customer: string; total: number }) => {
     const ok = await ask.confirm({
       title: `إلغاء مرتجع مبيعات رقم ${ret.number}`,
@@ -390,6 +413,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
                       <Button variant="outline" title="نسخ كصورة للواتساب" onClick={() => void invoiceImage(r.id)}>واتساب</Button>
                       {r.returns === 0 && <Button variant="danger" onClick={() => void doVoid(r)}><Ban className="size-4" /> إلغاء</Button>}
                       {user?.role === 'owner' && r.returns === 0 && <Button variant="outline" onClick={() => void edit(r)}><Pencil className="size-4" /> تعديل</Button>}
+                      {user?.role === 'owner' && <Button variant="outline" onClick={() => { setDiscInvoice(r); setDiscAmt(''); setDiscReason(''); setError(undefined); }}>خصم لاحق</Button>}
                       {r.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}
                     </div>
                   )}
@@ -400,6 +424,19 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
         </table>
         {list.data?.length === 0 && <p className="p-6 text-center text-muted">لا توجد فواتير في هذا اليوم</p>}
       </div>}
+      {discInvoice && (
+        <Dialog open onOpenChange={(o) => !o && !discBusy && setDiscInvoice(null)} title={`خصم لاحق على فاتورة رقم ${discInvoice.number}`} description={`${discInvoice.customer} · إجمالي الفاتورة ${shekel(discInvoice.total)}`} className="w-[min(520px,calc(100vw-32px))]">
+          <div className="space-y-3">
+            <Field label="قيمة الخصم اللاحق ₪"><Input autoFocus className="h-11 text-right num" dir="ltr" inputMode="decimal" value={discAmt} onChange={(e) => setDiscAmt(e.target.value)} /></Field>
+            <Field label="السبب (اختياري)"><Input className="h-11" placeholder="خصم تسوية / اتفاق لاحق…" value={discReason} onChange={(e) => setDiscReason(e.target.value)} /></Field>
+            <ErrorText>{error}</ErrorText>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" disabled={discBusy} onClick={() => setDiscInvoice(null)}>إلغاء</Button>
+              <Button variant="pay" disabled={discBusy} onClick={() => void postSaleDiscount()}>حفظ الخصم</Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </Dialog>
   );
 }

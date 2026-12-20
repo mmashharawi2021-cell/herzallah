@@ -48,15 +48,17 @@ export interface SaleDetail {
  */
 export function customerInvoiceRemainingMap(db: DbLike, customerId: number): Map<number, { netTotal: Agorot; remaining: Agorot }> {
   const bal = partyBalance(db, 'customer', customerId);
-  const posted = db.all<{ id: number; total: number; returnsTotal: number }>(sql`
-    SELECT i.id, i.total, COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted'), 0) AS returnsTotal
+  const posted = db.all<{ id: number; total: number; returnsTotal: number; creditNotesTotal: number }>(sql`
+    SELECT i.id, i.total,
+      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted'), 0) AS returnsTotal,
+      COALESCE((SELECT SUM(cn.amount) FROM credit_notes cn WHERE cn.invoice_id = i.id AND cn.status = 'posted'), 0) AS creditNotesTotal
     FROM sales_invoices i
     WHERE i.customer_id = ${customerId} AND i.status = 'posted'
     ORDER BY COALESCE(i.posted_at, 0) DESC, i.id DESC`);
   const map = new Map<number, { netTotal: Agorot; remaining: Agorot }>();
   let debtLeft = Math.max(0, bal);
   for (const inv of posted) {
-    const netTotal = Math.max(0, inv.total - inv.returnsTotal);
+    const netTotal = Math.max(0, inv.total - inv.returnsTotal - inv.creditNotesTotal);
     const rem = Math.min(debtLeft, netTotal);
     debtLeft -= rem;
     map.set(inv.id, { netTotal, remaining: rem });
@@ -102,10 +104,11 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
         SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = 'customer' AND party_id = ${inv.customerId} AND id < ${firstLedger}`).v ?? 0
     : 0;
   const returnsTotal = db.get<{ v: number | null }>(sql`SELECT COALESCE(SUM(total), 0) AS v FROM sales_returns WHERE invoice_id = ${invoiceId} AND status = 'posted'`).v ?? 0;
+  const creditNotesTotal = db.get<{ v: number | null }>(sql`SELECT COALESCE(SUM(amount), 0) AS v FROM credit_notes WHERE invoice_id = ${invoiceId} AND status = 'posted'`).v ?? 0;
   const cashRefunded = db.get<{ v: number | null }>(sql`
     SELECT COALESCE(SUM(t.ils_amount), 0) AS v FROM cash_transactions t JOIN sales_returns sr ON sr.id = t.doc_id
     WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${invoiceId} AND sr.status = 'posted'`).v ?? 0;
-  const netTotal = Math.max(0, inv.total - returnsTotal);
+  const netTotal = Math.max(0, inv.total - returnsTotal - creditNotesTotal);
   const maxCashRefundable = Math.max(0, inv.paid - cashRefunded);
   let remaining = 0;
   if (inv.status === 'posted') {

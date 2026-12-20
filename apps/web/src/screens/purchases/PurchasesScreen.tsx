@@ -579,6 +579,9 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
   const d = useQuery({ queryKey: ['purchase', id], queryFn: () => api<PurchaseDetail>(`/api/purchases/${id}`) });
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const [returning, setReturning] = useState(false);
+  const [discounting, setDiscounting] = useState(false);
+  const [discAmount, setDiscAmount] = useState('');
+  const [discReason, setDiscReason] = useState('');
   const [qty, setQty] = useState<Record<number, string>>({});
   const [customCost, setCustomCost] = useState<Record<number, string>>({});
   const [refund, setRefund] = useState('account');
@@ -603,6 +606,41 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
       void qc.invalidateQueries();
     } catch (e) {
       setError(errMsg(e, 'تعذر إلغاء المرتجع'));
+    }
+  };
+  const submitDiscount = async () => {
+    if (!p) return;
+    let amt: number;
+    try { amt = parseShekel(discAmount); } catch { return setError('قيمة الخصم غير صالحة'); }
+    if (amt <= 0) return setError('أدخل قيمة خصم أكبر من صفر');
+    setError(undefined);
+    try {
+      const cn = await api<{ number: number; amount: number; stockAdjusted: number; profitEarned: number }>('/api/credit-notes/purchase', {
+        body: { purchaseId: p.id, amount: amt, reason: discReason.trim() || undefined },
+      });
+      setDone(`إشعار خصم لاحق رقم ${cn.number} بقيمة ${shekel(cn.amount)} (تخفيض مخزون ${shekel(cn.stockAdjusted)} · خصم مكتسب ${shekel(cn.profitEarned)})`);
+      setDiscounting(false);
+      setDiscAmount('');
+      setDiscReason('');
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر حفظ الخصم اللاحق'));
+    }
+  };
+  const voidCreditNote = async (c: { id: number; number: number; amount: number }) => {
+    const ok = await ask.confirm({
+      title: `إلغاء إشعار خصم رقم ${c.number}`,
+      message: `سيتم إلغاء الخصم اللاحق بقيمة ${shekel(c.amount)} وعكس تخفيض المخزون وحساب المورد.`,
+      confirmLabel: 'إلغاء الخصم',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await api(`/api/credit-notes/${c.id}/void`, { body: { reason: 'إلغاء من تفاصيل فاتورة الشراء' } });
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر إلغاء الخصم'));
     }
   };
   const submit = async () => {
@@ -683,12 +721,39 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
               ))}
             </div>
           )}
+          {(p.creditNotes?.length ?? 0) > 0 && (
+            <div className="mt-3 rounded-xl border border-border p-3">
+              <div className="mb-2 font-bold">خصومات لاحقة على هذه الفاتورة</div>
+              {p.creditNotes!.map((c) => (
+                <div key={c.id} className={cn('flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0', c.status === 'voided' && 'text-muted line-through')}>
+                  <span>
+                    إشعار رقم <span className="num">{c.number}</span> · <span className="num">{dateText(c.date)}</span> · <span className="num font-bold">{shekel(c.amount)}</span>
+                    <span className="ms-2 text-sm text-muted">(مخزون: <span className="num">{shekel(c.stockAdjusted)}</span> · خصم مكتسب: <span className="num">{shekel(c.profitEarned)}</span>)</span>
+                    {c.reason && <span className="ms-2 text-sm text-muted">— {c.reason}</span>}
+                    {c.status === 'voided' && <Badge tone="danger">ملغى</Badge>}
+                  </span>
+                  {c.status !== 'voided' && <Button size="md" variant="danger" onClick={() => void voidCreditNote(c)}>إلغاء</Button>}
+                </div>
+              ))}
+            </div>
+          )}
+          {discounting && (
+            <div className="mt-3 flex flex-wrap items-end gap-3 rounded-xl border border-primary/30 bg-primary/5 p-3">
+              <Field label="قيمة الخصم اللاحق ₪"><Input className="h-11 w-36 text-right num" dir="ltr" inputMode="decimal" value={discAmount} onChange={(e) => setDiscAmount(e.target.value)} /></Field>
+              <div className="flex-1"><Field label="السبب (اختياري)"><Input className="h-11" placeholder="خصم كمية / تسوية سعر…" value={discReason} onChange={(e) => setDiscReason(e.target.value)} /></Field></div>
+              <Button size="lg" variant="pay" onClick={() => void submitDiscount()}>حفظ الخصم</Button>
+              <Button size="lg" variant="outline" onClick={() => setDiscounting(false)}>إلغاء</Button>
+            </div>
+          )}
           <div className="mt-3"><ErrorText>{error}</ErrorText></div>
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
             {returning ? <RefundFields refund={refund} setRefund={setRefund} methodId={methodId} setMethodId={setMethodId} /> : <span />}
-            {returning
-              ? <Button size="lg" onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ مرتجع المشتريات</Button>
-              : <Button size="lg" variant="outline" onClick={() => setReturning(true)}><RotateCcw className="size-5" /> مرتجع للمورد من هذه الفاتورة</Button>}
+            <div className="flex flex-wrap gap-2">
+              {!returning && !discounting && <Button size="lg" variant="outline" onClick={() => setDiscounting(true)}>خصم لاحق من المورد</Button>}
+              {returning
+                ? <Button size="lg" onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ مرتجع المشتريات</Button>
+                : <Button size="lg" variant="outline" onClick={() => setReturning(true)}><RotateCcw className="size-5" /> مرتجع للمورد من هذه الفاتورة</Button>}
+            </div>
           </div>
         </>
       )}

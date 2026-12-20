@@ -213,27 +213,33 @@ export function getPurchaseDetail(db: DbLike, id: number) {
     WHERE t.doc_type = 'purchase' AND t.doc_id = ${id} AND t.direction = 'out' ORDER BY t.id`);
   const returns = db.all<{ id: number; number: number; status: 'posted' | 'voided'; createdAt: number; total: number }>(sql`
     SELECT id, number, status, created_at AS createdAt, total FROM purchase_returns WHERE purchase_id = ${id} ORDER BY id`);
+  const creditNotesList = db.all<{ id: number; number: number; status: 'posted' | 'voided'; date: string; amount: number; stockAdjusted: number; profitEarned: number; reason: string | null }>(sql`
+    SELECT id, number, status, date, amount, stock_adjusted AS stockAdjusted, profit_earned AS profitEarned, reason
+    FROM credit_notes WHERE purchase_id = ${id} ORDER BY id`);
   const returnsTotal = sum(returns.filter((r) => r.status === 'posted').map((r) => r.total));
-  const netTotal = Math.max(0, inv.total - returnsTotal);
+  const creditNotesTotal = sum(creditNotesList.filter((c) => c.status === 'posted').map((c) => c.amount));
+  const netTotal = Math.max(0, inv.total - returnsTotal - creditNotesTotal);
   const remaining = supplierPurchaseRemainingMap(db, inv.supplierId).get(inv.id)?.remaining ?? 0;
   const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' =
     netTotal <= 0 ? 'returned' : remaining <= 0 ? 'paid' : remaining < netTotal ? 'partial' : 'credit';
   const supplierPhone = db.get<{ phone: string | null } | undefined>(sql`SELECT phone FROM suppliers WHERE id = ${inv.supplierId}`)?.phone ?? null;
-  return { ...inv, supplierPhone, items, payments, returns, returnsTotal, netTotal, remaining, paymentStatus };
+  return { ...inv, supplierPhone, items, payments, returns, creditNotes: creditNotesList, returnsTotal, creditNotesTotal, netTotal, remaining, paymentStatus };
 }
 
 /** FIFO remaining balance per purchase invoice for one supplier (mirrors customerInvoiceRemainingMap). */
 export function supplierPurchaseRemainingMap(db: DbLike, supplierId: number): Map<number, { netTotal: Agorot; remaining: Agorot }> {
   const bal = partyBalance(db, 'supplier', supplierId);
-  const rows = db.all<{ id: number; total: number; returnsTotal: number }>(sql`
-    SELECT pi.id, pi.total, COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted'), 0) AS returnsTotal
+  const rows = db.all<{ id: number; total: number; returnsTotal: number; creditNotesTotal: number }>(sql`
+    SELECT pi.id, pi.total,
+      COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted'), 0) AS returnsTotal,
+      COALESCE((SELECT SUM(cn.amount) FROM credit_notes cn WHERE cn.purchase_id = pi.id AND cn.status = 'posted'), 0) AS creditNotesTotal
     FROM purchase_invoices pi
     WHERE pi.supplier_id = ${supplierId}
     ORDER BY pi.date DESC, pi.id DESC`);
   const map = new Map<number, { netTotal: Agorot; remaining: Agorot }>();
   let debtLeft = Math.max(0, bal);
   for (const r of rows) {
-    const netTotal = Math.max(0, r.total - r.returnsTotal);
+    const netTotal = Math.max(0, r.total - r.returnsTotal - r.creditNotesTotal);
     const rem = Math.min(debtLeft, netTotal);
     debtLeft -= rem;
     map.set(r.id, { netTotal, remaining: rem });
