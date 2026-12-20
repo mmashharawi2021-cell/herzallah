@@ -78,6 +78,9 @@ export const purchaseReturns = sqliteTable('purchase_returns', {
     .references(() => users.id),
   total: money('total'),
   stockValue: money('stock_value'), // value removed from stock at WAC; difference vs total = gain/loss
+  status: text('status', { enum: ['posted', 'voided'] }).notNull().default('posted'),
+  voidedAt: integer('voided_at'),
+  voidedBy: integer('voided_by').references(() => users.id),
   notes: text('notes'),
   createdAt: createdAt(),
 });

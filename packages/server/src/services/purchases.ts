@@ -7,7 +7,7 @@ import { partyBalance, postLedger } from './ledger';
 import { assertPostingDate } from './posting-date';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
-import { receiveStock, removeStockAtValue } from './stock';
+import { receiveStock, removeStockAtValue, restorePurchaseReturnStock } from './stock';
 
 export interface PurchaseLineInput {
   productId: number;
@@ -189,14 +189,14 @@ export function getPurchaseDetail(db: DbLike, id: number) {
   const items = db.all<{ id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: boolean; total: number; stockCost: number; expiryDate: string | null; batchId: number | null; returnedBase: number }>(sql`
     SELECT it.id, it.product_id AS productId, p.name AS productName, it.unit_id AS unitId, u.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty,
       it.unit_cost AS unitCost, it.unit_cost = 0 AS isBonus, it.total, it.stock_cost AS stockCost, it.expiry_date AS expiryDate, it.batch_id AS batchId,
-      COALESCE((SELECT SUM(ri.base_qty) FROM purchase_return_items ri WHERE ri.purchase_item_id = it.id), 0) AS returnedBase
+      COALESCE((SELECT SUM(ri.base_qty) FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.return_id WHERE ri.purchase_item_id = it.id AND r.status = 'posted'), 0) AS returnedBase
     FROM purchase_items it JOIN products p ON p.id = it.product_id JOIN product_units u ON u.id = it.unit_id WHERE it.purchase_id = ${id} ORDER BY it.id`);
   // Returns posted before migration 0002 that could not be linked to one line (the same product/unit/batch on
   // several lines) are spread over those lines in line order, each capped at what the line still holds.
   const legacy = db.all<{ productId: number; unitId: number; batchId: number | null; baseQty: number }>(sql`
     SELECT ri.product_id AS productId, ri.unit_id AS unitId, ri.batch_id AS batchId, ri.base_qty AS baseQty
     FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.return_id
-    WHERE r.purchase_id = ${id} AND ri.purchase_item_id IS NULL ORDER BY ri.id`);
+    WHERE r.purchase_id = ${id} AND r.status = 'posted' AND ri.purchase_item_id IS NULL ORDER BY ri.id`);
   for (const row of legacy) {
     let left = row.baseQty;
     for (const it of items) {
@@ -211,9 +211,9 @@ export function getPurchaseDetail(db: DbLike, id: number) {
     SELECT m.name AS method, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro, t.ils_amount AS ilsAmount, t.reference
     FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id
     WHERE t.doc_type = 'purchase' AND t.doc_id = ${id} AND t.direction = 'out' ORDER BY t.id`);
-  const returns = db.all<{ id: number; number: number; createdAt: number; total: number }>(sql`
-    SELECT id, number, created_at AS createdAt, total FROM purchase_returns WHERE purchase_id = ${id} ORDER BY id`);
-  const returnsTotal = sum(returns.map((r) => r.total));
+  const returns = db.all<{ id: number; number: number; status: 'posted' | 'voided'; createdAt: number; total: number }>(sql`
+    SELECT id, number, status, created_at AS createdAt, total FROM purchase_returns WHERE purchase_id = ${id} ORDER BY id`);
+  const returnsTotal = sum(returns.filter((r) => r.status === 'posted').map((r) => r.total));
   const netTotal = Math.max(0, inv.total - returnsTotal);
   const remaining = supplierPurchaseRemainingMap(db, inv.supplierId).get(inv.id)?.remaining ?? 0;
   const paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' =
@@ -226,7 +226,7 @@ export function getPurchaseDetail(db: DbLike, id: number) {
 export function supplierPurchaseRemainingMap(db: DbLike, supplierId: number): Map<number, { netTotal: Agorot; remaining: Agorot }> {
   const bal = partyBalance(db, 'supplier', supplierId);
   const rows = db.all<{ id: number; total: number; returnsTotal: number }>(sql`
-    SELECT pi.id, pi.total, COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id), 0) AS returnsTotal
+    SELECT pi.id, pi.total, COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted'), 0) AS returnsTotal
     FROM purchase_invoices pi
     WHERE pi.supplier_id = ${supplierId}
     ORDER BY pi.date DESC, pi.id DESC`);
@@ -315,8 +315,8 @@ export type PurchaseDetail = ReturnType<typeof getPurchaseDetail>;
 
 /** مرتجع مشتريات as a document: its lines, value, and whether the supplier refunded money or credited the account. */
 export function getPurchaseReturnDetail(db: DbLike, id: number) {
-  const r = db.get<{ id: number; number: number; createdAt: number; purchaseId: number | null; purchaseNumber: number | null; supplierId: number; supplier: string; supplierPhone: string | null; total: number; user: string; notes: string | null } | undefined>(sql`
-    SELECT r.id, r.number, r.created_at AS createdAt, r.purchase_id AS purchaseId, pi.number AS purchaseNumber, r.supplier_id AS supplierId,
+  const r = db.get<{ id: number; number: number; status: 'posted' | 'voided'; voidedAt: number | null; createdAt: number; purchaseId: number | null; purchaseNumber: number | null; supplierId: number; supplier: string; supplierPhone: string | null; total: number; user: string; notes: string | null } | undefined>(sql`
+    SELECT r.id, r.number, r.status, r.voided_at AS voidedAt, r.created_at AS createdAt, r.purchase_id AS purchaseId, pi.number AS purchaseNumber, r.supplier_id AS supplierId,
       s.name AS supplier, s.phone AS supplierPhone, r.total, u.name AS user, r.notes
     FROM purchase_returns r JOIN suppliers s ON s.id = r.supplier_id JOIN users u ON u.id = r.user_id
     LEFT JOIN purchase_invoices pi ON pi.id = r.purchase_id WHERE r.id = ${id}`);
@@ -336,8 +336,8 @@ export type PurchaseReturnDetail = ReturnType<typeof getPurchaseReturnDetail>;
 export function listPurchases(db: DbLike, opts: { supplierId?: number; from?: string; to?: string }) {
   const raw = db.all<{ id: number; number: number; supplierId: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number; returnsTotal: number }>(sql`
     SELECT pi.id, pi.number, pi.supplier_id AS supplierId, s.name AS supplier, pi.supplier_invoice_no AS supplierInvoiceNo, pi.date, pi.total, pi.paid, u.name AS user,
-      (SELECT COUNT(*) FROM purchase_returns r WHERE r.purchase_id = pi.id) AS returns,
-      COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id), 0) AS returnsTotal
+      (SELECT COUNT(*) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted') AS returns,
+      COALESCE((SELECT SUM(r.total) FROM purchase_returns r WHERE r.purchase_id = pi.id AND r.status = 'posted'), 0) AS returnsTotal
     FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id JOIN users u ON u.id = pi.user_id
     WHERE (${opts.supplierId ?? null} IS NULL OR pi.supplier_id = ${opts.supplierId ?? null})
       AND pi.date >= ${opts.from ?? '0000-01-01'} AND pi.date <= ${opts.to ?? '9999-12-31'}
@@ -361,6 +361,8 @@ export interface PurchaseReturnLine {
   productId?: number;
   unitId?: number;
   qty: number;
+  /** Optional custom unit cost agreed with the supplier; any difference vs stock cost goes to cost_variance. */
+  unitCost?: Agorot;
 }
 
 /**
@@ -381,9 +383,10 @@ export function postPurchaseReturn(
     const returnId = tx.insert(purchaseReturns).values({ number, purchaseId: purchase?.id ?? null, supplierId: input.supplierId, sessionId: session?.id ?? null, userId: input.userId, total: 0, stockValue: 0, notes: input.notes ?? null })
       .returning({ id: purchaseReturns.id }).get().id;
     let total = 0;
+    let totalStockValue = 0;
     for (const line of input.lines) {
       if (!Number.isSafeInteger(line.qty) || line.qty <= 0) throw new BusinessError('كمية المرتجع غير صالحة', 'purchase_return.qty');
-      let productId: number, unitId: number, factor: number, unitCost: number, value: number, batchId: number | null = null;
+      let productId: number, unitId: number, factor: number, unitCost: number, stockVal: number, batchId: number | null = null;
       if (line.purchaseItemId) {
         const it = purchase?.items.find((i) => i.id === line.purchaseItemId);
         if (!it) throw new BusinessError('السطر لا يخص فاتورة الشراء', 'purchase_return.line');
@@ -391,7 +394,7 @@ export function postPurchaseReturn(
         const base = toBaseQty(line.qty, factor);
         if (base > it.baseQty - it.returnedBase) throw new BusinessError(`الكمية أكبر من المتبقي من "${it.productName}" في الفاتورة`, 'purchase_return.too_much');
         // cumulative share: returning a line in parts adds up to its stock cost exactly (1001 for 3 = 334 + 333 + 334)
-        value = mulDivRound(it.stockCost, it.returnedBase + base, it.baseQty) - mulDivRound(it.stockCost, it.returnedBase, it.baseQty);
+        stockVal = mulDivRound(it.stockCost, it.returnedBase + base, it.baseQty) - mulDivRound(it.stockCost, it.returnedBase, it.baseQty);
         it.returnedBase += base;
       } else {
         if (!line.productId || !line.unitId) throw new BusinessError('حدد الصنف والوحدة', 'purchase_return.line');
@@ -401,17 +404,25 @@ export function postPurchaseReturn(
         unitId = unit.id;
         factor = unit.factor;
         unitCost = mulDivRound(p.lastCostAgorot, unit.factor, p.lastCostBaseQty);
-        value = lineTotal(unitCost, line.qty);
+        stockVal = lineTotal(unitCost, line.qty);
+      }
+      let supplierVal = stockVal;
+      if (line.unitCost !== undefined) {
+        assertAgorot(line.unitCost);
+        if (line.unitCost < 0) throw new BusinessError('سعر الإرجاع غير صالح', 'purchase_return.price');
+        unitCost = line.unitCost;
+        supplierVal = lineTotal(line.unitCost, line.qty);
       }
       const baseQty = toBaseQty(line.qty, factor);
-      const { allocations } = removeStockAtValue(tx, { productId, baseQty, value, refType: 'purchase_return', refId: returnId, userId: input.userId, preferBatchId: batchId });
+      const { allocations } = removeStockAtValue(tx, { productId, baseQty, value: stockVal, supplierValue: supplierVal, refType: 'purchase_return', refId: returnId, userId: input.userId, preferBatchId: batchId });
       tx.insert(purchaseReturnItems).values({
-        returnId, productId, unitId, factor, qty: line.qty, baseQty, unitCost, total: value, stockValue: value,
+        returnId, productId, unitId, factor, qty: line.qty, baseQty, unitCost, total: supplierVal, stockValue: stockVal,
         batchId: allocations[0]?.batchId ?? batchId, purchaseItemId: line.purchaseItemId ?? null,
       }).run();
-      total = sum([total, value]);
+      total = sum([total, supplierVal]);
+      totalStockValue = sum([totalStockValue, stockVal]);
     }
-    tx.update(purchaseReturns).set({ total, stockValue: total }).where(eq(purchaseReturns.id, returnId)).run();
+    tx.update(purchaseReturns).set({ total, stockValue: totalStockValue }).where(eq(purchaseReturns.id, returnId)).run();
     const date = businessDate(tx);
     postLedger(tx, { partyType: 'supplier', partyId: input.supplierId, date, docType: 'purchase_return', docId: returnId, debit: total, description: `مرتجع مشتريات ${number}${purchase ? ` (فاتورة شراء ${purchase.number})` : ''}`, sessionId: session?.id, userId: input.userId });
     if (input.refund.type === 'cash' && total > 0) {
@@ -421,6 +432,60 @@ export function postPurchaseReturn(
       recordCash(tx, { sessionId: session!.id, direction: 'in', docType: 'purchase_return', docId: returnId, userId: input.userId, payments });
     }
     return { id: returnId, number, total };
+  });
+}
+
+/** Owner-only: cancel a posted purchase return, putting goods back into stock and reversing supplier ledger & cash. */
+export function voidPurchaseReturn(
+  db: DbLike,
+  input: { returnId: number; userId: number; reason?: string; allowNegativeBox?: boolean },
+): { id: number; number: number } {
+  return db.transaction((tx) => {
+    const ret = tx.select().from(purchaseReturns).where(eq(purchaseReturns.id, input.returnId)).get();
+    if (!ret) throw new BusinessError('مرتجع المشتريات غير موجود', 'purchase_return.not_found');
+    if (ret.status === 'voided') throw new BusinessError('مرتجع المشتريات ملغى مسبقاً', 'purchase_return.already_voided');
+
+    const items = tx.select().from(purchaseReturnItems).where(eq(purchaseReturnItems.returnId, ret.id)).all();
+    const origCash = tx.all<{ paymentMethodId: number; foreignAmount: number; ilsAmount: number; reference: string | null }>(sql`
+      SELECT payment_method_id AS paymentMethodId, foreign_amount AS foreignAmount, ils_amount AS ilsAmount, reference
+      FROM cash_transactions WHERE doc_type = 'purchase_return' AND doc_id = ${ret.id} AND direction = 'in'`);
+
+    const session = origCash.length > 0 ? requireOpenSession(tx) : getOpenSession(tx);
+    const refundPayments = origCash.length > 0
+      ? resolvePayments(tx, origCash.map((c) => ({ methodId: c.paymentMethodId, amount: c.foreignAmount, reference: c.reference ?? undefined })))
+      : [];
+    if (refundPayments.length > 0) {
+      negativeBoxActions(tx, { sessionId: session!.id, userId: input.userId, payments: refundPayments, allowNegativeBox: input.allowNegativeBox, docType: 'purchase_return_void' });
+    }
+
+    for (const it of items) {
+      restorePurchaseReturnStock(tx, {
+        productId: it.productId, baseQty: it.baseQty, stockValue: it.stockValue, supplierValue: it.total,
+        batchId: it.batchId, refId: ret.id, userId: input.userId,
+      });
+    }
+
+    const date = businessDate(tx);
+    const reasonSuffix = input.reason?.trim() ? ` — ${input.reason.trim()}` : '';
+    postLedger(tx, {
+      partyType: 'supplier', partyId: ret.supplierId, date, docType: 'purchase_return_void', docId: ret.id,
+      credit: ret.total, description: `إلغاء مرتجع مشتريات ${ret.number}${reasonSuffix}`, sessionId: session?.id, userId: input.userId,
+    });
+    if (refundPayments.length > 0) {
+      const cashTotal = sum(refundPayments.map((p) => p.ilsAmount));
+      postLedger(tx, {
+        partyType: 'supplier', partyId: ret.supplierId, date, docType: 'purchase_return_refund_void', docId: ret.id,
+        debit: cashTotal, description: `عكس استرداد مرتجع مشتريات ${ret.number}`, sessionId: session!.id, userId: input.userId,
+      });
+      recordCash(tx, { sessionId: session!.id, direction: 'out', docType: 'purchase_return_void', docId: ret.id, userId: input.userId, payments: refundPayments });
+    }
+
+    tx.update(purchaseReturns).set({ status: 'voided', voidedAt: Date.now(), voidedBy: input.userId }).where(eq(purchaseReturns.id, ret.id)).run();
+    tx.insert(auditLog).values({
+      userId: input.userId, action: 'purchase_return.void', entity: 'purchase_return', entityId: ret.id,
+      after: { number: ret.number, total: ret.total, reason: input.reason?.trim() || null },
+    }).run();
+    return { id: ret.id, number: ret.number };
   });
 }
 

@@ -7,7 +7,7 @@ import { createPaymentMethod, listExchangeRates } from '../services/cash';
 import { BusinessError } from '../services/context';
 import { deleteDraft, draftFromInvoice, getCurrentDraft, getDraft, holdDraft, listHeld, postDraft, resumeHeld, saveDraft } from '../services/drafts';
 import { listCustomers } from '../services/parties';
-import { getReturnDetail, listReturns, postSalesReturn } from '../services/returns';
+import { getReturnDetail, listReturns, postSalesReturn, voidSalesReturn } from '../services/returns';
 import { getQuickPicks, toggleQuickPickPin } from '../services/products';
 import { findActiveByNumber, getSaleDetail, invoiceReturns, listSales, salesSummary, voidSale } from '../services/sales-admin';
 import type { BackupManager } from '../services/backup';
@@ -142,7 +142,7 @@ export function registerPosRoutes(r: FastifyInstance, db: Db, backupManager?: Ba
       customerId: z.number().int().optional(),
       lines: z.array(z.object({
         invoiceItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(),
-        qty: lineQty, toDamaged: z.boolean().optional(),
+        qty: lineQty, unitPrice: amount.optional(), toDamaged: z.boolean().optional(),
       })).min(1).max(200),
       refund: z.discriminatedUnion('type', [
         z.object({ type: z.literal('cash'), methodId: z.number().int(), splitToAccount: z.boolean().optional() }),
@@ -161,4 +161,10 @@ export function registerPosRoutes(r: FastifyInstance, db: Db, backupManager?: Ba
     return listReturns(db, { from: new Date(y, m - 1, d).getTime(), to: new Date(y, m - 1, d + 1).getTime() });
   });
   r.get('/api/returns/:id', async (req) => getReturnDetail(db, id.parse(req.params).id));
+  r.post('/api/returns/:id/void', async (req) => {
+    requireOwner(req);
+    const body = z.object({ reason: z.string().trim().max(200).optional() }).parse(req.body ?? {});
+    const v = voidSalesReturn(db, { returnId: id.parse(req.params).id, userId: req.user!.id, ...body });
+    return getReturnDetail(db, v.id);
+  });
 }

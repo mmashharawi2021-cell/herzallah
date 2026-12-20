@@ -214,24 +214,65 @@ export function consumeBatches(db: DbLike, productId: number, baseQty: number, p
  */
 export function removeStockAtValue(
   db: DbLike,
-  input: { productId: number; baseQty: number; value: Agorot; refType: string; refId: number; userId: number; preferBatchId?: number | null },
+  input: { productId: number; baseQty: number; value: Agorot; supplierValue?: Agorot; refType: string; refId: number; userId: number; preferBatchId?: number | null },
 ): { allocations: BatchAllocation[]; variance: Agorot } {
   const p = loadProduct(db, input.productId);
   if (input.baseQty > p.stockQty) throw new BusinessError(`الكمية المرتجعة أكبر من المتوفر من "${p.name}" (${p.stockQty})`, 'stock.insufficient');
+  const supplierVal = input.supplierValue ?? input.value;
   const qty = p.stockQty - input.baseQty;
   let value = p.stockValue - input.value;
-  let variance = 0;
+  let residue = 0;
   if (qty === 0 || value < 0) {
-    variance = value; // positive: value left with no stock → loss; negative: removed more than held → gain
+    residue = value; // positive: value left with no stock → loss; negative: removed more than held → gain
     value = 0;
   }
   recordMovement(db, {
     productId: p.id, type: 'purchase_return', refType: input.refType, refId: input.refId,
-    qtyBase: -input.baseQty, value: -input.value, qtyAfter: qty, valueAfter: p.stockValue - input.value, userId: input.userId,
+    qtyBase: -input.baseQty, value: -supplierVal, qtyAfter: qty, valueAfter: p.stockValue - supplierVal, userId: input.userId,
   });
-  if (variance !== 0) {
-    recordMovement(db, { productId: p.id, type: 'cost_variance', refType: input.refType, refId: input.refId, qtyBase: 0, value: -variance, qtyAfter: qty, valueAfter: value, userId: input.userId });
+  const totalVariance = (supplierVal - input.value) - residue;
+  if (totalVariance !== 0) {
+    recordMovement(db, { productId: p.id, type: 'cost_variance', refType: input.refType, refId: input.refId, qtyBase: 0, value: totalVariance, qtyAfter: qty, valueAfter: value, userId: input.userId });
   }
   db.update(products).set({ stockQty: qty, stockValue: value }).where(eq(products.id, p.id)).run();
-  return { allocations: p.trackExpiry ? consumeBatches(db, p.id, input.baseQty, input.preferBatchId) : [], variance };
+  return { allocations: p.trackExpiry ? consumeBatches(db, p.id, input.baseQty, input.preferBatchId) : [], variance: totalVariance };
+}
+
+/** Reverses a purchase return when voided: puts goods back in stock at their removed stock value and reverses any price variance. */
+export function restorePurchaseReturnStock(
+  db: DbLike,
+  input: { productId: number; baseQty: number; stockValue: Agorot; supplierValue: Agorot; batchId: number | null; refId: number; userId: number },
+) {
+  const p = loadProduct(db, input.productId);
+  const qty = p.stockQty + input.baseQty;
+  const value = p.stockValue + input.stockValue;
+  recordMovement(db, {
+    productId: p.id, type: 'purchase_return', refType: 'purchase_return_void', refId: input.refId,
+    qtyBase: input.baseQty, value: input.supplierValue, qtyAfter: qty, valueAfter: p.stockValue + input.supplierValue, userId: input.userId,
+  });
+  const priceVarianceRev = input.stockValue - input.supplierValue;
+  if (priceVarianceRev !== 0) {
+    recordMovement(db, {
+      productId: p.id, type: 'cost_variance', refType: 'purchase_return_void', refId: input.refId,
+      qtyBase: 0, value: priceVarianceRev, qtyAfter: qty, valueAfter: value, userId: input.userId,
+    });
+  }
+  db.update(products).set({ stockQty: qty, stockValue: value }).where(eq(products.id, p.id)).run();
+  if (p.trackExpiry) {
+    let restored = 0;
+    if (input.batchId) {
+      const b = db.select().from(batches).where(eq(batches.id, input.batchId)).get();
+      if (b && b.productId === p.id) {
+        const room = b.qtyReceived - b.qtyRemaining;
+        const add = Math.min(input.baseQty, room);
+        if (add > 0) {
+          db.update(batches).set({ qtyRemaining: b.qtyRemaining + add }).where(eq(batches.id, b.id)).run();
+          restored = add;
+        }
+      }
+    }
+    if (input.baseQty - restored > 0) {
+      topUpBatches(db, p.id, input.baseQty - restored, 'adjustment', input.refId);
+    }
+  }
 }

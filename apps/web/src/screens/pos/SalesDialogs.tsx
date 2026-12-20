@@ -1,3 +1,4 @@
+import { formatShekel, parseShekel } from '@herzallah/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DateInput } from '@/components/ui/date-input';
 import { Ban, Pencil, Printer, RotateCcw, Search } from 'lucide-react';
@@ -45,8 +46,9 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   const [inv, setInv] = useState<SaleDetail | null>(null);
   const [free, setFree] = useState(false);
   const [qty, setQty] = useState<Record<number, string>>({});
+  const [customPrice, setCustomPrice] = useState<Record<number, string>>({});
   const [damaged, setDamaged] = useState<Record<number, boolean>>({});
-  const [freeLines, setFreeLines] = useState<{ product: ProductRow; unitId: number; qty: string; damaged: boolean }[]>([]);
+  const [freeLines, setFreeLines] = useState<{ product: ProductRow; unitId: number; qty: string; price: string; damaged: boolean }[]>([]);
   const [refund, setRefund] = useState<string>('cash');
   const [splitToAccount, setSplitToAccount] = useState(true);
   const [methodId, setMethodId] = useState<string>('');
@@ -64,6 +66,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
       const d = await api<SaleDetail>(`/api/sales/by-number/${Number(number)}`);
       setInv(d);
       setQty({});
+      setCustomPrice({});
       const hasRem = (d.remaining ?? d.onAccount) > 0;
       setRefund(!d.customer.isWalkIn && hasRem ? 'account' : 'cash');
     } catch (e) {
@@ -74,9 +77,20 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
 
   const submit = async () => {
     setError(undefined);
-    const lines = free
-      ? freeLines.map((l) => ({ productId: l.product.id, unitId: l.unitId, qty: Number(l.qty), toDamaged: l.damaged }))
-      : (inv?.items ?? []).filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({ invoiceItemId: i.id, qty: Number(qty[i.id]), toDamaged: !!damaged[i.id] }));
+    let lines: { invoiceItemId?: number; productId?: number; unitId?: number; qty: number; unitPrice?: number; toDamaged: boolean }[];
+    try {
+      lines = free
+        ? freeLines.map((l) => ({
+            productId: l.product.id, unitId: l.unitId, qty: Number(l.qty), toDamaged: l.damaged,
+            ...(l.price.trim() ? { unitPrice: parseShekel(l.price) } : {}),
+          }))
+        : (inv?.items ?? []).filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({
+            invoiceItemId: i.id, qty: Number(qty[i.id]), toDamaged: !!damaged[i.id],
+            ...(customPrice[i.id]?.trim() ? { unitPrice: parseShekel(customPrice[i.id]!) } : {}),
+          }));
+    } catch {
+      return setError('سعر الإرجاع غير صالح');
+    }
     if (lines.length === 0 || lines.some((l) => !Number.isSafeInteger(l.qty) || l.qty <= 0)) return setError('أدخل كميات صحيحة للمرتجع');
     const ok = await risk.confirm({
       title: 'تأكيد تسجيل مرتجع مبيعات',
@@ -157,11 +171,12 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
           </div>
           <table className="w-full text-base">
             <thead className="border-b-2 border-border text-muted">
-              <tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">المباع</th><th className="py-2 text-start">المرتجع سابقاً</th><th className="py-2 text-start">كمية المرتجع</th><th className="py-2 text-start">تالف؟</th></tr>
+              <tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">المباع</th><th className="py-2 text-start">المرتجع سابقاً</th><th className="py-2 text-start">كمية المرتجع</th><th className="py-2 text-start">سعر الإرجاع ₪</th><th className="py-2 text-start">تالف؟</th></tr>
             </thead>
             <tbody>
               {inv.items.map((i) => {
                 const left = (i.baseQty - i.returnedBase) / i.factor;
+                const defaultUnit = i.qty > 0 ? Math.round(i.total / i.qty) : i.unitPrice;
                 return (
                   <tr key={i.id} className="border-b border-border">
                     <td className="py-2 font-bold">{i.productName}</td>
@@ -171,6 +186,10 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                     <td className="py-2">
                       <Input className="h-11 w-24 text-right" dir="ltr" inputMode="numeric" disabled={left <= 0} placeholder={left > 0 ? `≤ ${left}` : 'لا شيء'}
                         value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} />
+                    </td>
+                    <td className="py-2">
+                      <Input className="h-11 w-28 text-right num" dir="ltr" inputMode="decimal" disabled={left <= 0} placeholder={formatShekel(defaultUnit)}
+                        value={customPrice[i.id] ?? ''} onChange={(e) => setCustomPrice((p) => ({ ...p, [i.id]: e.target.value }))} />
                     </td>
                     <td className="py-2"><input type="checkbox" className="size-5" checked={!!damaged[i.id]} onChange={(e) => setDamaged((d) => ({ ...d, [i.id]: e.target.checked }))} /></td>
                   </tr>
@@ -183,7 +202,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
 
       {free && (
         <div className="space-y-3">
-          <ProductPicker autoFocus onPick={(p, unitId) => setFreeLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[0]!.id, qty: '1', damaged: false }])} />
+          <ProductPicker autoFocus onPick={(p, unitId) => setFreeLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[0]!.id, qty: '1', price: '', damaged: false }])} />
           {freeLines.map((l, k) => (
             <div key={k} className="flex items-center gap-3">
               <span className="flex-1 font-bold">{l.product.name}</span>
@@ -191,6 +210,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                 {l.product.units.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
               </Select>
               <Input className="h-11 w-24 text-right" dir="ltr" value={l.qty} onChange={(e) => setFreeLines((ls) => ls.map((x, j) => (j === k ? { ...x, qty: e.target.value } : x)))} />
+              <Input className="h-11 w-28 text-right num" dir="ltr" inputMode="decimal" placeholder="السعر ₪" value={l.price} onChange={(e) => setFreeLines((ls) => ls.map((x, j) => (j === k ? { ...x, price: e.target.value } : x)))} />
               <label className="flex items-center gap-1"><input type="checkbox" className="size-5" checked={l.damaged} onChange={(e) => setFreeLines((ls) => ls.map((x, j) => (j === k ? { ...x, damaged: e.target.checked } : x)))} /> تالف</label>
             </div>
           ))}
@@ -254,10 +274,26 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
   const list = useQuery({ queryKey: ['sales', date, q], queryFn: () => api<SaleRow[]>(`/api/sales?date=${date}${q ? `&q=${encodeURIComponent(q)}` : ''}`) });
   const returns = useQuery({
     queryKey: ['returns', date], enabled: view === 'returns',
-    queryFn: () => api<{ id: number; number: number; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }[]>(`/api/returns?date=${date}`),
+    queryFn: () => api<{ id: number; number: number; status?: 'posted' | 'voided'; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }[]>(`/api/returns?date=${date}`),
   });
   const reprintReturn = async (id: number, template: 'thermal' | 'a4') => printReturn(await api<ReturnDetail>(`/api/returns/${id}`), shop.data?.shop ?? null, template);
   const [error, setError] = useState<string>();
+  const doVoidReturn = async (ret: { id: number; number: number; customer: string; total: number }) => {
+    const ok = await ask.confirm({
+      title: `إلغاء مرتجع مبيعات رقم ${ret.number}`,
+      message: `سيتم إلغاء مرتجع «${ret.customer}» بقيمة ${shekel(ret.total)} وعكس المخزون والحساب والصندوق.`,
+      confirmLabel: 'إلغاء المرتجع',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await api(`/api/returns/${ret.id}/void`, { body: { reason: 'إلغاء من سجل المرتجعات' } });
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'تعذر إلغاء المرتجع');
+    }
+  };
 
   const reprint = async (id: number, template: 'thermal' | 'a4') => {
     const d = await api<SaleDetail>(`/api/sales/${id}`);
@@ -306,16 +342,21 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
             <thead className="sticky top-0 bg-bar text-white"><tr><th className="px-3 py-2 text-start">رقم المرتجع</th><th className="px-2 py-2 text-start">الوقت</th><th className="px-2 py-2 text-start">الفاتورة</th><th className="px-2 py-2 text-start">العميل</th><th className="px-2 py-2 text-start">القيمة</th><th className="px-2 py-2 text-start">الرد</th><th className="px-2 py-2 text-start">طباعة</th></tr></thead>
             <tbody>
               {returns.data?.map((r) => (
-                <tr key={r.id} className="border-b border-border">
+                <tr key={r.id} className={cn('border-b border-border', r.status === 'voided' && 'text-muted line-through decoration-danger/60')}>
                   <td className="px-3 py-2 font-bold"><span className="num">{r.number}</span></td>
                   <td className="px-2 py-2"><span className="num">{timeText(r.createdAt)}</span></td>
                   <td className="px-2 py-2"><span className="num">{r.invoiceNumber ?? '—'}</span></td>
                   <td className="px-2 py-2 font-bold">{r.customer}</td>
                   <td className="px-2 py-2"><span className="num font-extrabold">{shekel(r.total)}</span></td>
                   <td className="px-2 py-2">{r.refundType === 'account' ? 'على الحساب' : 'نقداً'}</td>
-                  <td className="px-2 py-1.5"><div className="flex gap-1">
-                    <Button variant="outline" onClick={() => void reprintReturn(r.id, 'thermal')}><Printer className="size-4" /> 80mm</Button>
-                    <Button variant="outline" onClick={() => void reprintReturn(r.id, 'a4')}><Printer className="size-4" /> A4</Button>
+                  <td className="px-2 py-1.5 no-underline"><div className="flex flex-wrap items-center gap-1">
+                    {r.status === 'voided' ? <Badge tone="danger">ملغى</Badge> : (
+                      <>
+                        <Button variant="outline" onClick={() => void reprintReturn(r.id, 'thermal')}><Printer className="size-4" /> 80mm</Button>
+                        <Button variant="outline" onClick={() => void reprintReturn(r.id, 'a4')}><Printer className="size-4" /> A4</Button>
+                        {user?.role === 'owner' && <Button variant="danger" onClick={() => void doVoidReturn(r)}><Ban className="size-4" /> إلغاء</Button>}
+                      </>
+                    )}
                   </div></td>
                 </tr>
               ))}

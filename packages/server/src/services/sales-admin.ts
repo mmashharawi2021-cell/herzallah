@@ -49,7 +49,7 @@ export interface SaleDetail {
 export function customerInvoiceRemainingMap(db: DbLike, customerId: number): Map<number, { netTotal: Agorot; remaining: Agorot }> {
   const bal = partyBalance(db, 'customer', customerId);
   const posted = db.all<{ id: number; total: number; returnsTotal: number }>(sql`
-    SELECT i.id, i.total, COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id), 0) AS returnsTotal
+    SELECT i.id, i.total, COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted'), 0) AS returnsTotal
     FROM sales_invoices i
     WHERE i.customer_id = ${customerId} AND i.status = 'posted'
     ORDER BY COALESCE(i.posted_at, 0) DESC, i.id DESC`);
@@ -87,7 +87,7 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
   const items = db.all<SaleDetail['items'][number]>(sql`
     SELECT it.id, it.line_no AS lineNo, it.product_id AS productId, p.name AS productName, p.code AS productCode, it.unit_id AS unitId,
       pu.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty, it.unit_price AS unitPrice, it.discount, it.total,
-      COALESCE((SELECT SUM(ri.base_qty) FROM sales_return_items ri WHERE ri.invoice_item_id = it.id), 0) AS returnedBase
+      COALESCE((SELECT SUM(ri.base_qty) FROM sales_return_items ri JOIN sales_returns sr ON sr.id = ri.return_id WHERE ri.invoice_item_id = it.id AND sr.status = 'posted'), 0) AS returnedBase
     FROM sales_invoice_items it JOIN products p ON p.id = it.product_id JOIN product_units pu ON pu.id = it.unit_id
     WHERE it.invoice_id = ${invoiceId} ORDER BY it.line_no`);
   const payments = db.all<SaleDetail['payments'][number]>(sql`
@@ -101,10 +101,10 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
     ? db.get<{ v: number | null }>(sql`
         SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = 'customer' AND party_id = ${inv.customerId} AND id < ${firstLedger}`).v ?? 0
     : 0;
-  const returnsTotal = db.get<{ v: number | null }>(sql`SELECT COALESCE(SUM(total), 0) AS v FROM sales_returns WHERE invoice_id = ${invoiceId}`).v ?? 0;
+  const returnsTotal = db.get<{ v: number | null }>(sql`SELECT COALESCE(SUM(total), 0) AS v FROM sales_returns WHERE invoice_id = ${invoiceId} AND status = 'posted'`).v ?? 0;
   const cashRefunded = db.get<{ v: number | null }>(sql`
     SELECT COALESCE(SUM(t.ils_amount), 0) AS v FROM cash_transactions t JOIN sales_returns sr ON sr.id = t.doc_id
-    WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${invoiceId}`).v ?? 0;
+    WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${invoiceId} AND sr.status = 'posted'`).v ?? 0;
   const netTotal = Math.max(0, inv.total - returnsTotal);
   const maxCashRefundable = Math.max(0, inv.paid - cashRefunded);
   let remaining = 0;
@@ -200,8 +200,8 @@ export function listSales(db: DbLike, opts: SalesFilter): SaleListRow[] {
       COALESCE(s.business_date, date(i.posted_at / 1000, 'unixepoch', 'localtime')) AS date,
       i.customer_id AS customerId, c.name AS customer, c.is_walk_in AS isWalkIn, i.price_tier AS tier, i.total, i.paid,
       i.on_account AS onAccount, i.user_id AS userId, u.name AS user,
-      (SELECT COUNT(*) FROM sales_returns r WHERE r.invoice_id = i.id) AS returns,
-      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id), 0) AS returnsTotal
+      (SELECT COUNT(*) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted') AS returns,
+      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted'), 0) AS returnsTotal
     ${SALES_FROM}
     WHERE ${salesWhere(opts)}
     ORDER BY i.posted_at DESC, i.id DESC LIMIT ${opts.paymentStatus && opts.paymentStatus !== 'all' ? 2000 : (opts.limit ?? 200)}`);

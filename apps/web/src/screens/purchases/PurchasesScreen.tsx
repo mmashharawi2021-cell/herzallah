@@ -580,15 +580,42 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const [returning, setReturning] = useState(false);
   const [qty, setQty] = useState<Record<number, string>>({});
+  const [customCost, setCustomCost] = useState<Record<number, string>>({});
   const [refund, setRefund] = useState('account');
   const [methodId, setMethodId] = useState('');
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<string>();
   const [savedReturn, setSavedReturn] = useState<PurchaseReturnDetail | null>(null);
+  const ask = useAskDialog();
   const p = d.data;
+  const voidRet = async (r: { id: number; number: number; total: number }) => {
+    const ok = await ask.confirm({
+      title: `إلغاء مرتجع مشتريات رقم ${r.number}`,
+      message: `سيتم إلغاء المرتجع بقيمة ${shekel(r.total)} وإعادة البضاعة للمخزون وعكس حساب المورد.`,
+      confirmLabel: 'إلغاء المرتجع',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await withBoxConfirm(ask.confirm, (allowNegativeBox) =>
+        api(`/api/purchase-returns/${r.id}/void`, { body: { reason: 'إلغاء من تفاصيل فاتورة الشراء', allowNegativeBox } }));
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر إلغاء المرتجع'));
+    }
+  };
   const submit = async () => {
     if (!p) return;
-    const lines = p.items.filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({ purchaseItemId: i.id, qty: Number(qty[i.id]) }));
+    let lines: { purchaseItemId: number; qty: number; unitCost?: number }[];
+    try {
+      lines = p.items.filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({
+        purchaseItemId: i.id, qty: Number(qty[i.id]),
+        ...(customCost[i.id]?.trim() ? { unitCost: parseShekel(customCost[i.id]!) } : {}),
+      }));
+    } catch {
+      return setError('سعر الإرجاع غير صالح');
+    }
     if (lines.length === 0) return setError('أدخل كميات المرتجع');
     try {
       const mId = Number(methodId || methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS')?.id);
@@ -597,6 +624,7 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
       setSavedReturn(r.detail);
       setReturning(false);
       setQty({});
+      setCustomCost({});
       setError(undefined);
       void qc.invalidateQueries();
     } catch (e) {
@@ -605,7 +633,8 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={p ? `فاتورة شراء رقم ${p.number} — ${p.supplier}` : '…'}
-      description={p ? `التاريخ ${dateText(p.date)} · فاتورة المورد ${p.supplierInvoiceNo ?? '—'} · الإجمالي ${shekel(p.total)} · المدفوع ${shekel(p.paid)}` : undefined} className="w-[min(1000px,calc(100vw-32px))]">
+      description={p ? `التاريخ ${dateText(p.date)} · فاتورة المورد ${p.supplierInvoiceNo ?? '—'} · الإجمالي ${shekel(p.total)} · المدفوع ${shekel(p.paid)}` : undefined} className="w-[min(1050px,calc(100vw-32px))]">
+      {ask.dialog}
       {p && (
         <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -613,7 +642,7 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
             <DocExportButtons html={(shop) => purchaseHtml(p, shop)} fileName={`فاتورة-شراء-${p.number}`} xlsxUrl={`/api/purchases/${p.id}.xlsx`} />
           </div>
           <table className="w-full text-base" onKeyDown={stopEnter}>
-            <thead className="border-b-2 border-border text-muted"><tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">الكمية</th><th className="py-2 text-start">السعر</th><th className="py-2 text-start">الإجمالي</th><th className="py-2 text-start">الصلاحية</th><th className="py-2 text-start">مُرتجع</th>{returning && <th className="py-2 text-start">كمية المرتجع</th>}</tr></thead>
+            <thead className="border-b-2 border-border text-muted"><tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">الكمية</th><th className="py-2 text-start">السعر</th><th className="py-2 text-start">الإجمالي</th><th className="py-2 text-start">الصلاحية</th><th className="py-2 text-start">مُرتجع</th>{returning && <><th className="py-2 text-start">كمية المرتجع</th><th className="py-2 text-start">سعر الإرجاع ₪</th></>}</tr></thead>
             <tbody>
               {p.items.map((i) => {
                 const left = (i.baseQty - i.returnedBase) / i.factor;
@@ -623,7 +652,12 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
                     <td className="py-2"><span className="num">{shekel(i.unitCost)}</span></td><td className="py-2"><span className="num">{shekel(i.total)}</span></td>
                     <td className="py-2">{i.expiryDate ? <span className="num">{dateText(i.expiryDate)}</span> : '—'}</td>
                     <td className="py-2 text-muted">{i.returnedBase ? i.returnedBase / i.factor : '—'}</td>
-                    {returning && <td className="py-2"><Input className="h-10 w-24 text-right" dir="ltr" disabled={left <= 0} placeholder={`≤ ${Math.floor(left)}`} value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} /></td>}
+                    {returning && (
+                      <>
+                        <td className="py-2"><Input className="h-10 w-24 text-right" dir="ltr" disabled={left <= 0} placeholder={`≤ ${Math.floor(left)}`} value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} /></td>
+                        <td className="py-2"><Input className="h-10 w-24 text-right num" dir="ltr" inputMode="decimal" disabled={left <= 0} placeholder={formatShekel(i.unitCost)} value={customCost[i.id] ?? ''} onChange={(e) => setCustomCost((c) => ({ ...c, [i.id]: e.target.value }))} /></td>
+                      </>
+                    )}
                   </tr>
                 );
               })}
@@ -639,9 +673,12 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
             <div className="mt-3 rounded-xl border border-border p-3">
               <div className="mb-2 font-bold">مرتجعات هذه الفاتورة</div>
               {p.returns.map((r) => (
-                <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0">
-                  <span>مرتجع رقم <span className="num">{r.number}</span> · <span className="num">{dateText(new Date(r.createdAt).toLocaleDateString('en-CA'))}</span> · <span className="num">{shekel(r.total)}</span></span>
-                  <ReturnDocButtons id={r.id} number={r.number} />
+                <div key={r.id} className={cn('flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0', r.status === 'voided' && 'text-muted line-through')}>
+                  <span>مرتجع رقم <span className="num">{r.number}</span> · <span className="num">{dateText(new Date(r.createdAt).toLocaleDateString('en-CA'))}</span> · <span className="num">{shekel(r.total)}</span> {r.status === 'voided' && <Badge tone="danger">ملغى</Badge>}</span>
+                  <div className="flex flex-wrap items-center gap-2 no-underline">
+                    <ReturnDocButtons id={r.id} number={r.number} />
+                    {r.status !== 'voided' && <Button size="md" variant="danger" onClick={() => void voidRet(r)}>إلغاء</Button>}
+                  </div>
                 </div>
               ))}
             </div>

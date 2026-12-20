@@ -234,6 +234,8 @@ export const DOC_LABELS: Record<string, string> = {
   sale_void: 'إلغاء فاتورة', sale_void_refund: 'رد مدفوع فاتورة ملغاة', receipt: 'سند قبض', payment: 'سند صرف', purchase: 'فاتورة شراء',
   purchase_payment: 'دفعة على فاتورة شراء', purchase_return: 'مرتجع مشتريات', purchase_return_refund: 'استرداد مرتجع مشتريات', clearing: 'سند مقاصة',
   receipt_void: 'إلغاء سند قبض', payment_void: 'إلغاء سند صرف', clearing_void: 'إلغاء سند مقاصة',
+  sale_return_void: 'إلغاء مرتجع مبيعات', return_refund_void: 'عكس رد مرتجع مبيعات',
+  purchase_return_void: 'إلغاء مرتجع مشتريات', purchase_return_refund_void: 'عكس استرداد مرتجع مشتريات',
   settlement_discount: 'خصم تسوية', settlement_discount_void: 'إلغاء خصم تسوية',
   transfer_out: 'سند تحويل رصيد (صادر)', transfer_in: 'سند تحويل رصيد (وارد)', transfer_void: 'إلغاء سند تحويل رصيد',
 };

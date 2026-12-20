@@ -1,13 +1,13 @@
 import { eq, sql } from 'drizzle-orm';
-import { allocate, lineTotal as lineTotalOf, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
-import { customers, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
+import { allocate, assertAgorot, lineTotal as lineTotalOf, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
+import { auditLog, cashTransactions, customers, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
 import { auditApprovals, authorize, OwnerApprovalRequired, verifyOwnerPin } from './authz';
 import { negativeBoxActions, recordCash, requireOpenSession, resolvePayments } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
 import { loadUnit } from './products';
 import { nextNumber } from './sequences';
-import { returnStock, type BatchAllocation } from './stock';
+import { removeStockAtValue, returnStock, type BatchAllocation } from './stock';
 import { tierPrice } from './sales';
 
 export interface ReturnLineInput {
@@ -18,6 +18,8 @@ export interface ReturnLineInput {
   unitId?: number;
   /** In the invoice line's unit (or the given unit for a free return). */
   qty: number;
+  /** Optional custom return unit price (D5: for invoice returns, <= net line price only). */
+  unitPrice?: Agorot;
   /** Goods are damaged: refund the customer but do not put them back on the shelf. */
   toDamaged?: boolean;
 }
@@ -64,6 +66,7 @@ export function postSalesReturn(
     }).returning({ id: salesReturns.id }).get().id;
 
     let total = 0;
+    let priceOverridden = false;
     const seen = new Set<number>();
     for (const line of input.lines) {
       if (!Number.isSafeInteger(line.qty) || line.qty <= 0) throw new BusinessError('كمية المرتجع غير صالحة', 'return.qty');
@@ -78,7 +81,9 @@ export function postSalesReturn(
         const it = tx.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.id, line.invoiceItemId)).get();
         if (!it || it.invoiceId !== inv.id) throw new BusinessError('السطر لا يخص الفاتورة', 'return.line');
         const prev = tx.get<{ q: number; c: number; t: number }>(sql`
-          SELECT COALESCE(SUM(base_qty),0) AS q, COALESCE(SUM(cogs),0) AS c, COALESCE(SUM(total),0) AS t FROM sales_return_items WHERE invoice_item_id = ${it.id}`);
+          SELECT COALESCE(SUM(ri.base_qty),0) AS q, COALESCE(SUM(ri.cogs),0) AS c, COALESCE(SUM(ri.total),0) AS t
+          FROM sales_return_items ri JOIN sales_returns sr ON sr.id = ri.return_id
+          WHERE ri.invoice_item_id = ${it.id} AND sr.status = 'posted'`);
         ({ productId, unitId, factor } = it);
         baseQty = toBaseQty(line.qty, factor);
         if (baseQty > it.baseQty - prev.q) {
@@ -89,14 +94,28 @@ export function postSalesReturn(
         const net = nets.get(it.id) ?? it.total;
         const isLast = baseQty === it.baseQty - prev.q;
         const upTo = (value: number, q: number) => mulDivRound(value, q, it.baseQty);
-        lineTotal = isLast ? net - prev.t : upTo(net, prev.q + baseQty) - upTo(net, prev.q);
+        const defaultLineTotal = isLast ? Math.max(0, net - prev.t) : upTo(net, prev.q + baseQty) - upTo(net, prev.q);
         cogs = isLast ? it.cogs - prev.c : upTo(it.cogs, prev.q + baseQty) - upTo(it.cogs, prev.q);
-        unitPrice = it.unitPrice;
+        if (line.unitPrice !== undefined) {
+          assertAgorot(line.unitPrice, 'سعر المرتجع');
+          const customTotal = lineTotalOf(line.unitPrice, line.qty);
+          if (customTotal > defaultLineTotal) {
+            throw new BusinessError('سعر مرتجع المبيعات لا يمكن أن يتجاوز صافي سعر الفاتورة', 'return.price_too_high');
+          }
+          lineTotal = customTotal;
+          unitPrice = line.unitPrice;
+          if (customTotal < defaultLineTotal) priceOverridden = true;
+        } else {
+          lineTotal = defaultLineTotal;
+          unitPrice = it.unitPrice;
+        }
         invoiceItemId = it.id;
-        // batches: restore into the batches this line consumed, minus what earlier returns already restored
+        // batches: restore into the batches this line consumed, minus what earlier posted returns already restored
         const used = tx.all<{ batchId: number; qty: number }>(sql`
           SELECT ib.batch_id AS batchId, ib.qty_base - COALESCE((SELECT SUM(rb.qty_base) FROM return_item_batches rb
-            JOIN sales_return_items ri ON ri.id = rb.return_item_id WHERE ri.invoice_item_id = ${it.id} AND rb.batch_id = ib.batch_id), 0) AS qty
+            JOIN sales_return_items ri ON ri.id = rb.return_item_id
+            JOIN sales_returns sr ON sr.id = ri.return_id
+            WHERE ri.invoice_item_id = ${it.id} AND rb.batch_id = ib.batch_id AND sr.status = 'posted'), 0) AS qty
           FROM invoice_item_batches ib WHERE ib.invoice_item_id = ${it.id} ORDER BY ib.id DESC`);
         let need = baseQty;
         for (const u of used) {
@@ -112,7 +131,14 @@ export function postSalesReturn(
         unitId = unit.id;
         factor = unit.factor;
         baseQty = toBaseQty(line.qty, factor);
-        unitPrice = tierPrice(unit, customer.priceTier);
+        const defaultPrice = tierPrice(unit, customer.priceTier);
+        if (line.unitPrice !== undefined) {
+          assertAgorot(line.unitPrice, 'سعر المرتجع');
+          unitPrice = line.unitPrice;
+          if (unitPrice !== defaultPrice) priceOverridden = true;
+        } else {
+          unitPrice = defaultPrice;
+        }
         lineTotal = lineTotalOf(unitPrice, line.qty);
         const p = tx.get<{ q: number; v: number; lc: number; lq: number }>(sql`SELECT stock_qty AS q, stock_value AS v, last_cost_agorot AS lc, last_cost_base_qty AS lq FROM products WHERE id = ${productId}`);
         // Never purchased and no purchase cost entered: restocking at zero value would dilute the average cost and
@@ -146,7 +172,7 @@ export function postSalesReturn(
         SELECT COALESCE(SUM(t.ils_amount), 0) AS v
         FROM cash_transactions t
         JOIN sales_returns sr ON sr.id = t.doc_id
-        WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${inv.id} AND sr.id <> ${returnId}`).v ?? 0;
+        WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${inv.id} AND sr.id <> ${returnId} AND sr.status = 'posted'`).v ?? 0;
       const maxCash = Math.max(0, inv.paid - prevCash);
       if (total > maxCash) {
         if (input.refund.splitToAccount && !customer.isWalkIn) {
@@ -160,7 +186,7 @@ export function postSalesReturn(
     const payments = input.refund.type === 'cash' && cashAmount > 0 ? resolvePayments(tx, [{ methodId: input.refund.methodId, amount: cashAmount }]) : [];
     if (payments[0] && payments[0].currency !== 'ILS') throw new BusinessError('رد المرتجع يكون بالشيكل', 'return.refund_currency');
     const box = negativeBoxActions(tx, { sessionId: session.id, userId: input.userId, payments, allowNegativeBox: input.allowNegativeBox, docType: 'sale_return' });
-    const needed = ['sale.return' as const, ...(overPaid ? ['refund.over_paid' as const] : []), ...box];
+    const needed = ['sale.return' as const, ...(priceOverridden ? ['return.price' as const] : []), ...(overPaid ? ['refund.over_paid' as const] : []), ...box];
     const approval = authorize(tx, { userId: input.userId, needed, ownerPin: input.ownerPin });
 
     // Even when the actor IS the owner, exceeding paid cash requires re-verifying the owner PIN (D6).
@@ -193,9 +219,78 @@ export function postSalesReturn(
   });
 }
 
+/**
+ * إلغاء مرتجع مبيعات (للمالك فقط — v1.6.0 المرحلة 3):
+ * يعيد إخراج البضاعة المسترجعة من نفس الدفعات، يعكس قيد العميل، ويعيد أي مبلغ نقدي رُدّ إلى نفس الصندوق في يوم اليوم.
+ */
+export function voidSalesReturn(db: DbLike, input: { returnId: number; userId: number; reason?: string }) {
+  return db.transaction((tx) => {
+    const r = tx.select().from(salesReturns).where(eq(salesReturns.id, input.returnId)).get();
+    if (!r) throw new BusinessError('المرتجع غير موجود', 'return.not_found');
+    if (r.status !== 'posted') throw new BusinessError('المرتجع ملغى مسبقاً', 'return.not_posted');
+    const session = requireOpenSession(tx);
+
+    // Reverse stock for every non-damaged line from the exact batches it restored
+    const items = tx.select().from(salesReturnItems).where(eq(salesReturnItems.returnId, r.id)).all();
+    for (const it of items) {
+      if (it.toDamaged) continue;
+      const batchRows = tx.select().from(returnItemBatches).where(eq(returnItemBatches.returnItemId, it.id)).all();
+      if (batchRows.length > 0) {
+        let remainingCogs = it.cogs;
+        let remainingQty = it.baseQty;
+        for (let idx = 0; idx < batchRows.length; idx++) {
+          const b = batchRows[idx]!;
+          const partVal = idx === batchRows.length - 1 ? remainingCogs : mulDivRound(it.cogs, b.qtyBase, it.baseQty);
+          remainingCogs -= partVal;
+          remainingQty -= b.qtyBase;
+          removeStockAtValue(tx, {
+            productId: it.productId, baseQty: b.qtyBase, value: partVal,
+            refType: 'sale_return_void', refId: r.id, userId: input.userId, preferBatchId: b.batchId,
+          });
+        }
+      } else {
+        removeStockAtValue(tx, {
+          productId: it.productId, baseQty: it.baseQty, value: it.cogs,
+          refType: 'sale_return_void', refId: r.id, userId: input.userId,
+        });
+      }
+    }
+
+    // Reverse customer ledger
+    const date = session.businessDate;
+    const reason = input.reason?.trim() ? ` — ${input.reason.trim()}` : '';
+    postLedger(tx, {
+      partyType: 'customer', partyId: r.customerId, date, docType: 'sale_return_void', docId: r.id,
+      debit: r.total, description: `إلغاء مرتجع مبيعات ${r.number}${reason}`, sessionId: session.id, userId: input.userId,
+    });
+
+    // Reverse any cash refund (money comes back into the original box)
+    const cashRows = tx.select().from(cashTransactions).where(sql`doc_type = 'sale_return' AND doc_id = ${r.id} AND direction = 'out'`).all();
+    if (cashRows.length > 0) {
+      const cashTotal = sum(cashRows.map((c) => c.ilsAmount));
+      postLedger(tx, {
+        partyType: 'customer', partyId: r.customerId, date, docType: 'return_refund_void', docId: r.id,
+        credit: cashTotal, description: `عكس رد نقدي لمرتجع مبيعات ${r.number}`, sessionId: session.id, userId: input.userId,
+      });
+      recordCash(tx, {
+        sessionId: session.id, direction: 'in', docType: 'sale_return_void', docId: r.id, userId: input.userId,
+        payments: resolvePayments(tx, cashRows.map((c) => ({ methodId: c.paymentMethodId, amount: c.foreignAmount, reference: c.reference ?? undefined }))),
+      });
+    }
+
+    tx.update(salesReturns).set({ status: 'voided', voidedAt: Date.now(), voidedBy: input.userId }).where(eq(salesReturns.id, r.id)).run();
+    tx.insert(auditLog).values({
+      userId: input.userId, sessionId: session.id, action: 'sale_return.void', entity: 'sales_return', entityId: r.id,
+      before: { status: 'posted' }, after: { number: r.number, total: r.total, reason: input.reason?.trim() || null },
+    }).run();
+    return { id: r.id, number: r.number };
+  });
+}
+
 export interface ReturnDetail {
   id: number;
   number: number;
+  status: 'posted' | 'voided';
   createdAt: number;
   invoiceNumber: number | null;
   customer: { id: number; name: string; phone: string | null; isWalkIn: boolean };
@@ -208,8 +303,8 @@ export interface ReturnDetail {
 }
 
 export function getReturnDetail(db: DbLike, id: number): ReturnDetail {
-  const r = db.get<{ id: number; number: number; createdAt: number; invoiceNumber: number | null; customerId: number; user: string; refundType: 'cash' | 'account'; total: number; notes: string | null } | undefined>(sql`
-    SELECT r.id, r.number, r.created_at AS createdAt, i.number AS invoiceNumber, r.customer_id AS customerId, u.name AS user, r.refund_type AS refundType, r.total, r.notes
+  const r = db.get<{ id: number; number: number; status: 'posted' | 'voided'; createdAt: number; invoiceNumber: number | null; customerId: number; user: string; refundType: 'cash' | 'account'; total: number; notes: string | null } | undefined>(sql`
+    SELECT r.id, r.number, r.status, r.created_at AS createdAt, i.number AS invoiceNumber, r.customer_id AS customerId, u.name AS user, r.refund_type AS refundType, r.total, r.notes
     FROM sales_returns r JOIN users u ON u.id = r.user_id LEFT JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.id = ${id}`);
   if (!r) throw new BusinessError('المرتجع غير موجود', 'return.not_found');
   const customer = db.get<ReturnDetail['customer']>(sql`SELECT id, name, phone, is_walk_in AS isWalkIn FROM customers WHERE id = ${r.customerId}`);
@@ -225,8 +320,8 @@ export function getReturnDetail(db: DbLike, id: number): ReturnDetail {
 }
 
 export function listReturns(db: DbLike, opts: { from: number; to: number }) {
-  return db.all<{ id: number; number: number; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }>(sql`
-    SELECT r.id, r.number, r.created_at AS createdAt, i.number AS invoiceNumber, c.name AS customer, r.total, r.refund_type AS refundType, u.name AS user
+  return db.all<{ id: number; number: number; status: 'posted' | 'voided'; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }>(sql`
+    SELECT r.id, r.number, r.status, r.created_at AS createdAt, i.number AS invoiceNumber, c.name AS customer, r.total, r.refund_type AS refundType, u.name AS user
     FROM sales_returns r JOIN customers c ON c.id = r.customer_id JOIN users u ON u.id = r.user_id LEFT JOIN sales_invoices i ON i.id = r.invoice_id
     WHERE r.created_at >= ${opts.from} AND r.created_at < ${opts.to} ORDER BY r.id DESC`);
 }

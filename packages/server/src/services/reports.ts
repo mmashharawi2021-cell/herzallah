@@ -93,7 +93,7 @@ function profitLoss(db: DbLike, role: ReportRole, options: ReportOptions): Repor
     SELECT ${returnPeriod} period, COALESCE(i.price_tier,'retail') tier, SUM(ri.total) returns,
       SUM(CASE WHEN ri.to_damaged=0 THEN ri.cogs ELSE 0 END) restocked
     FROM sales_return_items ri JOIN sales_returns r ON r.id=ri.return_id LEFT JOIN sales_invoices i ON i.id=r.invoice_id
-    WHERE ${inDays('r', 'created_at', r)} GROUP BY period, tier`));
+    WHERE r.status='posted' AND ${inDays('r', 'created_at', r)} GROUP BY period, tier`));
   const keys = new Set([...sales, ...returns].map((x) => `${x.period}|${x.tier}`));
   const rows = [...keys].sort().map((key) => {
     const [p, tier] = key.split('|') as [string, string];

@@ -11,7 +11,7 @@ import { updateUnitPrices } from '../services/products';
 import { voidClearing, voidPartyTransfer, voidVoucher } from '../services/voids';
 import {
   clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
-  savePurchaseFormDraft,
+  savePurchaseFormDraft, voidPurchaseReturn,
 } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
 import type { BackupManager } from '../services/backup';
@@ -284,11 +284,17 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     requireOwner(req);
     const b = z.object({
       purchaseId: z.number().int().optional(), supplierId: z.number().int(), notes: z.string().max(500).optional(),
-      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: lineQty })).min(1).max(500),
+      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: lineQty, unitCost: amount.optional() })).min(1).max(500),
       refund: z.discriminatedUnion('type', [z.object({ type: z.literal('account') }), z.object({ type: z.literal('cash'), methodId: z.number().int() })]),
     }).parse(req.body);
     const posted = postPurchaseReturn(db, { ...b, userId: req.user!.id });
     return { ...posted, detail: getPurchaseReturnDetail(db, posted.id) };
+  });
+  r.post('/api/purchase-returns/:id/void', async (req) => {
+    requireOwner(req);
+    const b = reason.extend({ allowNegativeBox }).parse(req.body ?? {});
+    const v = voidPurchaseReturn(db, { returnId: id.parse(req.params).id, userId: req.user!.id, ...b });
+    return getPurchaseReturnDetail(db, v.id);
   });
   r.patch('/api/products/:id/prices', async (req) => {
     requireOwner(req);
