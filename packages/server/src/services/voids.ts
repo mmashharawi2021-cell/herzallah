@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Currency } from '@herzallah/shared';
-import { auditLog, cashTransactions, clearingVouchers, expenses, paymentMethods, vouchers } from '../db/schema';
+import { auditLog, cashTransactions, clearingVouchers, expenses, partyTransfers, paymentMethods, vouchers } from '../db/schema';
 import { businessDate, negativeBoxActions, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
 import { BusinessError, type DbLike } from './context';
 import { postLedger } from './ledger';
@@ -51,6 +51,13 @@ export function voidVoucher(db: DbLike, input: { voucherId: number; userId: numb
         ...(v.type === 'receipt' ? { debit: v.amountIls } : { credit: v.amountIls }),
         description: `إلغاء ${v.type === 'receipt' ? 'سند قبض' : 'سند صرف'} ${v.number}`, sessionId: session.id, userId: input.userId,
       });
+      if (v.discount > 0) {
+        postLedger(tx, {
+          partyType: v.partyType, partyId: v.partyId, date: session.businessDate, docType: 'settlement_discount_void', docId: v.id,
+          ...(v.type === 'receipt' ? { debit: v.discount } : { credit: v.discount }),
+          description: `إلغاء خصم تسوية — ${v.type === 'receipt' ? 'سند قبض' : 'سند صرف'} ${v.number}`, sessionId: session.id, userId: input.userId,
+        });
+      }
     }
     tx.update(vouchers).set({ status: 'voided' }).where(eq(vouchers.id, v.id)).run();
     tx.insert(auditLog).values({
@@ -78,6 +85,31 @@ export function voidClearing(db: DbLike, input: { clearingId: number; userId: nu
       before: { status: 'posted' }, after: { number: c.number, amount: c.amount, reason: reasonText(input.reason) },
     }).run();
     return { id: c.id, number: c.number };
+  });
+}
+
+/** إلغاء سند تحويل رصيد بين حسابين: قيدان عكسيان في الأستاذ بلا مساس بأي صندوق. */
+export function voidPartyTransfer(db: DbLike, input: { transferId: number; userId: number; reason?: string }) {
+  return db.transaction((tx) => {
+    const t = tx.select().from(partyTransfers).where(eq(partyTransfers.id, input.transferId)).get();
+    if (!t) throw new BusinessError('سند التحويل غير موجود', 'transfer.not_found');
+    if (t.status !== 'posted') throw new BusinessError('سند التحويل ملغى مسبقاً', 'transfer.not_posted');
+    const sessionId = tx.get<{ id: number } | undefined>(sql`SELECT id FROM cash_sessions WHERE status = 'open'`)?.id ?? null;
+    const date = businessDate(tx);
+    const desc = `إلغاء سند تحويل رصيد ${t.number}${reasonText(input.reason) ? ` — ${reasonText(input.reason)}` : ''}`;
+    if (t.partyType === 'customer') {
+      postLedger(tx, { partyType: 'customer', partyId: t.fromPartyId, date, docType: 'transfer_void', docId: t.id, debit: t.amount, description: desc, sessionId, userId: input.userId });
+      postLedger(tx, { partyType: 'customer', partyId: t.toPartyId, date, docType: 'transfer_void', docId: t.id, credit: t.amount, description: desc, sessionId, userId: input.userId });
+    } else {
+      postLedger(tx, { partyType: 'supplier', partyId: t.fromPartyId, date, docType: 'transfer_void', docId: t.id, credit: t.amount, description: desc, sessionId, userId: input.userId });
+      postLedger(tx, { partyType: 'supplier', partyId: t.toPartyId, date, docType: 'transfer_void', docId: t.id, debit: t.amount, description: desc, sessionId, userId: input.userId });
+    }
+    tx.update(partyTransfers).set({ status: 'voided', voidedAt: Date.now(), voidedBy: input.userId }).where(eq(partyTransfers.id, t.id)).run();
+    tx.insert(auditLog).values({
+      userId: input.userId, sessionId, action: 'party_transfer.void', entity: 'party_transfer', entityId: t.id,
+      before: { status: 'posted' }, after: { number: t.number, partyType: t.partyType, amount: t.amount, reason: reasonText(input.reason) },
+    }).run();
+    return { id: t.id, number: t.number };
   });
 }
 

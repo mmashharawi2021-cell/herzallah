@@ -5,13 +5,14 @@ import type { Db } from '../db/client';
 import { exportPurchaseDocument, exportStatement } from '../services/excel';
 import { settings } from '../db/schema';
 import { eq } from 'drizzle-orm';
-import { getClearingDetail, getVoucherDetail, postClearing, postReceipt, postSupplierPayment } from '../services/finance';
+import { getCreditNoteDetail, postPurchaseCreditNote, postSaleCreditNote, voidCreditNote } from '../services/credit-notes';
+import { getClearingDetail, getPartyTransferDetail, getVoucherDetail, postClearing, postPartyTransfer, postReceipt, postSupplierPayment } from '../services/finance';
 import { createCustomer, createSupplier, deleteCustomer, deleteSupplier, getCustomer, getStatement, getSupplier, listSuppliers, updateCustomer, updateSupplier } from '../services/parties';
 import { updateUnitPrices } from '../services/products';
-import { voidClearing, voidVoucher } from '../services/voids';
+import { voidClearing, voidPartyTransfer, voidVoucher } from '../services/voids';
 import {
-  clearPurchaseFormDraft, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
-  savePurchaseFormDraft,
+  clearPurchaseFormDraft, editPurchase, getPurchaseDetail, getPurchaseFormDraft, getPurchaseReturnDetail, getSuggestedPurchaseDraft, listPurchases, postPurchase, postPurchaseReturn,
+  savePurchaseFormDraft, voidPurchase, voidPurchaseReturn,
 } from '../services/purchases';
 import { requireOwner } from './catalog-routes';
 import type { BackupManager } from '../services/backup';
@@ -45,7 +46,7 @@ const activeBody = z.object({ active: z.boolean() });
 const listQuery = z.object({ q: z.string().max(100).optional(), includeInactive: z.enum(['true', 'false']).optional().transform((v) => v === 'true') });
 /** Owner only: pay out more than the box holds (the UI asks first). A cashier needs the owner PIN instead. */
 const allowNegativeBox = z.boolean().optional();
-const period = z.object({ from: date.optional(), to: date.optional() });
+const period = z.object({ from: date.optional(), to: date.optional(), includeItemDetails: z.enum(['true', 'false']).optional().transform((v) => v === 'true') });
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?: BackupManager) {
@@ -95,9 +96,9 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     const backupError = safetyCopy(backupManager, 'before-customer-delete');
     return { ...purgeCustomer(db, { customerId, userId: req.user!.id, ownerPin: body.ownerPin }), backupError };
   });
-  r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
+  r.get('/api/customers/:id/statement', async (req) => getStatement(db, 'customer', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role }));
   r.get('/api/customers/:id/statement.xlsx', async (req, reply) => {
-    const buf = await exportStatement(getStatement(db, 'customer', id.parse(req.params).id, period.parse(req.query)));
+    const buf = await exportStatement(getStatement(db, 'customer', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role }));
     return reply.header('content-type', XLSX).send(buf);
   });
 
@@ -132,25 +133,26 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
   });
   r.get('/api/suppliers/:id/statement', async (req) => {
     requireOwner(req);
-    return getStatement(db, 'supplier', id.parse(req.params).id, period.parse(req.query));
+    return getStatement(db, 'supplier', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role });
   });
   r.get('/api/suppliers/:id/statement.xlsx', async (req, reply) => {
     requireOwner(req);
-    const buf = await exportStatement(getStatement(db, 'supplier', id.parse(req.params).id, period.parse(req.query)));
+    const buf = await exportStatement(getStatement(db, 'supplier', id.parse(req.params).id, { ...period.parse(req.query), role: req.user!.role }));
     return reply.header('content-type', XLSX).send(buf);
   });
 
   // ---- vouchers
+  const docAt = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional();
   /** سند قبض — owner and cashier. */
   r.post('/api/vouchers/receipt', async (req) => {
-    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional() }).parse(req.body);
+    const b = z.object({ customerId: z.number().int(), payments: payments.min(1), discount: money.min(0).optional(), docAt, notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional() }).parse(req.body);
     const v = postReceipt(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });
   /** سند صرف لمورد — owner. */
   r.post('/api/vouchers/payment', async (req) => {
     requireOwner(req);
-    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), notes: z.string().max(500).optional(), allowNegativeBox }).parse(req.body);
+    const b = z.object({ supplierId: z.number().int(), payments: payments.min(1), discount: money.min(0).optional(), docAt, notes: z.string().max(500).optional(), allowNegativeBox }).parse(req.body);
     const v = postSupplierPayment(db, { ...b, userId: req.user!.id });
     return getVoucherDetail(db, v.id);
   });
@@ -161,7 +163,7 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     requireOwner(req);
     const b = z.object({
       customerId: z.number().int(), supplierId: z.number().int(), amount: money.positive(), reference: z.string().max(60).optional(),
-      date: date.optional(), notes: z.string().max(500).optional(),
+      date: date.optional(), docAt, notes: z.string().max(500).optional(), ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(),
     }).parse(req.body);
     const c = postClearing(db, { ...b, userId: req.user!.id });
     return getClearingDetail(db, c.id);
@@ -169,6 +171,57 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
   r.get('/api/vouchers/clearing/:id', async (req) => {
     requireOwner(req);
     return getClearingDetail(db, id.parse(req.params).id);
+  });
+  /** سند تحويل رصيد بين حسابين (عميل ↔ عميل أو مورد ↔ مورد) — owner + PIN. */
+  r.post('/api/party-transfers', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      partyType: z.enum(['customer', 'supplier']),
+      fromPartyId: z.number().int(),
+      toPartyId: z.number().int(),
+      amount: money.positive(),
+      date: date.optional(),
+      docAt,
+      referenceInvoiceId: z.number().int().optional(),
+      reference: z.string().max(60).optional(),
+      notes: z.string().max(500).optional(),
+      ownerPin: z.string().min(1).max(12).optional(),
+      backdateReason: z.string().max(200).optional(),
+    }).parse(req.body);
+    const res = postPartyTransfer(db, { ...b, userId: req.user!.id });
+    return { ...getPartyTransferDetail(db, res.id), creditLimitExceeded: res.creditLimitExceeded };
+  });
+  r.get('/api/party-transfers/:id', async (req) => {
+    requireOwner(req);
+    return getPartyTransferDetail(db, id.parse(req.params).id);
+  });
+  r.post('/api/party-transfers/:id/void', async (req) => {
+    requireOwner(req);
+    const t = voidPartyTransfer(db, { transferId: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    return getPartyTransferDetail(db, t.id);
+  });
+
+  // ---- post-invoice discounts (credit_notes, owner-only, Decision D4)
+  r.post('/api/credit-notes/sale', async (req) => {
+    requireOwner(req);
+    const b = z.object({ invoiceId: z.number().int(), amount: money.positive(), docAt, reason: z.string().trim().max(300).optional() }).parse(req.body);
+    const cn = postSaleCreditNote(db, { ...b, userId: req.user!.id });
+    return getCreditNoteDetail(db, cn.id);
+  });
+  r.post('/api/credit-notes/purchase', async (req) => {
+    requireOwner(req);
+    const b = z.object({ purchaseId: z.number().int(), amount: money.positive(), docAt, reason: z.string().trim().max(300).optional() }).parse(req.body);
+    const cn = postPurchaseCreditNote(db, { ...b, userId: req.user!.id });
+    return getCreditNoteDetail(db, cn.id);
+  });
+  r.get('/api/credit-notes/:id', async (req) => {
+    requireOwner(req);
+    return getCreditNoteDetail(db, id.parse(req.params).id);
+  });
+  r.post('/api/credit-notes/:id/void', async (req) => {
+    requireOwner(req);
+    const cn = voidCreditNote(db, { id: id.parse(req.params).id, userId: req.user!.id, ...reason.parse(req.body ?? {}) });
+    return getCreditNoteDetail(db, cn.id);
   });
 
   // ---- cancelling (owner): reversing entries in today's day, the document stays with status 'voided'
@@ -222,10 +275,28 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     const b = z.object({
       supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
       notes: z.string().max(500).optional(), payments: payments.default([]), allowNegativeBox,
+      ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(),
       lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().positive().max(1_000_000), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
     }).parse(req.body);
     const res = postPurchase(db, { ...b, userId: req.user!.id });
     clearPurchaseFormDraft(db, req.user!.id); // the typed invoice is now a posted document
+    return { ...res, purchase: getPurchaseDetail(db, res.id) };
+  });
+  r.post('/api/purchases/:id/void', async (req) => {
+    requireOwner(req);
+    const b = reason.parse(req.body ?? {});
+    const v = voidPurchase(db, { purchaseId: id.parse(req.params).id, userId: req.user!.id, ...b });
+    return getPurchaseDetail(db, v.id);
+  });
+  r.post('/api/purchases/:id/edit', async (req) => {
+    requireOwner(req);
+    const b = z.object({
+      supplierId: z.number().int(), supplierInvoiceNo: z.string().max(40).optional(), date: date.optional(), discount: money.min(0).default(0),
+      notes: z.string().max(500).optional(), payments: payments.default([]), allowNegativeBox,
+      ownerPin: z.string().min(1).max(12).optional(), backdateReason: z.string().max(200).optional(), reason: z.string().trim().max(200).optional(),
+      lines: z.array(z.object({ productId: z.number().int(), unitId: z.number().int(), qty: z.number().positive().max(1_000_000), unitCost: money.min(0), isBonus: z.boolean().optional(), expiryDate: date.nullable().optional() })).min(1).max(500),
+    }).parse(req.body);
+    const res = editPurchase(db, { ...b, purchaseId: id.parse(req.params).id, userId: req.user!.id });
     return { ...res, purchase: getPurchaseDetail(db, res.id) };
   });
   // Unsaved purchase form, autosaved while typing (crash safety, like the POS drafts).
@@ -254,11 +325,17 @@ export function registerPartiesRoutes(r: FastifyInstance, db: Db, backupManager?
     requireOwner(req);
     const b = z.object({
       purchaseId: z.number().int().optional(), supplierId: z.number().int(), notes: z.string().max(500).optional(),
-      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: lineQty })).min(1).max(500),
+      lines: z.array(z.object({ purchaseItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(), qty: lineQty, unitCost: amount.optional() })).min(1).max(500),
       refund: z.discriminatedUnion('type', [z.object({ type: z.literal('account') }), z.object({ type: z.literal('cash'), methodId: z.number().int() })]),
     }).parse(req.body);
     const posted = postPurchaseReturn(db, { ...b, userId: req.user!.id });
     return { ...posted, detail: getPurchaseReturnDetail(db, posted.id) };
+  });
+  r.post('/api/purchase-returns/:id/void', async (req) => {
+    requireOwner(req);
+    const b = reason.extend({ allowNegativeBox }).parse(req.body ?? {});
+    const v = voidPurchaseReturn(db, { returnId: id.parse(req.params).id, userId: req.user!.id, ...b });
+    return getPurchaseReturnDetail(db, v.id);
   });
   r.patch('/api/products/:id/prices', async (req) => {
     requireOwner(req);

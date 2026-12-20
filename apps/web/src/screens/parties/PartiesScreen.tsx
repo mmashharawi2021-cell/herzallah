@@ -11,12 +11,13 @@ import { Card } from '@/components/ui/card';
 import { ErrorText, Input } from '@/components/ui/field';
 import { api, ApiError, downloadFile } from '@/lib/api';
 import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
+import { BalanceText } from '@/components/BalanceText';
 import { printDoc, savePdf, statementHtml } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, ShopInfo, Statement, StatementRow, Supplier } from '@/lib/types';
 import { fetchShop } from '@/lib/shop';
 import { CustomerDeleteDialog } from './CustomerDeleteDialog';
-import { ClearingDialog, PartyFormDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
+import { ClearingDialog, PartyFormDialog, PartyTransferDialog, VoucherDialog, type PartyKind } from './PartyDialogs';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -29,7 +30,7 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   const [q, setQ] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
-  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing' | 'delete'>(null);
+  const [dialog, setDialog] = useState<null | 'new' | 'edit' | 'voucher' | 'clearing' | 'transfer' | 'delete'>(null);
   const [notice, setNotice] = useState<string>();
   const base = kind === 'customer' ? '/api/customers' : '/api/suppliers';
   const list = useQuery({
@@ -97,6 +98,9 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
       {dialog === 'clearing' && party && (
         <ClearingDialog customerId={kind === 'customer' ? party.id : undefined} supplierId={kind === 'supplier' ? party.id : undefined} onClose={() => setDialog(null)} />
       )}
+      {dialog === 'transfer' && party && (
+        <PartyTransferDialog partyType={kind} fromPartyId={party.id} onClose={() => setDialog(null)} />
+      )}
     </div>
   );
 }
@@ -107,14 +111,18 @@ function EditLoader({ kind, id, onClose, onDeleted }: { kind: PartyKind; id: num
   return <PartyFormDialog kind={kind} party={q.data} onClose={onClose} onSaved={onClose} onDeleted={onDeleted} />;
 }
 
-function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing' | 'delete') => void; onHidden: () => void }) {
+function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyKind; party: Row; isOwner: boolean; onAction: (d: 'edit' | 'voucher' | 'clearing' | 'transfer' | 'delete') => void; onHidden: () => void }) {
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const now = new Date();
   const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [to, setTo] = useState(iso(now));
+  const [includeItemDetails, setIncludeItemDetails] = useState(false);
   const [error, setError] = useState<string>();
   const url = `/api/${kind === 'customer' ? 'customers' : 'suppliers'}/${party.id}/statement`;
-  const st = useQuery({ queryKey: ['statement', kind, party.id, from, to], queryFn: () => api<Statement>(`${url}?from=${from}&to=${to}`) });
+  const st = useQuery({
+    queryKey: ['statement', kind, party.id, from, to, includeItemDetails],
+    queryFn: () => api<Statement>(`${url}?from=${from}&to=${to}${includeItemDetails ? '&includeItemDetails=true' : ''}`),
+  });
   const printStatement = () => st.data && printDoc(statementHtml(st.data, shop.data?.shop ?? null));
   const saveStatement = () => st.data && savePdf(statementHtml(st.data, shop.data?.shop ?? null), `كشف-حساب-${party.name}-${from}-${to}.pdf`);
   const qc = useQueryClient();
@@ -127,6 +135,7 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
     setCancelling(r.id);
     try {
       if (r.docType === 'clearing') await api(`/api/vouchers/clearing/${r.docId}/void`, { body: {} });
+      else if (r.docType === 'transfer_out' || r.docType === 'transfer_in') await api(`/api/party-transfers/${r.docId}/void`, { body: {} });
       // a receipt's money leaves the box again: confirm when the box does not hold it (cash.box_short)
       else await withBoxConfirm(ask.confirm, (allowNegativeBox) => api(`/api/vouchers/${r.docId}/void`, { body: { allowNegativeBox } }));
       void qc.invalidateQueries();
@@ -173,8 +182,8 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
             </div>
           </div>
           <div className="ms-auto text-start">
-            <div className="text-base font-bold text-muted">{kind === 'customer' ? 'الرصيد المستحق عليه' : 'المستحق له'}</div>
-            <div className={cn('num text-4xl font-extrabold', party.balance > 0 ? 'text-danger' : 'text-ink')}>{shekel(party.balance)}</div>
+            <div className="text-base font-bold text-muted">الرصيد الحالي</div>
+            <BalanceText partyType={kind} balance={party.balance} className="text-3xl" />
           </div>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
@@ -182,6 +191,7 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
             <Button size="lg" onClick={() => onAction('voucher')}><HandCoins className="size-5" /> {kind === 'customer' ? 'سند قبض' : 'سند صرف'}</Button>
           )}
           {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('clearing')}><ArrowLeftRight className="size-5" /> سند مقاصة</Button>}
+          {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('transfer')}><ArrowLeftRight className="size-5" /> تحويل رصيد</Button>}
           {isOwner && <Button size="lg" variant="outline" onClick={() => onAction('edit')}><Pencil className="size-5" /> تعديل البيانات</Button>}
           {isOwner && (
             <Button size="lg" variant="outline" disabled={toggling} onClick={() => void toggleActive()}>
@@ -199,10 +209,14 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
           <h3 className="me-auto text-xl font-bold">كشف الحساب</h3>
           <label className="flex items-center gap-2 font-bold text-muted">من <DateInput className="h-11 w-44" value={from} onChange={(v) => setFrom(v)} /></label>
           <label className="flex items-center gap-2 font-bold text-muted">إلى <DateInput className="h-11 w-44" value={to} onChange={(v) => setTo(v)} /></label>
+          <label className="flex items-center gap-1.5 text-sm font-bold text-muted">
+            <input type="checkbox" checked={includeItemDetails} onChange={(e) => setIncludeItemDetails(e.target.checked)} />
+            تفاصيل الأصناف
+          </label>
           <Button variant="outline" onClick={printStatement}><Printer className="size-5" /> طباعة A4</Button>
           <Button variant="outline" onClick={saveStatement}><FileText className="size-5" /> تصدير PDF</Button>
           <Button variant="outline" onClick={()=>void copyStatement()}>نسخ كصورة للواتساب</Button>
-          <Button variant="outline" onClick={() => void downloadFile(`${url}.xlsx?from=${from}&to=${to}`, `كشف-حساب-${party.name}.xlsx`).catch((e) => setError(e.message))}>
+          <Button variant="outline" onClick={() => void downloadFile(`${url}.xlsx?from=${from}&to=${to}${includeItemDetails ? '&includeItemDetails=true' : ''}`, `كشف-حساب-${party.name}.xlsx`).catch((e) => setError(e.message))}>
             <FileSpreadsheet className="size-5" /> Excel
           </Button>
         </div>
@@ -211,30 +225,35 @@ function PartyPanel({ kind, party, isOwner, onAction, onHidden }: { kind: PartyK
           <table className="w-full text-base">
             <thead className="bg-bar text-white">
               <tr><th className="px-4 py-2.5 text-start">التاريخ</th><th className="px-3 py-2.5 text-start">المستند</th><th className="px-3 py-2.5 text-start">رقم</th><th className="px-3 py-2.5 text-start">البيان</th>
-                <th className="px-3 py-2.5 text-start">مدين</th><th className="px-3 py-2.5 text-start">دائن</th><th className="px-3 py-2.5 text-start">الرصيد</th></tr>
+                <th className="px-3 py-2.5 text-start">عليه (مدين)</th><th className="px-3 py-2.5 text-start">له (دائن)</th><th className="px-3 py-2.5 text-start">الرصيد</th></tr>
             </thead>
             <tbody>
-              <tr className="border-b border-border bg-canvas font-bold"><td className="px-4 py-2" colSpan={6}>رصيد افتتاحي للفترة</td><td className="px-3 py-2"><span className="num">{shekel(st.data.openingBalance)}</span></td></tr>
+              <tr className="border-b border-border bg-canvas font-bold"><td className="px-4 py-2" colSpan={6}>رصيد افتتاحي للفترة {st.data.openingBalanceLabel ? `(${st.data.openingBalanceLabel})` : ''}</td><td className="px-3 py-2"><span className="num">{shekel(st.data.openingBalance)}</span></td></tr>
               {st.data.rows.map((r) => (
                 <tr key={r.id} className="border-b border-border">
-                  <td className="px-4 py-2"><span className="num">{dateText(r.date)}</span></td>
+                  <td className="px-4 py-2"><span className="num">{dateText(r.date)}{r.docAt ? ` ${r.docAt}` : ''}</span></td>
                   <td className="px-3 py-2 font-bold">
                     <span className="flex flex-wrap items-center gap-2">{r.label}
-                      {r.docStatus === 'voided' && ['receipt', 'payment', 'clearing'].includes(r.docType) && <Badge tone="danger">ملغى</Badge>}
-                      {isOwner && r.docStatus === 'posted' && ['receipt', 'payment', 'clearing'].includes(r.docType) && (
+                      {r.docStatus === 'voided' && ['receipt', 'payment', 'clearing', 'transfer_out', 'transfer_in'].includes(r.docType) && <Badge tone="danger">ملغى</Badge>}
+                      {isOwner && r.docStatus === 'posted' && ['receipt', 'payment', 'clearing', 'transfer_out', 'transfer_in'].includes(r.docType) && (
                         <Button variant="ghost" className="h-8 px-2 text-sm text-danger" disabled={cancelling === r.id} onClick={() => void cancelDoc(r)}><Ban className="size-4" /> إلغاء</Button>
                       )}
                     </span>
                   </td>
                   <td className="px-3 py-2"><span className="num">{r.docNumber ?? ''}</span></td>
-                  <td className="px-3 py-2 text-muted">{r.description}</td>
+                  <td className="px-3 py-2 text-muted">
+                    <div>{r.description}</div>
+                    {r.itemDetails && r.itemDetails.length > 0 && (
+                      <div className="mt-1 text-xs text-muted/80">{r.itemDetails.join(' · ')}</div>
+                    )}
+                  </td>
                   <td className="px-3 py-2"><span className="num">{r.debit ? shekel(r.debit) : ''}</span></td>
                   <td className="px-3 py-2"><span className="num">{r.credit ? shekel(r.credit) : ''}</span></td>
                   <td className="px-3 py-2"><span className={cn('num font-extrabold', r.balance > 0 && 'text-danger')}>{shekel(r.balance)}</span></td>
                 </tr>
               ))}
               <tr className="bg-canvas font-extrabold">
-                <td className="px-4 py-2.5" colSpan={4}>الإجمالي</td>
+                <td className="px-4 py-2.5" colSpan={4}>الإجمالي — <BalanceText partyType={kind} balance={st.data.closingBalance} /></td>
                 <td className="px-3 py-2.5"><span className="num">{shekel(st.data.totalDebit)}</span></td>
                 <td className="px-3 py-2.5"><span className="num">{shekel(st.data.totalCredit)}</span></td>
                 <td className="px-3 py-2.5"><span className={cn('num', st.data.closingBalance > 0 && 'text-danger')}>{shekel(st.data.closingBalance)}</span></td>

@@ -104,6 +104,8 @@ export const STOCK_MOVEMENT_TYPES = [
   'damage',
   'count',
   'cost_variance',
+  'cost_adjust',
+  'unit_rescale',
 ] as const;
 
 /** Every change to stock_qty / stock_value. qtyBase and value are signed. */

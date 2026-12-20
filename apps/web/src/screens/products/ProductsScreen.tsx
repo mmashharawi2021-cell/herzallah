@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Tabs } from '@/components/ui/controls';
 import { CategoriesPanel, DamagePanel, ExcelPanel } from './InventoryPanels';
+import { PricingTab } from './PricingTab';
 import { StockCountPanel } from './StockCountPanel';
 import { ProductsList } from './ProductsList';
 
-type Tab = 'list' | 'categories' | 'damage' | 'count' | 'excel';
+type Tab = 'list' | 'pricing' | 'categories' | 'damage' | 'count' | 'excel';
 
 /** Products & inventory. The cashier browses the list (without costs) and counts stock (approval needs the owner); the rest is owner-only. */
 export function ProductsScreen() {
@@ -22,6 +23,7 @@ export function ProductsScreen() {
           onChange={setTab}
           items={isOwner ? [
             { key: 'list', label: 'الأصناف' },
+            { key: 'pricing', label: 'تسعير الأصناف' },
             { key: 'categories', label: 'التصنيفات' },
             { key: 'damage', label: 'تسجيل تلف' },
             { key: 'count', label: 'الجرد' },
@@ -33,6 +35,7 @@ export function ProductsScreen() {
         />
       </div>
       {tab === 'list' && <ProductsList />}
+      {isOwner && tab === 'pricing' && <PricingTab />}
       {isOwner && tab === 'categories' && <CategoriesPanel />}
       {isOwner && tab === 'damage' && <DamagePanel />}
       {tab === 'count' && <StockCountPanel />}

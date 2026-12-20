@@ -4,7 +4,7 @@ import { auditLog, invoiceItemBatches, salesInvoiceItems, salesInvoices, type Pr
 import { auditApprovals, authorize } from './authz';
 import { negativeBoxActions, recordCash, requireOpenSession, type ResolvedPayment } from './cash';
 import { BusinessError, today, toDateString, type DbLike } from './context';
-import { postLedger } from './ledger';
+import { partyBalance, postLedger } from './ledger';
 import { postSale, type SaleLineInput } from './sales';
 import type { PaymentInput } from './cash';
 import { returnStock } from './stock';
@@ -30,10 +30,48 @@ export interface SaleDetail {
   total: Agorot;
   paid: Agorot;
   onAccount: Agorot;
+  returnsTotal: Agorot;
+  netTotal: Agorot;
+  remaining: Agorot;
+  paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' | 'voided';
+  maxCashRefundable: Agorot;
   previousBalance: Agorot;
   currentBalance: Agorot;
   notes: string | null;
   hasReturns: boolean;
+}
+
+/**
+ * Computes FIFO remaining balance per posted invoice for one customer.
+ * Mathematically equivalent to applying all customer credits (payments, receipts, clearings, returns)
+ * to the oldest posted invoices first: remaining debt sits on the newest invoices up to each invoice's netTotal.
+ */
+export function customerInvoiceRemainingMap(db: DbLike, customerId: number): Map<number, { netTotal: Agorot; remaining: Agorot }> {
+  const bal = partyBalance(db, 'customer', customerId);
+  const posted = db.all<{ id: number; total: number; returnsTotal: number; creditNotesTotal: number }>(sql`
+    SELECT i.id, i.total,
+      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted'), 0) AS returnsTotal,
+      COALESCE((SELECT SUM(cn.amount) FROM credit_notes cn WHERE cn.invoice_id = i.id AND cn.status = 'posted'), 0) AS creditNotesTotal
+    FROM sales_invoices i
+    WHERE i.customer_id = ${customerId} AND i.status = 'posted'
+    ORDER BY COALESCE(i.posted_at, 0) DESC, i.id DESC`);
+  const map = new Map<number, { netTotal: Agorot; remaining: Agorot }>();
+  let debtLeft = Math.max(0, bal);
+  for (const inv of posted) {
+    const netTotal = Math.max(0, inv.total - inv.returnsTotal - inv.creditNotesTotal);
+    const rem = Math.min(debtLeft, netTotal);
+    debtLeft -= rem;
+    map.set(inv.id, { netTotal, remaining: rem });
+  }
+  return map;
+}
+
+function derivePaymentStatus(status: string, netTotal: Agorot, remaining: Agorot): 'paid' | 'partial' | 'credit' | 'returned' | 'voided' {
+  if (status === 'voided') return 'voided';
+  if (netTotal <= 0) return 'returned';
+  if (remaining <= 0) return 'paid';
+  if (remaining < netTotal) return 'partial';
+  return 'credit';
 }
 
 export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
@@ -48,12 +86,23 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
   const customer = db.get<SaleDetail['customer']>(sql`
     SELECT id, name, phone, address, is_walk_in AS isWalkIn, price_tier AS priceTier, credit_limit AS creditLimit FROM customers WHERE id = ${inv.customerId}`);
   customer.isWalkIn = !!customer.isWalkIn;
-  const items = db.all<SaleDetail['items'][number]>(sql`
+  const items = db.all<SaleDetail['items'][number] & { qtyMilli?: number | null; displayUnitId?: number | null; displayUnitName?: string | null; displayFactor?: number | null; displayUnitPrice?: number | null }>(sql`
     SELECT it.id, it.line_no AS lineNo, it.product_id AS productId, p.name AS productName, p.code AS productCode, it.unit_id AS unitId,
-      pu.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty, it.unit_price AS unitPrice, it.discount, it.total,
-      COALESCE((SELECT SUM(ri.base_qty) FROM sales_return_items ri WHERE ri.invoice_item_id = it.id), 0) AS returnedBase
-    FROM sales_invoice_items it JOIN products p ON p.id = it.product_id JOIN product_units pu ON pu.id = it.unit_id
-    WHERE it.invoice_id = ${invoiceId} ORDER BY it.line_no`);
+      pu.name AS unitName, it.factor, it.qty, it.qty_milli AS qtyMilli,
+      it.display_unit_id AS displayUnitId, du.name AS displayUnitName, du.factor AS displayFactor, it.display_unit_price AS displayUnitPrice,
+      it.base_qty AS baseQty, it.unit_price AS unitPrice, it.discount, it.total,
+      COALESCE((SELECT SUM(ri.base_qty) FROM sales_return_items ri JOIN sales_returns sr ON sr.id = ri.return_id WHERE ri.invoice_item_id = it.id AND sr.status = 'posted'), 0) AS returnedBase
+    FROM sales_invoice_items it
+    JOIN products p ON p.id = it.product_id
+    JOIN product_units pu ON pu.id = it.unit_id
+    LEFT JOIN product_units du ON du.id = it.display_unit_id
+    WHERE it.invoice_id = ${invoiceId} ORDER BY it.line_no`).map(({ qtyMilli, displayUnitId, displayUnitName, displayFactor, displayUnitPrice, ...it }) => {
+      if (qtyMilli != null && displayUnitId != null && displayUnitName != null && displayFactor != null && displayUnitPrice != null) {
+        const gross = Math.round((displayUnitPrice * qtyMilli) / 1000);
+        return { ...it, unitId: displayUnitId, unitName: displayUnitName, factor: displayFactor, qty: qtyMilli / 1000, unitPrice: displayUnitPrice, discount: Math.max(0, gross - it.total) };
+      }
+      return it;
+    });
   const payments = db.all<SaleDetail['payments'][number]>(sql`
     SELECT t.payment_method_id AS methodId, m.name AS method, m.kind, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro,
       t.ils_amount AS ilsAmount, t.reference
@@ -65,8 +114,25 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
     ? db.get<{ v: number | null }>(sql`
         SELECT SUM(debit - credit) AS v FROM party_ledger WHERE party_type = 'customer' AND party_id = ${inv.customerId} AND id < ${firstLedger}`).v ?? 0
     : 0;
+  const returnsTotal = db.get<{ v: number | null }>(sql`SELECT COALESCE(SUM(total), 0) AS v FROM sales_returns WHERE invoice_id = ${invoiceId} AND status = 'posted'`).v ?? 0;
+  const creditNotesTotal = db.get<{ v: number | null }>(sql`SELECT COALESCE(SUM(amount), 0) AS v FROM credit_notes WHERE invoice_id = ${invoiceId} AND status = 'posted'`).v ?? 0;
+  const cashRefunded = db.get<{ v: number | null }>(sql`
+    SELECT COALESCE(SUM(t.ils_amount), 0) AS v FROM cash_transactions t JOIN sales_returns sr ON sr.id = t.doc_id
+    WHERE t.doc_type = 'sale_return' AND t.direction = 'out' AND sr.invoice_id = ${invoiceId} AND sr.status = 'posted'`).v ?? 0;
+  const netTotal = Math.max(0, inv.total - returnsTotal - creditNotesTotal);
+  const maxCashRefundable = Math.max(0, inv.paid - cashRefunded);
+  let remaining = 0;
+  if (inv.status === 'posted') {
+    if (customer.isWalkIn) {
+      remaining = Math.max(0, netTotal - Math.max(0, inv.paid - cashRefunded));
+    } else {
+      remaining = customerInvoiceRemainingMap(db, inv.customerId).get(inv.id)?.remaining ?? 0;
+    }
+  }
+  const paymentStatus = derivePaymentStatus(inv.status, netTotal, remaining);
   return {
     ...inv, customer, items, payments,
+    returnsTotal, netTotal, remaining, paymentStatus, maxCashRefundable,
     date: inv.postedAt ? toDateString(new Date(inv.postedAt)) : null,
     previousBalance, currentBalance: previousBalance + inv.total - inv.paid,
     hasReturns: items.some((i) => i.returnedBase > 0),
@@ -92,6 +158,7 @@ export interface SalesFilter {
 export interface SaleListRow {
   id: number; number: number; version: number; status: string; postedAt: number; date: string; customerId: number; customer: string;
   tier: PriceTier; total: number; paid: number; onAccount: number; userId: number; user: string; returns: number; returnsTotal: number;
+  netTotal: number; remaining: number; paymentStatus: 'paid' | 'partial' | 'credit' | 'returned' | 'voided';
 }
 
 function salesWhere(opts: SalesFilter) {
@@ -115,8 +182,6 @@ function salesWhere(opts: SalesFilter) {
       conds.push(sql`c.name_normalized LIKE '%' || ${token} || '%'`);
     }
   }
-  if (opts.paymentStatus === 'paid') conds.push(sql`i.on_account <= 0`);
-  if (opts.paymentStatus === 'credit') conds.push(sql`i.on_account > 0`);
   if (opts.priceTier) conds.push(sql`i.price_tier = ${opts.priceTier}`);
   if (opts.userId) conds.push(sql`i.user_id = ${opts.userId}`);
   return sql.join(conds, sql` AND `);
@@ -125,31 +190,58 @@ function salesWhere(opts: SalesFilter) {
 const SALES_FROM = sql`FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN users u ON u.id = i.user_id
   LEFT JOIN cash_sessions s ON s.id = i.session_id`;
 
+function enrichSaleListRows(db: DbLike, raw: (Omit<SaleListRow, 'netTotal' | 'remaining' | 'paymentStatus'> & { isWalkIn: number })[]): SaleListRow[] {
+  const byCustomer = new Map<number, Map<number, { netTotal: Agorot; remaining: Agorot }>>();
+  return raw.map(({ isWalkIn, ...r }) => {
+    const netTotal = Math.max(0, r.total - r.returnsTotal);
+    let remaining = 0;
+    if (r.status === 'posted') {
+      if (isWalkIn) {
+        remaining = Math.max(0, netTotal - r.paid);
+      } else {
+        let m = byCustomer.get(r.customerId);
+        if (!m) { m = customerInvoiceRemainingMap(db, r.customerId); byCustomer.set(r.customerId, m); }
+        remaining = m.get(r.id)?.remaining ?? 0;
+      }
+    }
+    return { ...r, netTotal, remaining, paymentStatus: derivePaymentStatus(r.status, netTotal, remaining) };
+  });
+}
+
 export function listSales(db: DbLike, opts: SalesFilter): SaleListRow[] {
-  return db.all<SaleListRow>(sql`
+  const raw = db.all<Omit<SaleListRow, 'netTotal' | 'remaining' | 'paymentStatus'> & { isWalkIn: number }>(sql`
     SELECT i.id, i.number, i.version, i.status, i.posted_at AS postedAt,
       COALESCE(s.business_date, date(i.posted_at / 1000, 'unixepoch', 'localtime')) AS date,
-      i.customer_id AS customerId, c.name AS customer, i.price_tier AS tier, i.total, i.paid,
+      i.customer_id AS customerId, c.name AS customer, c.is_walk_in AS isWalkIn, i.price_tier AS tier, i.total, i.paid,
       i.on_account AS onAccount, i.user_id AS userId, u.name AS user,
-      (SELECT COUNT(*) FROM sales_returns r WHERE r.invoice_id = i.id) AS returns,
-      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id), 0) AS returnsTotal
+      (SELECT COUNT(*) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted') AS returns,
+      COALESCE((SELECT SUM(r.total) FROM sales_returns r WHERE r.invoice_id = i.id AND r.status = 'posted'), 0) AS returnsTotal
     ${SALES_FROM}
     WHERE ${salesWhere(opts)}
-    ORDER BY i.posted_at DESC, i.id DESC LIMIT ${opts.limit ?? 200}`);
+    ORDER BY i.posted_at DESC, i.id DESC LIMIT ${opts.paymentStatus && opts.paymentStatus !== 'all' ? 2000 : (opts.limit ?? 200)}`);
+  const enriched = enrichSaleListRows(db, raw);
+  const filtered = opts.paymentStatus === 'credit'
+    ? enriched.filter((r) => r.status === 'posted' && r.remaining > 0)
+    : opts.paymentStatus === 'paid'
+    ? enriched.filter((r) => r.status === 'posted' && r.remaining === 0)
+    : enriched;
+  return filtered.slice(0, opts.limit ?? 200);
 }
 
 /** Totals of the filtered invoices: posted ones only (a voided invoice moved nothing in the end). No cost, no profit. */
 export function salesSummary(db: DbLike, opts: SalesFilter) {
-  const r = db.get<{ count: number; voided: number; total: number | null; paid: number | null; onAccount: number | null; returnsTotal: number | null }>(sql`
-    SELECT SUM(CASE WHEN i.status = 'posted' THEN 1 ELSE 0 END) AS count,
-      SUM(CASE WHEN i.status = 'voided' THEN 1 ELSE 0 END) AS voided,
-      SUM(CASE WHEN i.status = 'posted' THEN i.total ELSE 0 END) AS total,
-      SUM(CASE WHEN i.status = 'posted' THEN i.paid ELSE 0 END) AS paid,
-      SUM(CASE WHEN i.status = 'posted' THEN i.on_account ELSE 0 END) AS onAccount,
-      SUM(CASE WHEN i.status = 'posted' THEN (SELECT COALESCE(SUM(r.total), 0) FROM sales_returns r WHERE r.invoice_id = i.id) ELSE 0 END) AS returnsTotal
-    ${SALES_FROM}
-    WHERE ${salesWhere(opts)}`);
-  return { count: r.count ?? 0, voided: r.voided ?? 0, total: r.total ?? 0, paid: r.paid ?? 0, onAccount: r.onAccount ?? 0, returnsTotal: r.returnsTotal ?? 0 };
+  const rows = listSales(db, { ...opts, limit: 5000 });
+  let count = 0, voided = 0, total = 0, paid = 0, onAccount = 0, returnsTotal = 0, remaining = 0;
+  for (const r of rows) {
+    if (r.status === 'voided') { voided += 1; continue; }
+    count += 1;
+    total += r.total;
+    paid += r.paid;
+    onAccount += r.onAccount;
+    returnsTotal += r.returnsTotal;
+    remaining += r.remaining;
+  }
+  return { count, voided, total, paid, onAccount, returnsTotal, remaining };
 }
 
 /** Returns of one invoice (all versions share nothing: returns attach to the posted version). */

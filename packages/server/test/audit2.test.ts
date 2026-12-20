@@ -401,7 +401,7 @@ describe('2.10 boxes never go negative silently', () => {
     expect(cashierRet.statusCode).toBe(403);
     expect(cashierRet.json().error.actions).toEqual(expect.arrayContaining(['sale.return', 'cash.negative_box']));
     expect((await fail('owner', 'POST', '/api/returns', ret)).code).toBe('cash.box_short');
-    await ok('owner', 'POST', '/api/returns', { ...ret, allowNegativeBox: true });
+    await ok('owner', 'POST', '/api/returns', { ...ret, allowNegativeBox: true, ownerPin: DEFAULT_PINS.owner });
 
     // paid by wallet, wallet emptied by a transfer, then voided
     const bank = method('بنك فلسطين');

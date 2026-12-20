@@ -44,14 +44,15 @@ type Tab = 'new' | 'list' | 'return';
 
 export function PurchasesScreen() {
   const [tab, setTab] = useState<Tab>('new');
+  const [editing, setEditing] = useState<PurchaseDetail | null>(null);
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-4">
         <h1 className="text-3xl font-extrabold text-primary">المشتريات</h1>
-        <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: 'new', label: 'فاتورة شراء جديدة' }, { key: 'list', label: 'فواتير الشراء' }, { key: 'return', label: 'مرتجع مشتريات حر' }]} />
+        <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: 'new', label: editing ? `تعديل فاتورة شراء ${editing.number}` : 'فاتورة شراء جديدة' }, { key: 'list', label: 'فواتير الشراء' }, { key: 'return', label: 'مرتجع مشتريات حر' }]} />
       </div>
-      {tab === 'new' && <PurchaseForm />}
-      {tab === 'list' && <PurchasesList />}
+      {tab === 'new' && <PurchaseForm editing={editing} onCancelEdit={() => setEditing(null)} />}
+      {tab === 'list' && <PurchasesList onEdit={(p) => { setEditing(p); setTab('new'); }} />}
       {tab === 'return' && <FreePurchaseReturn />}
     </div>
   );
@@ -84,7 +85,7 @@ function unitCostHint(p: ProductDetail, factor: number) {
   return { last, avg };
 }
 
-function PurchaseForm() {
+function PurchaseForm({ editing, onCancelEdit }: { editing: PurchaseDetail | null; onCancelEdit: () => void }) {
   const qc = useQueryClient();
   const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => api<Supplier[]>('/api/suppliers') });
   const [supplierId, setSupplierId] = useState('');
@@ -166,6 +167,30 @@ function PurchaseForm() {
   };
 
   useEffect(() => {
+    if (!editing) return;
+    setSupplierId(String(editing.supplierId));
+    setInvoiceNo(editing.supplierInvoiceNo ?? '');
+    setDate(editing.date);
+    setDiscount(editing.discount > 0 ? toText(editing.discount) : '');
+    setRestoredNotice(null);
+    setError(undefined);
+    void Promise.all(
+      editing.items.map(async (it) => {
+        const d = await api<ProductDetail>(`/api/products/${it.productId}`);
+        return {
+          key: Date.now() + Math.random(),
+          product: d,
+          unitId: it.unitId,
+          qty: String(it.qty),
+          cost: toText(it.unitCost),
+          isBonus: !!it.isBonus,
+          expiry: it.expiryDate ?? '',
+        };
+      }),
+    ).then((loaded) => setLines(loaded));
+  }, [editing]);
+
+  useEffect(() => {
     const raw = sessionStorage.getItem('pending_purchase_draft');
     if (!raw) return;
     sessionStorage.removeItem('pending_purchase_draft');
@@ -199,8 +224,17 @@ function PurchaseForm() {
   const add = async (p: ProductRow, scannedUnitId?: number) => {
     const d = await api<ProductDetail>(`/api/products/${p.id}`);
     const unit = d.units.find((u) => u.id === scannedUnitId) ?? d.units.find((u) => u.isDefaultPurchase) ?? d.units[d.units.length - 1]!;
-    const { last } = unitCostHint(d, unit.factor);
-    setLines((ls) => [...ls, { key: Math.max(Date.now(), ...ls.map((l) => l.key + 1)), product: d, unitId: unit.id, qty: '1', cost: last ? toText(last) : '', isBonus: false, expiry: '' }]);
+    let costAgorot = unitCostHint(d, unit.factor).last;
+    if (supplierId) {
+      try {
+        const lc = await api<{ bySupplier: { supplierId: number; baseCostAgorot: number; unitId: number; unitCost: number }[] }>(`/api/products/${p.id}/last-costs`);
+        const sup = lc.bySupplier.find((s) => s.supplierId === Number(supplierId));
+        if (sup) {
+          costAgorot = sup.unitId === unit.id ? sup.unitCost : sup.baseCostAgorot * unit.factor;
+        }
+      } catch { /* fallback to overall last cost */ }
+    }
+    setLines((ls) => [...ls, { key: Math.max(Date.now(), ...ls.map((l) => l.key + 1)), product: d, unitId: unit.id, qty: '1', cost: costAgorot ? toText(costAgorot) : '', isBonus: false, expiry: '' }]);
   };
   const patch = (k: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...p } : l)));
   /** Same integer math as the server (fractionalLine): qty in thousandths × cost ÷ 1000, half-up; never a float product (3.10). */
@@ -246,13 +280,15 @@ function PurchaseForm() {
       if (pay.invalid) throw new Error('يوجد مبلغ دفع غير صالح');
       if (pay.totalIls > total) throw new Error('المدفوع أكبر من إجمالي الفاتورة');
       // more cash than the box holds: the server asks the owner to confirm (cash.box_short), then we resend
+      const endpoint = editing ? `/api/purchases/${editing.id}/edit` : '/api/purchases';
       const posted = await withBoxConfirm(boxAsk.confirm, (allowNegativeBox) =>
-        api<{ number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail }>('/api/purchases', { body: { ...body, allowNegativeBox } }));
+        api<{ number: number; total: number; paid: number; costChanges: CostChange[]; purchase?: PurchaseDetail }>(endpoint, { body: { ...body, allowNegativeBox } }));
       if (!posted) throw new Error('لم تُحفظ الفاتورة: رصيد الصندوق غير كافٍ');
       return posted;
     },
     onSettled: () => { posting.current = false; },
     onSuccess: (r) => {
+      if (editing) onCancelEdit();
       setResult(r);
       setRestoredNotice(null);
       setLines([]);
@@ -268,6 +304,12 @@ function PurchaseForm() {
   return (
     <div className="space-y-4" onKeyDown={stopEnter}>
       {boxAsk.dialog}
+      {editing && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/40 bg-primary/10 px-4 py-3 font-bold text-primary">
+          <span>تعديل فاتورة شراء رقم <span className="num">{editing.number}</span> — ستُحفظ بنفس الرقم كنسخة <span className="num">{(editing.version ?? 1) + 1}</span> وتُلغى النسخة السابقة</span>
+          <Button variant="outline" onClick={() => { onCancelEdit(); startNewInvoice(); }}>إلغاء التعديل</Button>
+        </div>
+      )}
       {restoredNotice && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/40 bg-warn-bg px-4 py-3 font-bold text-warn">
           <span>{restoredNotice}</span>
@@ -492,7 +534,7 @@ function CostChangesDialog({ result, onClose }: { result: { number: number; tota
 
 // ------------------------------------------------------------------ purchases list + return from invoice
 
-interface PurchaseRow { id: number; number: number; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }
+interface PurchaseRow { id: number; number: number; version?: number; status?: 'posted' | 'voided'; supplier: string; supplierInvoiceNo: string | null; date: string; total: number; paid: number; user: string; returns: number }
 /** «طباعة A4 / حفظ PDF / Excel» for a purchase document (the invoice or a return) exactly as it was saved. */
 function DocExportButtons({ html, fileName, xlsxUrl, compact }: { html: (shop: ShopInfo['shop']) => string; fileName: string; xlsxUrl: string; compact?: boolean }) {
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
@@ -517,7 +559,7 @@ function ReturnDocButtons({ id, number }: { id: number; number: number }) {
   return <DocExportButtons compact html={(shop) => purchaseReturnHtml(detail, shop)} fileName={`مرتجع-مشتريات-${number}`} xlsxUrl={`/api/purchase-returns/${id}.xlsx`} />;
 }
 
-function PurchasesList() {
+function PurchasesList({ onEdit }: { onEdit: (p: PurchaseDetail) => void }) {
   const now = new Date();
   const [from, setFrom] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [to, setTo] = useState(iso(now));
@@ -533,8 +575,13 @@ function PurchasesList() {
         <thead className="bg-bar text-white"><tr><th className="px-4 py-2.5 text-start">رقم</th><th className="px-3 py-2.5 text-start">التاريخ</th><th className="px-3 py-2.5 text-start">المورد</th><th className="px-3 py-2.5 text-start">فاتورة المورد</th><th className="px-3 py-2.5 text-start">الإجمالي</th><th className="px-3 py-2.5 text-start">المدفوع</th><th className="px-3 py-2.5 text-start">على الحساب</th></tr></thead>
         <tbody>
           {list.data?.map((p) => (
-            <tr key={p.id} onClick={() => setOpen(p.id)} className="cursor-pointer border-b border-border hover:bg-warn-bg/60">
-              <td className="px-4 py-2 font-bold"><span className="num">{p.number}</span> {p.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}</td>
+            <tr key={p.id} onClick={() => setOpen(p.id)} className={cn('cursor-pointer border-b border-border hover:bg-warn-bg/60', p.status === 'voided' && 'text-muted line-through decoration-danger/60')}>
+              <td className="px-4 py-2 font-bold">
+                <span className="num">{p.number}</span>{' '}
+                {(p.version ?? 1) > 1 && <Badge tone="primary">معدّلة {p.version}</Badge>}{' '}
+                {p.status === 'voided' && <Badge tone="danger">ملغاة</Badge>}{' '}
+                {p.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}
+              </td>
               <td className="px-3 py-2"><span className="num">{dateText(p.date)}</span></td>
               <td className="px-3 py-2 font-bold">{p.supplier}</td>
               <td className="px-3 py-2 text-muted">{p.supplierInvoiceNo ?? '—'}</td>
@@ -546,7 +593,7 @@ function PurchasesList() {
         </tbody>
       </table>
       {list.data?.length === 0 && <p className="p-6 text-center text-muted">لا توجد فواتير شراء في هذه الفترة</p>}
-      {open !== null && <PurchaseDetailDialog id={open} onClose={() => setOpen(null)} />}
+      {open !== null && <PurchaseDetailDialog id={open} onEdit={(detail) => { setOpen(null); onEdit(detail); }} onClose={() => setOpen(null)} />}
     </Card>
   );
 }
@@ -565,21 +612,103 @@ function RefundFields({ refund, setRefund, methodId, setMethodId }: { refund: st
   );
 }
 
-function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void }) {
+function PurchaseDetailDialog({ id, onEdit, onClose }: { id: number; onEdit: (p: PurchaseDetail) => void; onClose: () => void }) {
   const qc = useQueryClient();
   const d = useQuery({ queryKey: ['purchase', id], queryFn: () => api<PurchaseDetail>(`/api/purchases/${id}`) });
   const methods = useQuery({ queryKey: ['payment-methods'], queryFn: () => api<PaymentMethod[]>('/api/payment-methods') });
   const [returning, setReturning] = useState(false);
+  const [discounting, setDiscounting] = useState(false);
+  const [discAmount, setDiscAmount] = useState('');
+  const [discReason, setDiscReason] = useState('');
   const [qty, setQty] = useState<Record<number, string>>({});
+  const [customCost, setCustomCost] = useState<Record<number, string>>({});
   const [refund, setRefund] = useState('account');
   const [methodId, setMethodId] = useState('');
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<string>();
   const [savedReturn, setSavedReturn] = useState<PurchaseReturnDetail | null>(null);
+  const ask = useAskDialog();
   const p = d.data;
+  const voidRet = async (r: { id: number; number: number; total: number }) => {
+    const ok = await ask.confirm({
+      title: `إلغاء مرتجع مشتريات رقم ${r.number}`,
+      message: `سيتم إلغاء المرتجع بقيمة ${shekel(r.total)} وإعادة البضاعة للمخزون وعكس حساب المورد.`,
+      confirmLabel: 'إلغاء المرتجع',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await withBoxConfirm(ask.confirm, (allowNegativeBox) =>
+        api(`/api/purchase-returns/${r.id}/void`, { body: { reason: 'إلغاء من تفاصيل فاتورة الشراء', allowNegativeBox } }));
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر إلغاء المرتجع'));
+    }
+  };
+  const submitDiscount = async () => {
+    if (!p) return;
+    let amt: number;
+    try { amt = parseShekel(discAmount); } catch { return setError('قيمة الخصم غير صالحة'); }
+    if (amt <= 0) return setError('أدخل قيمة خصم أكبر من صفر');
+    setError(undefined);
+    try {
+      const cn = await api<{ number: number; amount: number; stockAdjusted: number; profitEarned: number }>('/api/credit-notes/purchase', {
+        body: { purchaseId: p.id, amount: amt, reason: discReason.trim() || undefined },
+      });
+      setDone(`إشعار خصم لاحق رقم ${cn.number} بقيمة ${shekel(cn.amount)} (تخفيض مخزون ${shekel(cn.stockAdjusted)} · خصم مكتسب ${shekel(cn.profitEarned)})`);
+      setDiscounting(false);
+      setDiscAmount('');
+      setDiscReason('');
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر حفظ الخصم اللاحق'));
+    }
+  };
+  const voidCreditNote = async (c: { id: number; number: number; amount: number }) => {
+    const ok = await ask.confirm({
+      title: `إلغاء إشعار خصم رقم ${c.number}`,
+      message: `سيتم إلغاء الخصم اللاحق بقيمة ${shekel(c.amount)} وعكس تخفيض المخزون وحساب المورد.`,
+      confirmLabel: 'إلغاء الخصم',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await api(`/api/credit-notes/${c.id}/void`, { body: { reason: 'إلغاء من تفاصيل فاتورة الشراء' } });
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر إلغاء الخصم'));
+    }
+  };
+  const voidPurchaseDoc = async () => {
+    if (!p) return;
+    const ok = await ask.confirm({
+      title: `إلغاء فاتورة شراء رقم ${p.number}`,
+      message: `سيتم إلغاء الفاتورة بالكامل وسحب بضاعتها من المخزون وعكس حساب المورد والمدفوعات.`,
+      confirmLabel: 'إلغاء الفاتورة',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await api(`/api/purchases/${p.id}/void`, { body: { reason: 'إلغاء من تفاصيل فاتورة الشراء' } });
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(errMsg(e, 'تعذر إلغاء الفاتورة'));
+    }
+  };
   const submit = async () => {
     if (!p) return;
-    const lines = p.items.filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({ purchaseItemId: i.id, qty: Number(qty[i.id]) }));
+    let lines: { purchaseItemId: number; qty: number; unitCost?: number }[];
+    try {
+      lines = p.items.filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({
+        purchaseItemId: i.id, qty: Number(qty[i.id]),
+        ...(customCost[i.id]?.trim() ? { unitCost: parseShekel(customCost[i.id]!) } : {}),
+      }));
+    } catch {
+      return setError('سعر الإرجاع غير صالح');
+    }
     if (lines.length === 0) return setError('أدخل كميات المرتجع');
     try {
       const mId = Number(methodId || methods.data?.find((m) => m.kind === 'cash' && m.currency === 'ILS')?.id);
@@ -588,6 +717,7 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
       setSavedReturn(r.detail);
       setReturning(false);
       setQty({});
+      setCustomCost({});
       setError(undefined);
       void qc.invalidateQueries();
     } catch (e) {
@@ -596,7 +726,8 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={p ? `فاتورة شراء رقم ${p.number} — ${p.supplier}` : '…'}
-      description={p ? `التاريخ ${dateText(p.date)} · فاتورة المورد ${p.supplierInvoiceNo ?? '—'} · الإجمالي ${shekel(p.total)} · المدفوع ${shekel(p.paid)}` : undefined} className="w-[min(1000px,calc(100vw-32px))]">
+      description={p ? `التاريخ ${dateText(p.date)} · فاتورة المورد ${p.supplierInvoiceNo ?? '—'} · الإجمالي ${shekel(p.total)} · المدفوع ${shekel(p.paid)}` : undefined} className="w-[min(1050px,calc(100vw-32px))]">
+      {ask.dialog}
       {p && (
         <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -604,7 +735,7 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
             <DocExportButtons html={(shop) => purchaseHtml(p, shop)} fileName={`فاتورة-شراء-${p.number}`} xlsxUrl={`/api/purchases/${p.id}.xlsx`} />
           </div>
           <table className="w-full text-base" onKeyDown={stopEnter}>
-            <thead className="border-b-2 border-border text-muted"><tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">الكمية</th><th className="py-2 text-start">السعر</th><th className="py-2 text-start">الإجمالي</th><th className="py-2 text-start">الصلاحية</th><th className="py-2 text-start">مُرتجع</th>{returning && <th className="py-2 text-start">كمية المرتجع</th>}</tr></thead>
+            <thead className="border-b-2 border-border text-muted"><tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">الكمية</th><th className="py-2 text-start">السعر</th><th className="py-2 text-start">الإجمالي</th><th className="py-2 text-start">الصلاحية</th><th className="py-2 text-start">مُرتجع</th>{returning && <><th className="py-2 text-start">كمية المرتجع</th><th className="py-2 text-start">سعر الإرجاع ₪</th></>}</tr></thead>
             <tbody>
               {p.items.map((i) => {
                 const left = (i.baseQty - i.returnedBase) / i.factor;
@@ -614,7 +745,12 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
                     <td className="py-2"><span className="num">{shekel(i.unitCost)}</span></td><td className="py-2"><span className="num">{shekel(i.total)}</span></td>
                     <td className="py-2">{i.expiryDate ? <span className="num">{dateText(i.expiryDate)}</span> : '—'}</td>
                     <td className="py-2 text-muted">{i.returnedBase ? i.returnedBase / i.factor : '—'}</td>
-                    {returning && <td className="py-2"><Input className="h-10 w-24 text-right" dir="ltr" disabled={left <= 0} placeholder={`≤ ${Math.floor(left)}`} value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} /></td>}
+                    {returning && (
+                      <>
+                        <td className="py-2"><Input className="h-10 w-24 text-right" dir="ltr" disabled={left <= 0} placeholder={`≤ ${Math.floor(left)}`} value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} /></td>
+                        <td className="py-2"><Input className="h-10 w-24 text-right num" dir="ltr" inputMode="decimal" disabled={left <= 0} placeholder={formatShekel(i.unitCost)} value={customCost[i.id] ?? ''} onChange={(e) => setCustomCost((c) => ({ ...c, [i.id]: e.target.value }))} /></td>
+                      </>
+                    )}
                   </tr>
                 );
               })}
@@ -630,19 +766,60 @@ function PurchaseDetailDialog({ id, onClose }: { id: number; onClose: () => void
             <div className="mt-3 rounded-xl border border-border p-3">
               <div className="mb-2 font-bold">مرتجعات هذه الفاتورة</div>
               {p.returns.map((r) => (
-                <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0">
-                  <span>مرتجع رقم <span className="num">{r.number}</span> · <span className="num">{dateText(new Date(r.createdAt).toLocaleDateString('en-CA'))}</span> · <span className="num">{shekel(r.total)}</span></span>
-                  <ReturnDocButtons id={r.id} number={r.number} />
+                <div key={r.id} className={cn('flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0', r.status === 'voided' && 'text-muted line-through')}>
+                  <span>مرتجع رقم <span className="num">{r.number}</span> · <span className="num">{dateText(new Date(r.createdAt).toLocaleDateString('en-CA'))}</span> · <span className="num">{shekel(r.total)}</span> {r.status === 'voided' && <Badge tone="danger">ملغى</Badge>}</span>
+                  <div className="flex flex-wrap items-center gap-2 no-underline">
+                    <ReturnDocButtons id={r.id} number={r.number} />
+                    {r.status !== 'voided' && <Button size="md" variant="danger" onClick={() => void voidRet(r)}>إلغاء</Button>}
+                  </div>
                 </div>
               ))}
             </div>
           )}
+          {(p.creditNotes?.length ?? 0) > 0 && (
+            <div className="mt-3 rounded-xl border border-border p-3">
+              <div className="mb-2 font-bold">خصومات لاحقة على هذه الفاتورة</div>
+              {p.creditNotes!.map((c) => (
+                <div key={c.id} className={cn('flex flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-0', c.status === 'voided' && 'text-muted line-through')}>
+                  <span>
+                    إشعار رقم <span className="num">{c.number}</span> · <span className="num">{dateText(c.date)}</span> · <span className="num font-bold">{shekel(c.amount)}</span>
+                    <span className="ms-2 text-sm text-muted">(مخزون: <span className="num">{shekel(c.stockAdjusted)}</span> · خصم مكتسب: <span className="num">{shekel(c.profitEarned)}</span>)</span>
+                    {c.reason && <span className="ms-2 text-sm text-muted">— {c.reason}</span>}
+                    {c.status === 'voided' && <Badge tone="danger">ملغى</Badge>}
+                  </span>
+                  {c.status !== 'voided' && <Button size="md" variant="danger" onClick={() => void voidCreditNote(c)}>إلغاء</Button>}
+                </div>
+              ))}
+            </div>
+          )}
+          {discounting && (
+            <div className="mt-3 flex flex-wrap items-end gap-3 rounded-xl border border-primary/30 bg-primary/5 p-3">
+              <Field label="قيمة الخصم اللاحق ₪"><Input className="h-11 w-36 text-right num" dir="ltr" inputMode="decimal" value={discAmount} onChange={(e) => setDiscAmount(e.target.value)} /></Field>
+              <div className="flex-1"><Field label="السبب (اختياري)"><Input className="h-11" placeholder="خصم كمية / تسوية سعر…" value={discReason} onChange={(e) => setDiscReason(e.target.value)} /></Field></div>
+              <Button size="lg" variant="pay" onClick={() => void submitDiscount()}>حفظ الخصم</Button>
+              <Button size="lg" variant="outline" onClick={() => setDiscounting(false)}>إلغاء</Button>
+            </div>
+          )}
+          {p.status !== 'voided' && !p.canEdit && p.editBlockReason && (
+            <p className="mt-2 text-sm text-muted">ملاحظة التعديل الكامل: {p.editBlockReason}</p>
+          )}
           <div className="mt-3"><ErrorText>{error}</ErrorText></div>
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
             {returning ? <RefundFields refund={refund} setRefund={setRefund} methodId={methodId} setMethodId={setMethodId} /> : <span />}
-            {returning
-              ? <Button size="lg" onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ مرتجع المشتريات</Button>
-              : <Button size="lg" variant="outline" onClick={() => setReturning(true)}><RotateCcw className="size-5" /> مرتجع للمورد من هذه الفاتورة</Button>}
+            {p.status !== 'voided' && (
+              <div className="flex flex-wrap gap-2">
+                {!returning && !discounting && p.canEdit && (
+                  <>
+                    <Button size="lg" variant="outline" onClick={() => onEdit(p)}>تعديل الفاتورة</Button>
+                    <Button size="lg" variant="danger" onClick={() => void voidPurchaseDoc()}>إلغاء الفاتورة</Button>
+                  </>
+                )}
+                {!returning && !discounting && <Button size="lg" variant="outline" onClick={() => setDiscounting(true)}>خصم لاحق من المورد</Button>}
+                {returning
+                  ? <Button size="lg" onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ مرتجع المشتريات</Button>
+                  : <Button size="lg" variant="outline" onClick={() => setReturning(true)}><RotateCcw className="size-5" /> مرتجع للمورد من هذه الفاتورة</Button>}
+              </div>
+            )}
           </div>
         </>
       )}

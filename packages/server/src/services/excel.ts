@@ -321,17 +321,18 @@ export async function exportStatement(st: ReturnType<typeof import('./parties').
   ws.getCell('A1').value = `كشف حساب ${st.partyType === 'customer' ? 'العميل' : 'المورد'}: ${party.name}`;
   ws.getCell('A1').font = { bold: true, size: 14, color: { argb: NAVY }, name: 'Cairo' };
   ws.mergeCells('A2:G2');
-  ws.getCell('A2').value = `الفترة: ${st.from ?? 'البداية'} — ${st.to ?? 'اليوم'} · الرصيد الافتتاحي: ${formatShekel(st.openingBalance)} ₪`;
-  const header = ['التاريخ', 'المستند', 'رقم المستند', 'البيان', 'مدين', 'دائن', 'الرصيد'];
+  ws.getCell('A2').value = `الفترة: ${st.from ?? 'البداية'} — ${st.to ?? 'اليوم'} · الرصيد الافتتاحي: ${formatShekel(Math.abs(st.openingBalance))} ₪ (${st.openingBalanceLabel})`;
+  const header = ['التاريخ', 'المستند', 'رقم المستند', 'البيان', 'عليه (مدين)', 'له (دائن)', 'الرصيد'];
   ws.getRow(4).values = header;
   styleHeaderRow(ws.getRow(4));
-  ws.columns = [{ width: 13 }, { width: 22 }, { width: 12 }, { width: 50 }, { width: 14 }, { width: 14 }, { width: 16 }];
+  ws.columns = [{ width: 13 }, { width: 22 }, { width: 12 }, { width: 54 }, { width: 15 }, { width: 15 }, { width: 18 }];
   const money = (a: number) => a / 100;
   for (const r of st.rows) {
-    const row = ws.addRow([r.date, r.label, r.docNumber ?? '', r.description ?? '', r.debit ? money(r.debit) : null, r.credit ? money(r.credit) : null, money(r.balance)]);
+    const desc = r.itemDetails?.length ? `${r.description ?? ''}\n${r.itemDetails.join(' · ')}`.trim() : (r.description ?? '');
+    const row = ws.addRow([r.date, r.label, r.docNumber ?? '', desc, r.debit ? money(r.debit) : null, r.credit ? money(r.credit) : null, money(r.balance)]);
     [5, 6, 7].forEach((c) => (row.getCell(c).numFmt = '#,##0.00'));
   }
-  const total = ws.addRow(['', 'الإجمالي', '', '', money(st.totalDebit), money(st.totalCredit), money(st.closingBalance)]);
+  const total = ws.addRow(['', 'الإجمالي', '', st.closingBalanceLabel, money(st.totalDebit), money(st.totalCredit), money(st.closingBalance)]);
   total.font = { bold: true };
   [5, 6, 7].forEach((c) => (total.getCell(c).numFmt = '#,##0.00'));
   return Buffer.from(await wb.xlsx.writeBuffer());

@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
-import { assertAgorot, lineTotal, toBaseQty, type Agorot } from '@herzallah/shared';
-import { customers, products, salesInvoiceItems, salesInvoices, users, type PriceTier } from '../db/schema';
+import { assertAgorot, fromQtyMilli, lineTotal, milliLineTotal, milliToBaseQty, toBaseQty, toQtyMilli, type Agorot } from '@herzallah/shared';
+import { customers, productUnits, products, salesInvoiceItems, salesInvoices, users, type PriceTier } from '../db/schema';
 import { getActiveUser } from './authz';
 import type { PaymentInput } from './cash';
 import { BusinessError, type DbLike } from './context';
@@ -74,13 +74,31 @@ function writeItems(db: DbLike, invoiceId: number, lines: DraftLineInput[]) {
   lines.forEach((l, i) => {
     const unit = loadUnit(db, l.productId, l.unitId);
     assertAgorot(l.unitPrice, 'السعر');
-    const gross = lineTotal(l.unitPrice, l.qty);
-    const discount = Math.min(Math.max(l.discount ?? 0, 0), gross);
+    const isFrac = !Number.isInteger(l.qty);
+    if (!isFrac) {
+      const gross = lineTotal(l.unitPrice, l.qty);
+      const discount = Math.min(Math.max(l.discount ?? 0, 0), gross);
+      db.insert(salesInvoiceItems).values({
+        invoiceId, lineNo: i + 1, productId: l.productId, unitId: l.unitId, factor: unit.factor, qty: l.qty,
+        qtyMilli: null, displayUnitId: null, displayUnitPrice: null,
+        baseQty: toBaseQty(l.qty, unit.factor), unitPrice: l.unitPrice, discount, total: gross - discount, cogs: 0,
+      }).run();
+      subtotal = assertAgorot(subtotal + gross - discount, 'إجمالي الفاتورة');
+      return;
+    }
+    const qtyMilli = toQtyMilli(l.qty);
+    const baseQty = milliToBaseQty(qtyMilli, unit.factor);
+    const gross = milliLineTotal(l.unitPrice, qtyMilli);
+    const lineDisc = Math.min(Math.max(l.discount ?? 0, 0), gross);
+    const baseUnit = db.select().from(productUnits).where(and(eq(productUnits.productId, l.productId), eq(productUnits.factor, 1))).get() ?? unit;
+    const baseUnitPrice = Math.ceil(gross / baseQty);
+    const roundingAdj = baseUnitPrice * baseQty - gross;
     db.insert(salesInvoiceItems).values({
-      invoiceId, lineNo: i + 1, productId: l.productId, unitId: l.unitId, factor: unit.factor, qty: l.qty,
-      baseQty: toBaseQty(l.qty, unit.factor), unitPrice: l.unitPrice, discount, total: gross - discount, cogs: 0,
+      invoiceId, lineNo: i + 1, productId: l.productId, unitId: baseUnit.id, factor: 1, qty: baseQty,
+      qtyMilli, displayUnitId: unit.id, displayUnitPrice: l.unitPrice,
+      baseQty, unitPrice: baseUnitPrice, discount: roundingAdj + lineDisc, total: gross - lineDisc, cogs: 0,
     }).run();
-    subtotal = assertAgorot(subtotal + gross - discount, 'إجمالي الفاتورة');
+    subtotal = assertAgorot(subtotal + gross - lineDisc, 'إجمالي الفاتورة');
   });
   return subtotal;
 }
@@ -118,7 +136,13 @@ function toView(db: DbLike, inv: typeof salesInvoices.$inferSelect, actorId: num
     id: inv.id, status: inv.status as 'draft' | 'held', holdLabel: inv.holdLabel, customerId: inv.customerId, priceTier: inv.priceTier,
     invoiceDiscount: inv.invoiceDiscount, notes: inv.notes, replacesInvoiceId: inv.replacesInvoiceId, replacesNumber: replaces?.number ?? null,
     updatedAt: inv.updatedAt,
-    lines: items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount })),
+    lines: items.map((i) => {
+      if (i.qtyMilli != null && i.displayUnitId != null && i.displayUnitPrice != null) {
+        const gross = milliLineTotal(i.displayUnitPrice, i.qtyMilli);
+        return { productId: i.productId, unitId: i.displayUnitId, qty: fromQtyMilli(i.qtyMilli), unitPrice: i.displayUnitPrice, discount: Math.max(0, gross - i.total) };
+      }
+      return { productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount };
+    }),
     products: items.length ? listProducts(db, { role: 'cashier', ids: [...new Set(items.map((i) => i.productId))] }) : [],
     belowCostLineIndices: draftBelowCostLines(db, inv.id, inv.invoiceDiscount, actorId),
   };
@@ -197,7 +221,13 @@ export function postDraft(
     const items = tx.select().from(salesInvoiceItems).where(eq(salesInvoiceItems.invoiceId, d.id)).orderBy(salesInvoiceItems.lineNo).all();
     const sale = {
       customerId: d.customerId, priceTier: d.priceTier, invoiceDiscount: d.invoiceDiscount, notes: d.notes ?? undefined,
-      lines: items.map((i) => ({ productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount })),
+      lines: items.map((i) => {
+      if (i.qtyMilli != null && i.displayUnitId != null && i.displayUnitPrice != null) {
+        const gross = milliLineTotal(i.displayUnitPrice, i.qtyMilli);
+        return { productId: i.productId, unitId: i.displayUnitId, qty: fromQtyMilli(i.qtyMilli), unitPrice: i.displayUnitPrice, discount: Math.max(0, gross - i.total) };
+      }
+      return { productId: i.productId, unitId: i.unitId, qty: i.qty, unitPrice: i.unitPrice, discount: i.discount };
+    }),
       payments: input.payments, userId: input.userId, ownerPin: input.ownerPin, allowNegativeStock: input.allowNegativeStock,
     };
     if (d.replacesInvoiceId) {

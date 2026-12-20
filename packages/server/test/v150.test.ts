@@ -178,7 +178,7 @@ describe('«المبيعات»: filters and summary', () => {
 
     const s = await ok('cashier', 'GET', `/api/sales/summary?from=${today}&to=${today}&status=all`);
     const diff = Object.fromEntries(Object.entries(s as Record<string, number>).map(([k, v]) => [k, v - (summaryBefore as Record<string, number>)[k]!]));
-    expect(diff).toEqual({ count: 3, voided: 1, total: a.total + b.total + c.total, paid: 2 * unitPrice + unitPrice, onAccount: b.total + c.total - unitPrice, returnsTotal: 0 });
+    expect(diff).toEqual({ count: 3, voided: 1, total: a.total + b.total + c.total, paid: 2 * unitPrice + unitPrice, onAccount: b.total + c.total - unitPrice, returnsTotal: 0, remaining: b.total + c.total - unitPrice });
     // a filter that matches only this test: exact summary
     expect(await ok('cashier', 'GET', `/api/sales/summary?from=${today}&to=${today}&userId=${userId('cashier')}`)).toMatchObject({ count: 1 + (summaryCashier as { count: number }).count, onAccount: c.total - unitPrice + (summaryCashier as { onAccount: number }).onAccount });
     // the summary and the list never carry cost / profit
@@ -246,7 +246,7 @@ describe('permanent invoice delete', () => {
     const unitPrice = price(baseUnit(p));
     const sale = await sell('owner', { customerId: cust, lines: [{ productId: p, qty: 4 }, { productId: t, qty: 6 }], paid: unitPrice + 37, invoiceDiscount: 13 });
     const tItem = one<{ id: number }>('SELECT id FROM sales_invoice_items WHERE invoice_id = ? AND product_id = ?', sale.id, t).id;
-    await ok('owner', 'POST', '/api/returns', { invoiceId: sale.id, lines: [{ invoiceItemId: tItem, qty: 2 }], refund: { type: 'cash', methodId: cash() }, allowNegativeBox: true });
+    await ok('owner', 'POST', '/api/returns', { invoiceId: sale.id, lines: [{ invoiceItemId: tItem, qty: 2 }], refund: { type: 'cash', methodId: cash() }, allowNegativeBox: true, ownerPin: DEFAULT_PINS.owner });
     expect(stock(t).q).toBe(before.t.q - 4);
 
     // cashier: never; owner: PIN required and checked
@@ -335,7 +335,7 @@ describe('customer delete: keep documents / remove everything', () => {
   it('migration 0006 adds customers.deleted_at (nullable) and nothing else', () => {
     const cols = all<{ name: string; notnull: number; dflt_value: unknown }>("SELECT name, \"notnull\", dflt_value FROM pragma_table_info('customers')");
     expect(cols.find((c) => c.name === 'deleted_at')).toEqual({ name: 'deleted_at', notnull: 0, dflt_value: null });
-    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBe(7);
+    expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM __drizzle_migrations').n).toBeGreaterThanOrEqual(8);
     expect(one<{ n: number }>('SELECT COUNT(*) AS n FROM customers WHERE deleted_at IS NOT NULL').n).toBe(0);
   });
 
@@ -397,7 +397,7 @@ describe('customer delete: keep documents / remove everything', () => {
     const s2 = await sell('cashier', { customerId: cust, lines: [{ productId: p, qty: 5 }, { productId: t, qty: 2 }] });
     const t2 = one<{ id: number }>('SELECT id FROM sales_invoice_items WHERE invoice_id = ? AND product_id = ?', s2.id, t).id;
     await ok('owner', 'POST', '/api/returns', { invoiceId: s2.id, lines: [{ invoiceItemId: t2, qty: 1 }], refund: { type: 'account' } });
-    await ok('owner', 'POST', '/api/returns', { invoiceId: s1.id, lines: [{ invoiceItemId: s1.invoice.items[0]!.id, qty: 1, toDamaged: true }], refund: { type: 'cash', methodId: cash() }, allowNegativeBox: true });
+    await ok('owner', 'POST', '/api/returns', { invoiceId: s1.id, lines: [{ invoiceItemId: s1.invoice.items[0]!.id, qty: 1, toDamaged: true }], refund: { type: 'cash', methodId: cash() }, allowNegativeBox: true, ownerPin: DEFAULT_PINS.owner });
     const rc = await ok('owner', 'POST', '/api/vouchers/receipt', { customerId: cust, payments: [{ methodId: cash(), amount: 500 }] });
     const rc2 = await ok('owner', 'POST', '/api/vouchers/receipt', { customerId: cust, payments: [{ methodId: cash(), amount: 300 }] });
     await ok('owner', 'POST', `/api/vouchers/${rc2.id}/void`, { allowNegativeBox: true });

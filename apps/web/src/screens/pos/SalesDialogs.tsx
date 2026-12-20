@@ -1,3 +1,4 @@
+import { formatShekel, parseShekel } from '@herzallah/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DateInput } from '@/components/ui/date-input';
 import { Ban, Pencil, Printer, RotateCcw, Search } from 'lucide-react';
@@ -8,6 +9,7 @@ import { Badge, Select } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
 import { useAskDialog } from '@/components/AskDialog';
+import { useRiskConfirm } from '@/components/RiskConfirmDialog';
 import { api, ApiError } from '@/lib/api';
 import { withBoxConfirm } from '@/lib/box-confirm';
 import { cn, dateText, shekel, TIER_LABELS, timeText } from '@/lib/format';
@@ -44,15 +46,18 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   const [inv, setInv] = useState<SaleDetail | null>(null);
   const [free, setFree] = useState(false);
   const [qty, setQty] = useState<Record<number, string>>({});
+  const [customPrice, setCustomPrice] = useState<Record<number, string>>({});
   const [damaged, setDamaged] = useState<Record<number, boolean>>({});
-  const [freeLines, setFreeLines] = useState<{ product: ProductRow; unitId: number; qty: string; damaged: boolean }[]>([]);
+  const [freeLines, setFreeLines] = useState<{ product: ProductRow; unitId: number; qty: string; price: string; damaged: boolean }[]>([]);
   const [refund, setRefund] = useState<string>('cash');
+  const [splitToAccount, setSplitToAccount] = useState(true);
   const [methodId, setMethodId] = useState<string>('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<ReturnDetail | null>(null);
   const shop = useQuery({ queryKey: ['shop'], queryFn: fetchShop });
   const ask = useAskDialog();
+  const risk = useRiskConfirm();
   const target = inv?.customer ?? customer;
 
   const load = async () => {
@@ -61,7 +66,9 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
       const d = await api<SaleDetail>(`/api/sales/by-number/${Number(number)}`);
       setInv(d);
       setQty({});
-      setRefund(d.customer.isWalkIn ? 'cash' : 'account');
+      setCustomPrice({});
+      const hasRem = (d.remaining ?? d.onAccount) > 0;
+      setRefund(!d.customer.isWalkIn && hasRem ? 'account' : 'cash');
     } catch (e) {
       setInv(null);
       setError(e instanceof ApiError ? e.message : 'تعذر تحميل الفاتورة');
@@ -70,10 +77,35 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
 
   const submit = async () => {
     setError(undefined);
-    const lines = free
-      ? freeLines.map((l) => ({ productId: l.product.id, unitId: l.unitId, qty: Number(l.qty), toDamaged: l.damaged }))
-      : (inv?.items ?? []).filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({ invoiceItemId: i.id, qty: Number(qty[i.id]), toDamaged: !!damaged[i.id] }));
-    if (lines.length === 0 || lines.some((l) => !Number.isSafeInteger(l.qty) || l.qty <= 0)) return setError('أدخل كميات صحيحة للمرتجع');
+    let lines: { invoiceItemId?: number; productId?: number; unitId?: number; qty: number; unitPrice?: number; toDamaged: boolean }[];
+    try {
+      lines = free
+        ? freeLines.map((l) => ({
+            productId: l.product.id, unitId: l.unitId, qty: Number(l.qty), toDamaged: l.damaged,
+            ...(l.price.trim() ? { unitPrice: parseShekel(l.price) } : {}),
+          }))
+        : (inv?.items ?? []).filter((i) => Number(qty[i.id] || 0) > 0).map((i) => ({
+            invoiceItemId: i.id, qty: Number(qty[i.id]), toDamaged: !!damaged[i.id],
+            ...(customPrice[i.id]?.trim() ? { unitPrice: parseShekel(customPrice[i.id]!) } : {}),
+          }));
+    } catch {
+      return setError('سعر الإرجاع غير صالح');
+    }
+    if (lines.length === 0 || lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0)) return setError('أدخل كميات صحيحة للمرتجع');
+    const ok = await risk.confirm({
+      title: 'تأكيد تسجيل مرتجع مبيعات',
+      tone: 'warn',
+      impacts: [
+        refund === 'account'
+          ? 'سيُخصم مبلغ المرتجع من رصيد العميل.'
+          : splitToAccount && inv && !target?.isWalkIn
+            ? `سيُرد نقداً بحد أقصى المدفوع على الفاتورة (${shekel(inv.maxCashRefundable ?? inv.paid)})، والباقي ينزل من حساب العميل.`
+            : 'سيخرج مبلغ المرتجع نقداً من الصندوق المختار.',
+        'تُعاد الأصناف السليمة إلى نفس دفعات المخزون.',
+      ],
+      confirmLabel: 'تأكيد وحفظ المرتجع',
+    });
+    if (!ok.confirmed) return;
     const mId = Number(methodId || refundMethods[0]?.id);
     setBusy(true);
     try {
@@ -81,7 +113,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
         api<{ number: number; total: number; detail: ReturnDetail }>('/api/returns', {
           body: {
             invoiceId: free ? undefined : inv?.id, customerId: free ? target?.id : undefined, lines, ownerPin, allowNegativeBox,
-            refund: refund === 'account' ? { type: 'account' } : { type: 'cash', methodId: mId },
+            refund: refund === 'account' ? { type: 'account' } : { type: 'cash', methodId: mId, splitToAccount: !free && !target?.isWalkIn && splitToAccount },
           },
         }),
       ));
@@ -112,6 +144,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()} title="مرتجع مبيعات (F6)" className="w-[min(1000px,calc(100vw-32px))]">
       {ask.dialog}
+      {risk.dialog}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         {!free && (
           <>
@@ -138,11 +171,12 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
           </div>
           <table className="w-full text-base">
             <thead className="border-b-2 border-border text-muted">
-              <tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">المباع</th><th className="py-2 text-start">المرتجع سابقاً</th><th className="py-2 text-start">كمية المرتجع</th><th className="py-2 text-start">تالف؟</th></tr>
+              <tr><th className="py-2 text-start">الصنف</th><th className="py-2 text-start">الوحدة</th><th className="py-2 text-start">المباع</th><th className="py-2 text-start">المرتجع سابقاً</th><th className="py-2 text-start">كمية المرتجع</th><th className="py-2 text-start">سعر الإرجاع ₪</th><th className="py-2 text-start">تالف؟</th></tr>
             </thead>
             <tbody>
               {inv.items.map((i) => {
                 const left = (i.baseQty - i.returnedBase) / i.factor;
+                const defaultUnit = i.qty > 0 ? Math.round(i.total / i.qty) : i.unitPrice;
                 return (
                   <tr key={i.id} className="border-b border-border">
                     <td className="py-2 font-bold">{i.productName}</td>
@@ -150,8 +184,12 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                     <td className="py-2">{i.qty}</td>
                     <td className="py-2 text-muted">{i.returnedBase / i.factor || '—'}</td>
                     <td className="py-2">
-                      <Input className="h-11 w-24 text-right" dir="ltr" inputMode="numeric" disabled={left <= 0} placeholder={left > 0 ? `≤ ${left}` : 'لا شيء'}
+                      <Input className="h-11 w-24 text-right" dir="ltr" inputMode="decimal" disabled={left <= 0} placeholder={left > 0 ? `≤ ${left}` : 'لا شيء'}
                         value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} />
+                    </td>
+                    <td className="py-2">
+                      <Input className="h-11 w-28 text-right num" dir="ltr" inputMode="decimal" disabled={left <= 0} placeholder={formatShekel(defaultUnit)}
+                        value={customPrice[i.id] ?? ''} onChange={(e) => setCustomPrice((p) => ({ ...p, [i.id]: e.target.value }))} />
                     </td>
                     <td className="py-2"><input type="checkbox" className="size-5" checked={!!damaged[i.id]} onChange={(e) => setDamaged((d) => ({ ...d, [i.id]: e.target.checked }))} /></td>
                   </tr>
@@ -164,7 +202,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
 
       {free && (
         <div className="space-y-3">
-          <ProductPicker autoFocus onPick={(p, unitId) => setFreeLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[0]!.id, qty: '1', damaged: false }])} />
+          <ProductPicker autoFocus onPick={(p, unitId) => setFreeLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[0]!.id, qty: '1', price: '', damaged: false }])} />
           {freeLines.map((l, k) => (
             <div key={k} className="flex items-center gap-3">
               <span className="flex-1 font-bold">{l.product.name}</span>
@@ -172,6 +210,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                 {l.product.units.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
               </Select>
               <Input className="h-11 w-24 text-right" dir="ltr" value={l.qty} onChange={(e) => setFreeLines((ls) => ls.map((x, j) => (j === k ? { ...x, qty: e.target.value } : x)))} />
+              <Input className="h-11 w-28 text-right num" dir="ltr" inputMode="decimal" placeholder="السعر ₪" value={l.price} onChange={(e) => setFreeLines((ls) => ls.map((x, j) => (j === k ? { ...x, price: e.target.value } : x)))} />
               <label className="flex items-center gap-1"><input type="checkbox" className="size-5" checked={l.damaged} onChange={(e) => setFreeLines((ls) => ls.map((x, j) => (j === k ? { ...x, damaged: e.target.checked } : x)))} /> تالف</label>
             </div>
           ))}
@@ -192,6 +231,12 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                 {refundMethods.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </Select>
             </Field>
+          )}
+          {refund === 'cash' && inv && !free && !target?.isWalkIn && (
+            <label className="flex items-center gap-2 text-sm font-bold text-warn">
+              <input type="checkbox" checked={splitToAccount} onChange={(e) => setSplitToAccount(e.target.checked)} />
+              الحد النقدي <span className="num">{shekel(inv.maxCashRefundable ?? inv.paid)}</span> (الباقي على الحساب)
+            </label>
           )}
           <Button size="lg" className="ms-auto" disabled={busy} onClick={() => void submit()}><RotateCcw className="size-5" /> حفظ المرتجع</Button>
         </div>
@@ -229,10 +274,49 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
   const list = useQuery({ queryKey: ['sales', date, q], queryFn: () => api<SaleRow[]>(`/api/sales?date=${date}${q ? `&q=${encodeURIComponent(q)}` : ''}`) });
   const returns = useQuery({
     queryKey: ['returns', date], enabled: view === 'returns',
-    queryFn: () => api<{ id: number; number: number; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }[]>(`/api/returns?date=${date}`),
+    queryFn: () => api<{ id: number; number: number; status?: 'posted' | 'voided'; createdAt: number; invoiceNumber: number | null; customer: string; total: number; refundType: string; user: string }[]>(`/api/returns?date=${date}`),
   });
   const reprintReturn = async (id: number, template: 'thermal' | 'a4') => printReturn(await api<ReturnDetail>(`/api/returns/${id}`), shop.data?.shop ?? null, template);
   const [error, setError] = useState<string>();
+  const [discInvoice, setDiscInvoice] = useState<SaleRow | null>(null);
+  const [discAmt, setDiscAmt] = useState('');
+  const [discReason, setDiscReason] = useState('');
+  const [discBusy, setDiscBusy] = useState(false);
+  const postSaleDiscount = async () => {
+    if (!discInvoice) return;
+    let amt: number;
+    try { amt = parseShekel(discAmt); } catch { return setError('قيمة الخصم غير صالحة'); }
+    if (amt <= 0) return setError('أدخل قيمة خصم أكبر من صفر');
+    setError(undefined);
+    setDiscBusy(true);
+    try {
+      await api('/api/credit-notes/sale', { body: { invoiceId: discInvoice.id, amount: amt, reason: discReason.trim() || undefined } });
+      setDiscInvoice(null);
+      setDiscAmt('');
+      setDiscReason('');
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'تعذر تسجيل الخصم اللاحق');
+    } finally {
+      setDiscBusy(false);
+    }
+  };
+  const doVoidReturn = async (ret: { id: number; number: number; customer: string; total: number }) => {
+    const ok = await ask.confirm({
+      title: `إلغاء مرتجع مبيعات رقم ${ret.number}`,
+      message: `سيتم إلغاء مرتجع «${ret.customer}» بقيمة ${shekel(ret.total)} وعكس المخزون والحساب والصندوق.`,
+      confirmLabel: 'إلغاء المرتجع',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(undefined);
+    try {
+      await api(`/api/returns/${ret.id}/void`, { body: { reason: 'إلغاء من سجل المرتجعات' } });
+      void qc.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'تعذر إلغاء المرتجع');
+    }
+  };
 
   const reprint = async (id: number, template: 'thermal' | 'a4') => {
     const d = await api<SaleDetail>(`/api/sales/${id}`);
@@ -281,16 +365,21 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
             <thead className="sticky top-0 bg-bar text-white"><tr><th className="px-3 py-2 text-start">رقم المرتجع</th><th className="px-2 py-2 text-start">الوقت</th><th className="px-2 py-2 text-start">الفاتورة</th><th className="px-2 py-2 text-start">العميل</th><th className="px-2 py-2 text-start">القيمة</th><th className="px-2 py-2 text-start">الرد</th><th className="px-2 py-2 text-start">طباعة</th></tr></thead>
             <tbody>
               {returns.data?.map((r) => (
-                <tr key={r.id} className="border-b border-border">
+                <tr key={r.id} className={cn('border-b border-border', r.status === 'voided' && 'text-muted line-through decoration-danger/60')}>
                   <td className="px-3 py-2 font-bold"><span className="num">{r.number}</span></td>
                   <td className="px-2 py-2"><span className="num">{timeText(r.createdAt)}</span></td>
                   <td className="px-2 py-2"><span className="num">{r.invoiceNumber ?? '—'}</span></td>
                   <td className="px-2 py-2 font-bold">{r.customer}</td>
                   <td className="px-2 py-2"><span className="num font-extrabold">{shekel(r.total)}</span></td>
                   <td className="px-2 py-2">{r.refundType === 'account' ? 'على الحساب' : 'نقداً'}</td>
-                  <td className="px-2 py-1.5"><div className="flex gap-1">
-                    <Button variant="outline" onClick={() => void reprintReturn(r.id, 'thermal')}><Printer className="size-4" /> 80mm</Button>
-                    <Button variant="outline" onClick={() => void reprintReturn(r.id, 'a4')}><Printer className="size-4" /> A4</Button>
+                  <td className="px-2 py-1.5 no-underline"><div className="flex flex-wrap items-center gap-1">
+                    {r.status === 'voided' ? <Badge tone="danger">ملغى</Badge> : (
+                      <>
+                        <Button variant="outline" onClick={() => void reprintReturn(r.id, 'thermal')}><Printer className="size-4" /> 80mm</Button>
+                        <Button variant="outline" onClick={() => void reprintReturn(r.id, 'a4')}><Printer className="size-4" /> A4</Button>
+                        {user?.role === 'owner' && <Button variant="danger" onClick={() => void doVoidReturn(r)}><Ban className="size-4" /> إلغاء</Button>}
+                      </>
+                    )}
                   </div></td>
                 </tr>
               ))}
@@ -324,6 +413,7 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
                       <Button variant="outline" title="نسخ كصورة للواتساب" onClick={() => void invoiceImage(r.id)}>واتساب</Button>
                       {r.returns === 0 && <Button variant="danger" onClick={() => void doVoid(r)}><Ban className="size-4" /> إلغاء</Button>}
                       {user?.role === 'owner' && r.returns === 0 && <Button variant="outline" onClick={() => void edit(r)}><Pencil className="size-4" /> تعديل</Button>}
+                      {user?.role === 'owner' && <Button variant="outline" onClick={() => { setDiscInvoice(r); setDiscAmt(''); setDiscReason(''); setError(undefined); }}>خصم لاحق</Button>}
                       {r.returns > 0 && <Badge tone="warn">عليها مرتجع</Badge>}
                     </div>
                   )}
@@ -334,6 +424,19 @@ export function InvoicesDialog({ approve, onClose, onEdit }: { approve: Approve;
         </table>
         {list.data?.length === 0 && <p className="p-6 text-center text-muted">لا توجد فواتير في هذا اليوم</p>}
       </div>}
+      {discInvoice && (
+        <Dialog open onOpenChange={(o) => !o && !discBusy && setDiscInvoice(null)} title={`خصم لاحق على فاتورة رقم ${discInvoice.number}`} description={`${discInvoice.customer} · إجمالي الفاتورة ${shekel(discInvoice.total)}`} className="w-[min(520px,calc(100vw-32px))]">
+          <div className="space-y-3">
+            <Field label="قيمة الخصم اللاحق ₪"><Input autoFocus className="h-11 text-right num" dir="ltr" inputMode="decimal" value={discAmt} onChange={(e) => setDiscAmt(e.target.value)} /></Field>
+            <Field label="السبب (اختياري)"><Input className="h-11" placeholder="خصم تسوية / اتفاق لاحق…" value={discReason} onChange={(e) => setDiscReason(e.target.value)} /></Field>
+            <ErrorText>{error}</ErrorText>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" disabled={discBusy} onClick={() => setDiscInvoice(null)}>إلغاء</Button>
+              <Button variant="pay" disabled={discBusy} onClick={() => void postSaleDiscount()}>حفظ الخصم</Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </Dialog>
   );
 }

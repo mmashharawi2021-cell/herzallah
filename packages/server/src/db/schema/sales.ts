@@ -71,7 +71,10 @@ export const salesInvoiceItems = sqliteTable(
       .notNull()
       .references(() => productUnits.id),
     factor: integer('factor').notNull(), // snapshot of the unit factor at sale time
-    qty: qty('qty'), // in the chosen unit
+    qty: qty('qty'), // in the stored unit
+    qtyMilli: integer('qty_milli'), // thousandths of displayUnitId (e.g. 500 = 0.5); NULL for integer lines
+    displayUnitId: integer('display_unit_id').references(() => productUnits.id),
+    displayUnitPrice: integer('display_unit_price'),
     baseQty: qty('base_qty'), // qty * factor
     unitPrice: money('unit_price'),
     priceOverridden: bool('price_overridden'),
@@ -121,6 +124,9 @@ export const salesReturns = sqliteTable(
       .references(() => users.id),
     refundType: text('refund_type', { enum: REFUND_TYPES }).notNull(),
     total: money('total'),
+    status: text('status', { enum: ['posted', 'voided'] }).notNull().default('posted'),
+    voidedAt: integer('voided_at'),
+    voidedBy: integer('voided_by').references(() => users.id),
     notes: text('notes'),
     createdAt: createdAt(),
   },
@@ -143,6 +149,8 @@ export const salesReturnItems = sqliteTable(
       .references(() => productUnits.id),
     factor: integer('factor').notNull(),
     qty: qty('qty'),
+    qtyMilli: integer('qty_milli'),
+    displayUnitId: integer('display_unit_id').references(() => productUnits.id),
     baseQty: qty('base_qty'),
     unitPrice: money('unit_price'),
     total: money('total'),

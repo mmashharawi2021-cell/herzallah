@@ -169,6 +169,11 @@ export interface SaleDetail {
   total: number;
   paid: number;
   onAccount: number;
+  returnsTotal?: number;
+  netTotal?: number;
+  remaining?: number;
+  paymentStatus?: 'paid' | 'partial' | 'credit' | 'returned' | 'voided';
+  maxCashRefundable?: number;
   previousBalance: number;
   currentBalance: number;
   notes: string | null;
@@ -244,6 +249,7 @@ export interface Permissions {
 export interface ReturnDetail {
   id: number;
   number: number;
+  status?: 'posted' | 'voided';
   createdAt: number;
   invoiceNumber: number | null;
   customer: { id: number; name: string; phone: string | null; isWalkIn: boolean };
@@ -260,9 +266,12 @@ export interface VoucherDetail {
   type: 'receipt' | 'payment';
   number: number;
   date: string;
+  docAt?: string | null;
   createdAt: number;
   party: { type: 'customer' | 'supplier'; id: number; name: string; phone: string | null } | null;
   amountIls: number;
+  discount?: number;
+  totalSettled?: number;
   lines: { method: string; currency: Currency; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
   balanceAfter: number | null;
   user: string;
@@ -273,6 +282,7 @@ export interface ClearingDetail {
   id: number;
   number: number;
   date: string;
+  docAt?: string | null;
   createdAt: number;
   amount: number;
   reference: string | null;
@@ -282,9 +292,29 @@ export interface ClearingDetail {
   notes: string | null;
 }
 
+export interface PartyTransferDetail {
+  id: number;
+  number: number;
+  partyType: 'customer' | 'supplier';
+  date: string;
+  docAt?: string | null;
+  createdAt: number;
+  amount: number;
+  referenceInvoiceId: number | null;
+  referenceInvoiceNumber: number | null;
+  reference: string | null;
+  fromParty: { id: number; name: string; balanceAfter: number };
+  toParty: { id: number; name: string; balanceAfter: number };
+  user: string;
+  notes: string | null;
+  status: 'posted' | 'voided';
+  creditLimitExceeded?: boolean;
+}
+
 export interface StatementRow {
   id: number;
   date: string;
+  docAt?: string | null;
   docType: string;
   label: string;
   docNumber: number | null;
@@ -292,6 +322,7 @@ export interface StatementRow {
   /** Voucher / clearing rows: still posted or cancelled. */
   docStatus: 'posted' | 'voided' | null;
   description: string | null;
+  itemDetails?: string[];
   debit: number;
   credit: number;
   balance: number;
@@ -303,10 +334,13 @@ export interface Statement {
   from: string | null;
   to: string | null;
   openingBalance: number;
+  openingBalanceLabel?: string;
   rows: StatementRow[];
   totalDebit: number;
   totalCredit: number;
   closingBalance: number;
+  closingBalanceLabel?: string;
+  closingBalanceShort?: string;
 }
 
 export interface Supplier {
@@ -343,16 +377,18 @@ export interface CloudBackup {
 
 /** GET /api/purchases/:id — a saved purchase invoice with every line as entered. */
 export interface PurchaseDetail {
-  id: number; number: number; supplierId: number; supplier: string; supplierPhone: string | null; supplierInvoiceNo: string | null;
+  id: number; number: number; version?: number; status?: 'posted' | 'voided'; canEdit?: boolean; editBlockReason?: string | null;
+  supplierId: number; supplier: string; supplierPhone: string | null; supplierInvoiceNo: string | null;
   date: string; subtotal: number; discount: number; total: number; paid: number; user: string; notes: string | null;
-  items: { id: number; productName: string; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: number | boolean; total: number; expiryDate: string | null; returnedBase: number }[];
+  items: { id: number; productId: number; productName: string; unitId: number; unitName: string; factor: number; qty: number; baseQty: number; unitCost: number; isBonus: number | boolean; total: number; expiryDate: string | null; returnedBase: number }[];
   payments: { method: string; currency: string; amount: number; rateMicro: number; ilsAmount: number; reference: string | null }[];
-  returns: { id: number; number: number; createdAt: number; total: number }[];
+  returns: { id: number; number: number; status?: 'posted' | 'voided'; createdAt: number; total: number }[];
+  creditNotes?: { id: number; number: number; status: 'posted' | 'voided'; date: string; amount: number; stockAdjusted: number; profitEarned: number; reason: string | null }[];
 }
 
 /** GET /api/purchase-returns/:id — مرتجع مشتريات as a document. */
 export interface PurchaseReturnDetail {
-  id: number; number: number; createdAt: number; purchaseId: number | null; purchaseNumber: number | null;
+  id: number; number: number; status?: 'posted' | 'voided'; createdAt: number; purchaseId: number | null; purchaseNumber: number | null;
   supplierId: number; supplier: string; supplierPhone: string | null; total: number; user: string; notes: string | null;
   items: { productName: string; unitName: string; factor: number; qty: number; unitCost: number; total: number }[];
   refund: { type: 'cash'; method: string; amount: number } | { type: 'account' };

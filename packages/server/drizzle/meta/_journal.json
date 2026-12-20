@@ -50,6 +50,41 @@
       "when": 1796388615499,
       "tag": "0006_customer_soft_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797774073744,
+      "tag": "0007_party_transfers_discount_doc_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797775009513,
+      "tag": "0008_return_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797775686479,
+      "tag": "0009_credit_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797776059033,
+      "tag": "0010_purchase_versioning",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797776948942,
+      "tag": "0011_fractional_selling",
+      "breakpoints": true
     }
   ]
 }

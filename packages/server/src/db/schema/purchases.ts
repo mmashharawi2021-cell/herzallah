@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { type AnySQLiteColumn, check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { createdAt, id, inList, money, qty } from './_common';
 import { batches, productUnits, products } from './catalog';
 import { cashSessions } from './cash';
@@ -12,7 +12,9 @@ export const purchaseInvoices = sqliteTable(
   'purchase_invoices',
   {
     id: id(),
-    number: integer('number').notNull().unique(),
+    number: integer('number').notNull(),
+    version: integer('version').notNull().default(1),
+    replacesPurchaseId: integer('replaces_purchase_id').references((): AnySQLiteColumn => purchaseInvoices.id),
     supplierId: integer('supplier_id')
       .notNull()
       .references(() => suppliers.id),
@@ -29,8 +31,11 @@ export const purchaseInvoices = sqliteTable(
       .references(() => users.id),
     notes: text('notes'),
     createdAt: createdAt(),
+    voidedAt: integer('voided_at'),
+    voidedBy: integer('voided_by').references(() => users.id),
   },
   (t) => [
+    uniqueIndex('purchase_invoices_active_number_uq').on(t.number).where(sql`${t.status} <> 'voided'`),
     index('purchase_supplier_idx').on(t.supplierId, t.date),
     check('purchase_status_chk', sql`${t.status} IN (${inList(PURCHASE_STATUS)})`),
     check('purchase_totals_chk', sql`${t.total} = ${t.subtotal} - ${t.discount}`),
@@ -78,6 +83,9 @@ export const purchaseReturns = sqliteTable('purchase_returns', {
     .references(() => users.id),
   total: money('total'),
   stockValue: money('stock_value'), // value removed from stock at WAC; difference vs total = gain/loss
+  status: text('status', { enum: ['posted', 'voided'] }).notNull().default('posted'),
+  voidedAt: integer('voided_at'),
+  voidedBy: integer('voided_by').references(() => users.id),
   notes: text('notes'),
   createdAt: createdAt(),
 });

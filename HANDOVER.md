@@ -1,7 +1,7 @@
-# HANDOVER — Herzallah POS v1.5.2 (2026-12-07)
+# HANDOVER — Herzallah POS v1.6.0 (2026-12-20)
 
 Audience: the next coding agent. Read `AGENTS.md` first (rules + commands). This file is the map: what exists,
-where it lives, how it behaves, and exactly what is left. **315 tests pass across 33 test files and typecheck is clean (2026-12-07, v1.5.2 = v1.5.1 + §6.16; v1.5.1 = v1.5.0 + §6.15; v1.5.0 = v1.4.0 + §6.14; v1.4.0 = v1.3.1 + §6.12 + audit phases 1–3 in §6.13).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
+where it lives, how it behaves, and exactly what is left. **334 tests pass across 39 test files and typecheck is clean (2026-12-20, v1.6.0 = v1.5.2 + §6.17; 40 tables, migrations 0000–0011).** Security & audit fixes since v1.2.2: see `CLAUDE.md` → Known open issues and §6.10 below.
 
 - Spec (Arabic, approved): `docs/superpowers/specs/2026-11-28-herzallah-pos-design.md` (§19 = owner's binding amendments)
 - Approved mockups (follow them literally): `docs/design/approved-pos-screen.html`, `docs/design/approved-print-templates.html`
@@ -346,6 +346,16 @@ Tests: 312 / 32 files (`packages/shared/test/ui-zoom.test.ts` slider range, `pac
 - `cash-movements`, `close-variances`, `payment-methods`: amounts in currency units (were raw minor units), Arabic names.
 - `short:` layout also follows `data-short` (`lib/short-screen.ts`): 72 % zoom on the shop laptop shows 6 cart lines, was 3. No migration.
 - Tests: `packages/server/test/owner-funds.test.ts`.
+
+### 6.17 Release v1.6.0 — owner requests bundle (2026-12-20; installer `Herzallah-POS-Setup-1.6.0.exe`; migrations `0007`–`0011`)
+
+- **Phase 1 (no migration):** rich role-safe statement descriptions, `RiskConfirmDialog` on financial operations, «رصيد لنا عند المورد» credit wording (`balanceWords`), last paid cost per supplier (`GET /api/products/:id/last-costs`), «تسعير الأصناف» bulk pricing tab, return-adjusted FIFO remaining on invoices, D6 cash refund cap on credit invoices (`refund.over_paid`), and `assertPostingDate` date guards.
+- **Phase 2 (`0007_party_transfers_discount_doc_at.sql`):** `party_transfers` (customer ↔ customer / supplier ↔ supplier with optional invoice ref, zero box impact, voidable), settlement discount on receipts/payments (`discountAllowed` / `discountEarned` in P&L), and `doc_at` (`HH:mm`) time field with statement sorting.
+- **Phase 3 (`0008_return_status.sql`):** D5 lower-only sales return pricing (`return.price` cashier guard, restored COGS unchanged), custom purchase return `unitCost` with `cost_variance`, and owner-only voiding of sales & purchase returns (`POST /api/returns/:id/void`, `POST /api/purchase-returns/:id/void`).
+- **Phase 4 (`0009_credit_notes.sql`):** D4 post-invoice discounts (`credit_notes`, owner-only) — sales credit notes book to `discountAllowed`; purchase credit notes allocate across lines, reducing in-stock value via `cost_adjust` (qty 0) and booking sold portion as `خصم مكتسب` (`profitEarned`), voidable.
+- **Phase 5 (`0010_purchase_versioning.sql`):** D1 purchase invoice editing (`POST /api/purchases/:id/edit` & `/void`) via atomic void + reissue with same number, `version + 1`, and `replaces_purchase_id` while all goods remain in stock and no active returns/credit notes exist.
+- **Phase 6 (`0011_fractional_selling.sql`):** D9 fractional selling via integer `qty_milli` + `display_unit_id` (pure `ALTER TABLE ADD`, zero `REAL` columns, zero table rebuild) — pack fractions (`0.5`/`0.25` carton) and bulk weight/volume (`0.5` kg) via transactional `POST /api/products/:id/enable-fractions` (`unit_rescale`, zero value drift).
+- Tests: `packages/server/test/v160-phase{1..6}.test.ts` (334/334 tests passing across 39 files).
 
 ## 7. Gotchas learned the hard way
 
