@@ -3,6 +3,8 @@ import { Pencil, Power, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
+import { NewBadge } from '@/components/NewFeatureHint';
+import { markFeatureSeen } from '@/lib/whats-new';
 import { Badge, Tabs } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText } from '@/components/ui/field';
@@ -103,8 +105,8 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
                   <Power className="size-5" /> {p.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}
                 </Button>
                 {p.units.every((u) => u.factor < 1000) && (
-                  <Button variant="outline" onClick={() => setFractionOpen((v) => !v)}>
-                    تفعيل البيع بالكسور
+                  <Button variant="outline" onClick={() => { if (user) markFeatureSeen(user.id, 'v160.enable_fractions'); setFractionOpen((v) => !v); }}>
+                    تفعيل البيع بالكسور <NewBadge featureId="v160.enable_fractions" />
                   </Button>
                 )}
                 <Button onClick={() => setEditing(true)}>

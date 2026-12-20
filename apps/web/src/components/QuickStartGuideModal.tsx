@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
   Boxes,
   Coins,
@@ -15,23 +16,29 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
+import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { TIER_LABELS } from '@/lib/format';
 import { useAppVersion } from '@/lib/version';
+import { WHATS_NEW_RELEASES, markFeatureSeen, visibleFeaturesForRole } from '@/lib/whats-new';
+import type { ScreenKey } from '@/screens/AppShell';
 
-type GuideTab = 'pos' | 'purchases' | 'cash' | 'backup';
+type GuideTab = 'whatsnew' | 'pos' | 'purchases' | 'cash' | 'backup';
 
 const TABS: { id: GuideTab; title: string; icon: typeof ShoppingCart }[] = [
+  { id: 'whatsnew', title: '✨ ما الجديد', icon: Sparkles },
   { id: 'pos', title: '1. نقطة البيع والبيع السريع والباركود', icon: ShoppingCart },
   { id: 'purchases', title: '2. المشتريات والبونص وتنبيهات النواقص', icon: Boxes },
   { id: 'cash', title: '3. الصندوق والديون وسندات القبض والصرف', icon: Coins },
   { id: 'backup', title: '4. النسخ الاحتياطي والتحديثات التلقائية', icon: ShieldCheck },
 ];
 
-export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function QuickStartGuideModal({ open, onClose, onNavigate }: { open: boolean; onClose: () => void; onNavigate?: (s: ScreenKey) => void }) {
   const version = useAppVersion();
-  const [tab, setTab] = useState<GuideTab>('pos');
+  const { user } = useAuth();
+  const [tab, setTab] = useState<GuideTab>('whatsnew');
 
   return (
     <Dialog
@@ -62,6 +69,47 @@ export function QuickStartGuideModal({ open, onClose }: { open: boolean; onClose
             </button>
           ))}
         </div>
+
+        {/* Tab 0: What's New */}
+        {tab === 'whatsnew' && (
+          <div className="space-y-4 text-sm leading-relaxed text-ink">
+            {WHATS_NEW_RELEASES.map((rel) => {
+              const items = visibleFeaturesForRole(rel.features, user?.role ?? 'cashier');
+              return (
+                <div key={rel.version} className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 px-4 py-2.5">
+                    <div className="font-extrabold text-primary">{rel.headline}</div>
+                    <div className="flex items-center gap-2">
+                      <Badge tone="primary">v{rel.version}</Badge>
+                      <span className="num text-xs text-muted">{rel.date}</span>
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {items.map((f) => (
+                      <div key={f.id} className="flex flex-col justify-between rounded-xl border border-border bg-surface p-3.5">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-primary">{f.title}</span>
+                            <Badge tone="muted">{f.tag}</Badge>
+                          </div>
+                          <p className="text-xs text-muted">{f.summary}</p>
+                          <div className="rounded-lg bg-canvas px-2.5 py-1.5 text-xs font-bold text-ink">{f.example}</div>
+                        </div>
+                        {onNavigate && (
+                          <div className="mt-2.5 flex justify-end">
+                            <Button size="md" variant="outline" onClick={() => { if (user) markFeatureSeen(user.id, f.id); onClose(); onNavigate(f.screen); }}>
+                              {f.screenLabel} <ArrowLeft className="size-4" />
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Tab 1: POS & Quick-Pick */}
         {tab === 'pos' && (

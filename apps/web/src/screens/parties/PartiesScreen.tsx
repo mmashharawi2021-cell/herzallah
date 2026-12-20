@@ -12,6 +12,7 @@ import { ErrorText, Input } from '@/components/ui/field';
 import { api, ApiError, downloadFile } from '@/lib/api';
 import { cn, dateText, shekel, TIER_LABELS } from '@/lib/format';
 import { BalanceText } from '@/components/BalanceText';
+import { FeatureTip } from '@/components/NewFeatureHint';
 import { printDoc, savePdf, statementHtml } from '@/lib/print';
 import { copyWhatsAppCard } from '@/lib/whatsapp-card';
 import type { Customer, ShopInfo, Statement, StatementRow, Supplier } from '@/lib/types';
@@ -45,7 +46,15 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   const label = kind === 'customer' ? 'العملاء' : 'الموردين';
 
   return (
-    <div className="grid h-[calc(100vh-120px)] grid-cols-[380px_1fr] gap-4">
+    <div className="space-y-3">
+      {isOwner && (
+        <FeatureTip
+          featureId="v160.party_transfer"
+          title="جديد في الحسابات"
+          message="أضيف «سند تحويل رصيد» بين الحسابات بدون مساس بالصندوق، وحقل «خصم تسوية» والوقت في سندات القبض والصرف والمقاصة، مع بيان مفصّل في كشف الحساب."
+        />
+      )}
+      <div className="grid h-[calc(100vh-120px)] grid-cols-[380px_1fr] gap-4">
       <Card className="flex min-h-0 flex-col">
         <div className="space-y-3 border-b border-border p-4">
           <div className="flex items-center justify-between">
@@ -101,6 +110,7 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
       {dialog === 'transfer' && party && (
         <PartyTransferDialog partyType={kind} fromPartyId={party.id} onClose={() => setDialog(null)} />
       )}
+      </div>
     </div>
   );
 }

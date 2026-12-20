@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, BookOpen, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Receipt, Settings, ShoppingCart, Sun, Truck, Users } from 'lucide-react';
+import { BarChart3, BookOpen, Boxes, Coins, LayoutDashboard, Lock, LogOut, Moon, Package, Receipt, Settings, ShoppingCart, Sparkles, Sun, Truck, Users } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -10,10 +10,12 @@ import { CloseDayDialog } from './SessionGate';
 import { HeaderNav } from './HeaderNav';
 import { AboutDialog } from '@/components/AboutDialog';
 import { QuickStartGuideModal } from '@/components/QuickStartGuideModal';
+import { WhatsNewDialog } from '@/components/WhatsNewDialog';
 import { SETTINGS_TAB_KEY, SyncStatusIndicator } from '@/components/SyncStatusIndicator';
 import { ZoomMenuButton } from '@/components/ZoomControl';
 import { fetchShop } from '@/lib/shop';
 import { useAppVersion } from '@/lib/version';
+import { CURRENT_WHATS_NEW_VERSION, hasSeenWhatsNew } from '@/lib/whats-new';
 
 const NAV = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, ready: true },
@@ -39,6 +41,10 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
   const [closing, setClosing] = useState(false);
   const [about, setAbout] = useState(false);
   const [guide, setGuide] = useState(false);
+  const [whatsNew, setWhatsNew] = useState(() => !!user && !hasSeenWhatsNew(user.id, CURRENT_WHATS_NEW_VERSION));
+  useEffect(() => {
+    if (user && !hasSeenWhatsNew(user.id, CURRENT_WHATS_NEW_VERSION)) setWhatsNew(true);
+  }, [user?.id]);
   // --header-h: the sticky header's live height, so in-page sticky bars (e.g. the purchase add-item row) sit right under it
   const headerRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -75,6 +81,12 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
             onNavigate('settings');
           }} />
           <span className="max-w-[9rem] truncate whitespace-nowrap rounded-lg bg-white/10 px-2.5 py-1.5 text-base font-bold" title={user?.name}>👤 {user?.name}</span>
+          <Button variant="nav" size="icon" className="relative w-10" onClick={() => setWhatsNew(true)} title="ما الجديد في هذا الإصدار" aria-label="ما الجديد في هذا الإصدار">
+            <Sparkles className="size-5 text-amber-300" />
+            {user && !hasSeenWhatsNew(user.id, CURRENT_WHATS_NEW_VERSION) && (
+              <span className="absolute end-1.5 top-1.5 size-2 rounded-full bg-amber-400" />
+            )}
+          </Button>
           <Button variant="nav" size="icon" className="w-10" onClick={() => setGuide(true)} title="دليل الاستخدام السريع" aria-label="دليل الاستخدام السريع">
             <BookOpen className="size-5" />
           </Button>
@@ -93,12 +105,17 @@ export function AppShell({ children, theme, onToggleTheme, screen, onNavigate }:
       </header>
       <main className="mx-auto max-w-[1600px] p-5">{children}</main>
       <footer className="mx-auto flex max-w-[1600px] items-center justify-end gap-4 px-5 pb-4">
+        <button onClick={() => setWhatsNew(true)} className="text-sm font-bold text-primary hover:underline">ما الجديد ✨</button>
+        <span className="text-muted">·</span>
         <button onClick={() => setGuide(true)} className="text-sm font-bold text-primary hover:underline">دليل الاستخدام السريع</button>
         <span className="text-muted">·</span>
         <button onClick={() => setAbout(true)} className="text-sm font-bold text-muted hover:text-primary hover:underline">حول النظام والدعم الفني · v{version}</button>
       </footer>
       <AboutDialog open={about} onClose={() => setAbout(false)} onOpenGuide={() => setGuide(true)} />
-      <QuickStartGuideModal open={guide} onClose={() => setGuide(false)} />
+      <QuickStartGuideModal open={guide} onClose={() => setGuide(false)} onNavigate={onNavigate} />
+      {user && (
+        <WhatsNewDialog open={whatsNew} userId={user.id} role={user.role} onNavigate={onNavigate} onClose={() => setWhatsNew(false)} />
+      )}
       {closing && session.data?.session && (
         <CloseDayDialog
           state={session.data}

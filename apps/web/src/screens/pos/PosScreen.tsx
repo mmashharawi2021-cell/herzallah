@@ -3,6 +3,7 @@ import { ClipboardList, CreditCard, FilePlus2, History, Pause, Pin, RotateCcw, S
 import { useEffect, useRef, useState } from 'react';
 import { formatShekel, parseShekel } from '@herzallah/shared';
 import { useOwnerApproval } from '@/components/OwnerPinDialog';
+import { FeatureTip } from '@/components/NewFeatureHint';
 import { cn, shekel, TIER_LABELS } from '@/lib/format';
 import { api, ApiError } from '@/lib/api';
 import { printInvoice, type PrintTemplate } from '@/lib/print';
@@ -500,6 +501,12 @@ export function PosScreen() {
           </div>
         )}
       </section>
+
+      <FeatureTip
+        featureId="v160.fractional_sale"
+        title="جديد: البيع بالكسور"
+        message="يمكنك الآن كتابة كمية كسرية مثل 0.5 أو 0.25 في عمود الكمية أو الضغط على أزرار ½ و¼ السريعة بجانب الوحدات المركبة."
+      />
 
       {/* lines */}
       <section className="overflow-hidden rounded-xl border border-border bg-surface">

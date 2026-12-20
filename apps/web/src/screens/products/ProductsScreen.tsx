@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
+import { FeatureTip } from '@/components/NewFeatureHint';
+import { markFeatureSeen } from '@/lib/whats-new';
 import { Tabs } from '@/components/ui/controls';
 import { CategoriesPanel, DamagePanel, ExcelPanel } from './InventoryPanels';
 import { PricingTab } from './PricingTab';
@@ -20,7 +22,7 @@ export function ProductsScreen() {
         <h1 className="text-3xl font-extrabold text-primary">الأصناف والمخزون</h1>
         <Tabs<Tab>
           value={tab}
-          onChange={setTab}
+          onChange={(t) => { setTab(t); if (t === 'pricing' && user) markFeatureSeen(user.id, 'v160.pricing_tab'); }}
           items={isOwner ? [
             { key: 'list', label: 'الأصناف' },
             { key: 'pricing', label: 'تسعير الأصناف' },
@@ -34,6 +36,13 @@ export function ProductsScreen() {
           ]}
         />
       </div>
+      {isOwner && (
+        <FeatureTip
+          featureId="v160.pricing_tab"
+          title="جديد في الأصناف"
+          message="أضيف تبويب «تسعير الأصناف» للتعديل السريع لأسعار عدة أصناف معاً، وزر «تفعيل البيع بالكسور» وعرض «آخر سعر من كل مورد» داخل بطاقة الصنف."
+        />
+      )}
       {tab === 'list' && <ProductsList />}
       {isOwner && tab === 'pricing' && <PricingTab />}
       {isOwner && tab === 'categories' && <CategoriesPanel />}

@@ -4,6 +4,7 @@ import { AlertTriangle, FileSpreadsheet, FileText, PackagePlus, Plus, Printer, R
 import { useEffect, useRef, useState } from 'react';
 import { formatShekel, parseShekel, mulDivRound, parseScaled } from '@herzallah/shared';
 import { PaymentLines, type PaymentLineValue } from '@/components/PaymentLines';
+import { FeatureTip } from '@/components/NewFeatureHint';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
 import { Badge, Select, stopEnter, Tabs } from '@/components/ui/controls';
@@ -51,6 +52,11 @@ export function PurchasesScreen() {
         <h1 className="text-3xl font-extrabold text-primary">المشتريات</h1>
         <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: 'new', label: editing ? `تعديل فاتورة شراء ${editing.number}` : 'فاتورة شراء جديدة' }, { key: 'list', label: 'فواتير الشراء' }, { key: 'return', label: 'مرتجع مشتريات حر' }]} />
       </div>
+      <FeatureTip
+        featureId="v160.purchase_edit"
+        title="جديد في المشتريات"
+        message="من «فواتير الشراء» يمكنك الآن تعديل أي فاتورة شراء (نسخة 2 بنفس الرقم) طالما بضاعتها بالمخزن، أو إضافة «خصم لاحق من المورد» وإلغاء مرتجعات المشتريات."
+      />
       {tab === 'new' && <PurchaseForm editing={editing} onCancelEdit={() => setEditing(null)} />}
       {tab === 'list' && <PurchasesList onEdit={(p) => { setEditing(p); setTab('new'); }} />}
       {tab === 'return' && <FreePurchaseReturn />}
