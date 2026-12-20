@@ -19,7 +19,7 @@ export interface WhatsNewRelease {
   features: WhatsNewFeature[];
 }
 
-export const CURRENT_WHATS_NEW_VERSION = '1.6.1';
+export const CURRENT_WHATS_NEW_VERSION = '1.6.2';
 
 /**
  * سجل التحديثات والميزات الجديدة (يعمل أوفلاين بالكامل).
@@ -27,10 +27,20 @@ export const CURRENT_WHATS_NEW_VERSION = '1.6.1';
  */
 export const WHATS_NEW_RELEASES: WhatsNewRelease[] = [
   {
-    version: '1.6.1',
+    version: '1.6.2',
     date: '20/12/2026',
-    headline: 'تحديث حزمة طلبات المالك + البيع بالكسور + مساعد التحديثات',
+    headline: 'تفعيل البيع بالكسور (0.5 و 0.25) لجميع الأصناف بضغطة واحدة',
     features: [
+      {
+        id: 'v162.enable_fractions_all',
+        title: 'تفعيل الكسور (0.5 / 0.25) لجميع الأصناف دفعة واحدة',
+        summary: 'بضغطة واحدة من شاشة «الأصناف والمخزون» يمكنك تفعيل البيع والمرتجع بالكسور (0.5، 0.25، 0.75، إلخ) على كافة الأصناف الحالية وكل صنف جديد تلقائياً، مع عرض المخزون بشكل نظيف مثل «9.5 حبة».',
+        example: 'الأصناف والمخزون ← اضغط «تفعيل الكسور لجميع الأصناف (0.5 / 0.25)» في الأعلى.',
+        screen: 'products',
+        screenLabel: 'فتح الأصناف للتفعيل',
+        role: 'owner',
+        tag: 'الأصناف',
+      },
       {
         id: 'v160.fractional_sale',
         title: 'البيع والمرتجع بالكسور (نصف وربع كرتونة / كيلو)',

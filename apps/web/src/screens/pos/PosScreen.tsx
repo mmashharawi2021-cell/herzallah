@@ -539,9 +539,20 @@ export function PosScreen() {
                     </div>
                   </td>
                   <td className="px-3 py-1.5">
-                    <select value={l.unitId} onChange={(e) => pos.setUnit(i, Number(e.target.value))} className="rounded-md bg-chip-bg px-2 py-0.5 text-[15px] font-bold text-chip-fg">
-                      {l.product.units.map((x) => <option key={x.id} value={x.id}>{x.name}{x.factor > 1 ? ` ×${x.factor}` : ''}</option>)}
-                    </select>
+                    {(() => {
+                      const hasMilli = l.product.units.some((x) => x.factor === 1000) && l.product.units.some((x) => x.factor === 1);
+                      const visibleUnits = hasMilli
+                        ? l.product.units.filter((x) => !(x.factor === 1 && x.name === 'جزء'))
+                        : l.product.units;
+                      return (
+                        <select value={l.unitId} onChange={(e) => pos.setUnit(i, Number(e.target.value))} className="rounded-md bg-chip-bg px-2 py-0.5 text-[15px] font-bold text-chip-fg">
+                          {visibleUnits.map((x) => {
+                            const displayFactor = hasMilli && x.factor >= 1000 ? x.factor / 1000 : x.factor;
+                            return <option key={x.id} value={x.id}>{x.name}{displayFactor > 1 ? ` ×${displayFactor}` : ''}</option>;
+                          })}
+                        </select>
+                      );
+                    })()}
                   </td>
                   <td className="px-3 py-1.5">
                     <QtyCell value={l.qty} factor={u.factor} onCommit={(v) => pos.setQty(i, v)} onEnter={focusScan} />

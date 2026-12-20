@@ -75,9 +75,35 @@ export function splitBaseQty(baseQty: number, units: UnitDef[]): { unit: UnitDef
   return parts;
 }
 
-/** 77 -> "3 كرتونة + 5 حبة"; 0 -> "0 حبة"; -26 -> "-(1 كرتونة + 2 حبة)" */
+/** 77 -> "3 كرتونة + 5 حبة"; 0 -> "0 حبة"; -26 -> "-(1 كرتونة + 2 حبة)".
+ * For fraction-enabled products (which have a factor=1 sub-unit + a factor=1000 primary unit),
+ * combines the sub-unit remainder into clean decimals: 9500 -> "9.5 حبة", 27500 -> "2 كرتونة + 3.5 حبة". */
 export function formatQty(baseQty: number, units: UnitDef[]): string {
-  const base = units.find((u) => u.factor === 1);
+  const unit1000 = units.find((u) => u.factor === 1000);
+  const unit1 = units.find((u) => u.factor === 1);
+  if (unit1000 && unit1) {
+    if (baseQty === 0) return `0 ${unit1000.name}`;
+    const sign = baseQty < 0 ? -1 : 1;
+    let rest = Math.abs(baseQty);
+    const larger = units.filter((u) => u.factor > 1000).sort((a, b) => b.factor - a.factor);
+    const parts: string[] = [];
+    for (const u of larger) {
+      const q = Math.floor(rest / u.factor);
+      if (q > 0) {
+        parts.push(`${q} ${u.name}`);
+        rest -= q * u.factor;
+      }
+    }
+    if (rest > 0) {
+      const dec = Number((rest / 1000).toFixed(3));
+      parts.push(`${dec} ${unit1000.name}`);
+    }
+    const text = parts.join(' + ');
+    if (sign > 0) return text;
+    return parts.length === 1 ? `-${text}` : `-(${text})`;
+  }
+
+  const base = unit1;
   const parts = splitBaseQty(baseQty, units);
   if (parts.length === 0) return `0 ${base?.name ?? ''}`.trim();
   const text = parts.map((p) => `${Math.abs(p.qty)} ${p.unit.name}`).join(' + ');

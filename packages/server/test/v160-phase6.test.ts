@@ -169,4 +169,52 @@ describe('v1.6.0 Phase 6 — fractional selling (qty_milli & unit_rescale, Decis
     expect(db.get<{ s: number }>(sql`SELECT SUM(qty_base) AS s FROM stock_movements WHERE product_id = ${chlorine.productId}`)!.s).toBe(9500);
     expect(db.get<{ s: number }>(sql`SELECT SUM(value) AS s FROM stock_movements WHERE product_id = ${chlorine.productId}`)!.s).toBe(7600);
   });
+
+  it('enables fractions for ALL existing and newly created products via enable-fractions-all (0.25 & 0.5 on any unit, clean decimal qtyText)', async () => {
+    const cust = ((await call('owner', 'GET', '/api/customers')).json() as any[]).find((c) => !c.isWalkIn)!;
+    const sup = ((await call('owner', 'GET', '/api/suppliers')).json() as any[])[0]!;
+
+    // Cashier blocked
+    expect((await call('cashier', 'POST', '/api/products/enable-fractions-all', {})).statusCode).toBe(403);
+
+    // Owner enables fractions for ALL products
+    const allRes = await call('owner', 'POST', '/api/products/enable-fractions-all', {});
+    expect(allRes.statusCode).toBe(200);
+    expect(allRes.json().updatedCount).toBeGreaterThan(0);
+
+    // Re-running is idempotent (0 updated)
+    const again = await call('owner', 'POST', '/api/products/enable-fractions-all', {});
+    expect(again.statusCode).toBe(200);
+    expect(again.json().updatedCount).toBe(0);
+
+    // Any newly created product automatically gets fractional support
+    const fresh = createProduct(db, {
+      name: 'صنف جديد يقبل الكسور تلقائياً',
+      units: [{ name: 'حبة', factor: 1, priceRetail: 1000, priceWholesale: 900, priceSuperWholesale: 800 }],
+    });
+    const freshDetail = (await call('owner', 'GET', `/api/products/${fresh.productId}`)).json();
+    const pieceUnit = freshDetail.units.find((u: any) => u.name === 'حبة')!;
+    expect(pieceUnit.factor).toBe(1000);
+    expect(pieceUnit.isDefaultSale).toBe(true);
+
+    // Buy 10 pieces and sell 0.25 piece (quarter!)
+    postPurchase(db, {
+      supplierId: sup.id,
+      lines: [{ productId: fresh.productId, unitId: pieceUnit.id, qty: 10, unitCost: 600 }],
+      discount: 0,
+      payments: [],
+      userId: 1,
+    });
+    const draft = (await call('owner', 'PUT', '/api/drafts', {
+      customerId: cust.id, priceTier: 'retail', invoiceDiscount: 0,
+      lines: [{ productId: fresh.productId, unitId: pieceUnit.id, qty: 0.25, unitPrice: 1000, discount: 0 }],
+    })).json();
+    const saleRes = await call('owner', 'POST', `/api/drafts/${draft.id}/post`, { payments: [] });
+    expect(saleRes.statusCode).toBe(200);
+    expect(saleRes.json().invoice.total).toBe(250);
+
+    // Clean decimal stock display: 9.75 حبة (not "9 حبة + 750 جزء")
+    const afterDetail = (await call('owner', 'GET', `/api/products/${fresh.productId}`)).json();
+    expect(afterDetail.qtyText).toBe('9.75 حبة');
+  });
 });

@@ -173,6 +173,10 @@ export function createProduct(db: DbLike, input: ProductInput): { productId: num
       for (const barcode of cleanBarcodes(u.barcodes)) tx.insert(unitBarcodes).values({ unitId, barcode }).run();
       return unitId;
     });
+    const autoFrac = tx.select().from(settings).where(eq(settings.key, 'pos.auto_fractions')).get();
+    if (autoFrac?.value === true && input.units.every((u) => u.factor < 1000)) {
+      enableProductFractions(tx, { productId, subUnitName: 'جزء', scale: 1000, userId: 1 });
+    }
     return { productId, unitIds };
   });
 }
@@ -657,11 +661,17 @@ export function enableProductFractions(
     }
 
     // Rescale all existing units (largest factor first to avoid any unique index collision on (product_id, factor))
+    const hasSaleDefault = units.some((u) => u.isDefaultSale);
+    const hasPurchaseDefault = units.some((u) => u.isDefaultPurchase);
     const sortedDesc = [...units].sort((a, b) => b.factor - a.factor);
     for (const u of sortedDesc) {
       const nextFactor = u.factor * scale;
       if (!Number.isSafeInteger(nextFactor)) throw new BusinessError('معامل التحويل كبير جداً', 'product.rescale_overflow');
-      tx.update(productUnits).set({ factor: nextFactor }).where(eq(productUnits.id, u.id)).run();
+      tx.update(productUnits).set({
+        factor: nextFactor,
+        ...(!hasSaleDefault && u.id === baseUnit.id ? { isDefaultSale: true } : {}),
+        ...(!hasPurchaseDefault && u.id === sortedDesc[0]!.id ? { isDefaultPurchase: true } : {}),
+      }).where(eq(productUnits.id, u.id)).run();
     }
 
     // Insert new base sub-unit (factor = 1)
@@ -716,5 +726,45 @@ export function enableProductFractions(
     }).run();
 
     return { productId: prod.id, subUnitId, scale };
+  });
+}
+
+/**
+ * Owner-only (v1.6.2): enables fractional selling (0.5, 0.25, 0.75, etc.) on ALL existing products
+ * in one atomic transaction and turns on `pos.auto_fractions` so every new product supports fractions automatically.
+ */
+export function enableAllProductsFractions(
+  db: DbLike,
+  input: { userId: number; subUnitName?: string; scale?: 100 | 1000 },
+): { updatedCount: number; skippedCount: number } {
+  const scale = input.scale ?? 1000;
+  const subUnitName = (input.subUnitName?.trim() || 'جزء').slice(0, 30);
+  return db.transaction((tx) => {
+    const openCount = tx.get<{ c: number }>(sql`SELECT COUNT(*) AS c FROM stock_count_sessions WHERE status = 'open'`).c;
+    if (openCount > 0) {
+      throw new BusinessError('يوجد جرد مفتوح حالياً — أغلقه أو ألغه قبل تفعيل الكسور لجميع الأصناف', 'product.open_count');
+    }
+    const allProds = tx.select({ id: products.id }).from(products).all();
+    let updatedCount = 0;
+    let skippedCount = 0;
+    for (const p of allProds) {
+      const units = tx.select({ factor: productUnits.factor }).from(productUnits).where(eq(productUnits.productId, p.id)).all();
+      if (units.some((u) => u.factor >= scale) || !units.some((u) => u.factor === 1)) {
+        skippedCount++;
+        continue;
+      }
+      enableProductFractions(tx, { productId: p.id, subUnitName, scale, userId: input.userId });
+      updatedCount++;
+    }
+    tx.insert(settings).values({ key: 'pos.auto_fractions', value: true, updatedAt: Date.now() })
+      .onConflictDoUpdate({ target: settings.key, set: { value: true, updatedAt: Date.now() } }).run();
+    tx.insert(auditLog).values({
+      userId: input.userId,
+      action: 'product.enable_fractions_all',
+      entity: 'product',
+      entityId: null,
+      after: { updatedCount, skippedCount, scale, subUnitName },
+    }).run();
+    return { updatedCount, skippedCount };
   });
 }

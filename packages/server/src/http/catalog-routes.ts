@@ -8,7 +8,7 @@ import { buildImportTemplate, commitImport, exportProducts, previewImport } from
 import { DAMAGE_REASONS, postDamage, postStockCount, previewCount } from '../services/inventory';
 import { assertNoOpenCount } from '../services/stock-counts';
 import {
-  createProduct, deleteCategory, enableProductFractions, ensureCategory, findByBarcode, generateBarcode, getProductDetail, listCategories, listProducts,
+  createProduct, deleteCategory, enableAllProductsFractions, enableProductFractions, ensureCategory, findByBarcode, generateBarcode, getProductDetail, listCategories, listProducts,
   productMovements, renameCategory, setProductActive, updateProduct, deleteProduct, updateUnitPrices,
 } from '../services/products';
 import { getProductLastCosts } from '../services/purchases';
@@ -107,6 +107,11 @@ export function registerCatalogRoutes(r: FastifyInstance, db: Db) {
     const { id } = z.object({ id: z.coerce.number().int() }).parse(req.params);
     setProductActive(db, id, z.object({ active: z.boolean() }).parse(req.body).active, req.user!.id);
     return { ok: true };
+  });
+  r.post('/api/products/enable-fractions-all', async (req) => {
+    requireOwner(req);
+    const b = z.object({ subUnitName: z.string().trim().min(1).max(30).optional(), scale: z.union([z.literal(100), z.literal(1000)]).optional() }).parse(req.body ?? {});
+    return enableAllProductsFractions(db, { ...b, userId: req.user!.id });
   });
   r.post('/api/products/:id/enable-fractions', async (req) => {
     requireOwner(req);
