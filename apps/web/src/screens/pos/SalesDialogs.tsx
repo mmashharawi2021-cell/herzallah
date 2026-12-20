@@ -91,7 +91,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
     } catch {
       return setError('سعر الإرجاع غير صالح');
     }
-    if (lines.length === 0 || lines.some((l) => !Number.isSafeInteger(l.qty) || l.qty <= 0)) return setError('أدخل كميات صحيحة للمرتجع');
+    if (lines.length === 0 || lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0)) return setError('أدخل كميات صحيحة للمرتجع');
     const ok = await risk.confirm({
       title: 'تأكيد تسجيل مرتجع مبيعات',
       tone: 'warn',
@@ -184,7 +184,7 @@ export function ReturnDialog({ approve, customer, onClose, onDone }: { approve: 
                     <td className="py-2">{i.qty}</td>
                     <td className="py-2 text-muted">{i.returnedBase / i.factor || '—'}</td>
                     <td className="py-2">
-                      <Input className="h-11 w-24 text-right" dir="ltr" inputMode="numeric" disabled={left <= 0} placeholder={left > 0 ? `≤ ${left}` : 'لا شيء'}
+                      <Input className="h-11 w-24 text-right" dir="ltr" inputMode="decimal" disabled={left <= 0} placeholder={left > 0 ? `≤ ${left}` : 'لا شيء'}
                         value={qty[i.id] ?? ''} onChange={(e) => setQty((q) => ({ ...q, [i.id]: e.target.value }))} />
                     </td>
                     <td className="py-2">

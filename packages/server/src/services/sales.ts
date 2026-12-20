@@ -1,5 +1,5 @@
-import { eq, inArray } from 'drizzle-orm';
-import { allocate, assertAgorot, lineTotal, percentOf, sum, toBaseQty, type Agorot } from '@herzallah/shared';
+import { and, eq, inArray } from 'drizzle-orm';
+import { allocate, assertAgorot, lineTotal, milliLineTotal, milliToBaseQty, percentOf, sum, toBaseQty, toQtyMilli, type Agorot } from '@herzallah/shared';
 import {
   customers, invoiceItemBatches, productUnits, products, salesInvoiceItems, salesInvoices, type PriceTier,
 } from '../db/schema';
@@ -120,13 +120,28 @@ export function postSale(
       const listPrice = tierPrice(unit, tier);
       const unitPrice = l.unitPrice ?? listPrice;
       assertAgorot(unitPrice, 'السعر');
-      const gross = lineTotal(unitPrice, l.qty);
+      const isFrac = !Number.isInteger(l.qty);
+      const qtyMilli = isFrac ? toQtyMilli(l.qty) : null;
+      const baseQty = qtyMilli != null ? milliToBaseQty(qtyMilli, unit.factor) : toBaseQty(l.qty, unit.factor);
+      const gross = qtyMilli != null ? milliLineTotal(unitPrice, qtyMilli) : lineTotal(unitPrice, l.qty);
       const discount = l.discount ?? 0;
       if (discount < 0 || discount > gross) throw new BusinessError('خصم السطر غير صالح', 'sale.line_discount');
       if (discount > percentOf(gross, perms.cashierMaxDiscountPercent)) needed.push('discount.over_limit');
       if (unitPrice < listPrice) needed.push('price.override');
+      const baseUnit = isFrac
+        ? (tx.select().from(productUnits).where(and(eq(productUnits.productId, l.productId), eq(productUnits.factor, 1))).get() ?? unit)
+        : unit;
+      const storedUnitId = isFrac ? baseUnit.id : unit.id;
+      const storedFactor = isFrac ? 1 : unit.factor;
+      const storedQty = isFrac ? baseQty : l.qty;
+      const storedUnitPrice = isFrac ? Math.ceil(gross / baseQty) : unitPrice;
+      const storedDiscount = isFrac ? (storedUnitPrice * baseQty - gross) + discount : discount;
       return {
-        ...l, unitPrice, discount, factor: unit.factor, baseQty: toBaseQty(l.qty, unit.factor),
+        ...l, storedUnitId, storedFactor, storedQty, qtyMilli,
+        displayUnitId: isFrac ? unit.id : null,
+        displayUnitPrice: isFrac ? unitPrice : null,
+        storedUnitPrice, storedDiscount,
+        unitPrice, discount, factor: unit.factor, baseQty,
         gross, total: gross - discount, priceOverridden: unitPrice !== listPrice,
       };
     });
@@ -185,8 +200,9 @@ export function postSale(
       const itemId = tx
         .insert(salesInvoiceItems)
         .values({
-          invoiceId: id, lineNo: i + 1, productId: l.productId, unitId: l.unitId, factor: l.factor, qty: l.qty,
-          baseQty: l.baseQty, unitPrice: l.unitPrice, priceOverridden: l.priceOverridden, discount: l.discount, total: l.total, cogs,
+          invoiceId: id, lineNo: i + 1, productId: l.productId, unitId: l.storedUnitId, factor: l.storedFactor, qty: l.storedQty,
+          qtyMilli: l.qtyMilli, displayUnitId: l.displayUnitId, displayUnitPrice: l.displayUnitPrice,
+          baseQty: l.baseQty, unitPrice: l.storedUnitPrice, priceOverridden: l.priceOverridden, discount: l.storedDiscount, total: l.total, cogs,
         })
         .returning({ id: salesInvoiceItems.id })
         .get().id;

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { amount, isoDate, lineQty, paymentLine } from './validation';
+import { amount, fractionalQty, isoDate, paymentLine } from './validation';
 import type { Db } from '../db/client';
 import { getPermissions } from '../services/authz';
 import { createPaymentMethod, listExchangeRates } from '../services/cash';
@@ -26,7 +26,7 @@ const draftBody = z.object({
   invoiceDiscount: amount.default(0),
   notes: z.string().max(500).nullable().optional(),
   lines: z.array(z.object({
-    productId: z.number().int(), unitId: z.number().int(), qty: lineQty,
+    productId: z.number().int(), unitId: z.number().int(), qty: fractionalQty,
     unitPrice: amount, discount: amount.default(0),
   })).max(500),
 });
@@ -142,7 +142,7 @@ export function registerPosRoutes(r: FastifyInstance, db: Db, backupManager?: Ba
       customerId: z.number().int().optional(),
       lines: z.array(z.object({
         invoiceItemId: z.number().int().optional(), productId: z.number().int().optional(), unitId: z.number().int().optional(),
-        qty: lineQty, unitPrice: amount.optional(), toDamaged: z.boolean().optional(),
+        qty: fractionalQty, unitPrice: amount.optional(), toDamaged: z.boolean().optional(),
       })).min(1).max(200),
       refund: z.discriminatedUnion('type', [
         z.object({ type: z.literal('cash'), methodId: z.number().int(), splitToAccount: z.boolean().optional() }),

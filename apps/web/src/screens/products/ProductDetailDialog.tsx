@@ -36,6 +36,19 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string>();
+  const [fractionOpen, setFractionOpen] = useState(false);
+  const [subUnitName, setSubUnitName] = useState('غرام');
+  const enableFractions = useMutation({
+    mutationFn: () => api(`/api/products/${productId}/enable-fractions`, { body: { subUnitName, scale: 1000 } }),
+    onSuccess: () => {
+      setFractionOpen(false);
+      setDeleteError(undefined);
+      void qc.invalidateQueries({ queryKey: ['products'] });
+      void qc.invalidateQueries({ queryKey: ['product', productId] });
+      void qc.invalidateQueries({ queryKey: ['product-movements', productId] });
+    },
+    onError: (e) => setDeleteError(e instanceof Error ? e.message : 'تعذر تفعيل البيع بالكسور'),
+  });
   const remove = useMutation({
     mutationFn: () => api(`/api/products/${productId}`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -89,12 +102,33 @@ export function ProductDetailDialog({ productId, onClose }: { productId: number;
                 <Button variant="outline" onClick={() => toggle.mutate(!p.active)} disabled={toggle.isPending}>
                   <Power className="size-5" /> {p.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}
                 </Button>
+                {p.units.every((u) => u.factor < 1000) && (
+                  <Button variant="outline" onClick={() => setFractionOpen((v) => !v)}>
+                    تفعيل البيع بالكسور
+                  </Button>
+                )}
                 <Button onClick={() => setEditing(true)}>
                   <Pencil className="size-5" /> تعديل
                 </Button>
               </div>
             )}
           </div>
+          {isOwner && fractionOpen && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+              <div className="text-sm font-bold text-primary">
+                سيُقسّم الصنف إلى 1000 وحدة فرعية (مثل 1 كيلو = 1000 غرام) لبيع 0.5 أو 0.25 دون تغيير قيمة المخزون أو التكلفة.
+              </div>
+              <div className="flex items-center gap-2">
+                <select value={subUnitName} onChange={(e) => setSubUnitName(e.target.value)} className="h-10 rounded-lg border border-border bg-surface px-3 font-bold">
+                  <option value="غرام">غرام (للوزن / الكيلو)</option>
+                  <option value="مل">مل (للسوائل / اللتر)</option>
+                  <option value="جزء">جزء</option>
+                </select>
+                <Button variant="pay" disabled={enableFractions.isPending} onClick={() => enableFractions.mutate()}>تأكيد التفعيل</Button>
+                <Button variant="ghost" onClick={() => setFractionOpen(false)}>إلغاء</Button>
+              </div>
+            </div>
+          )}
 
           {isOwner && (
             <div className="mb-4 grid grid-cols-3 gap-3">

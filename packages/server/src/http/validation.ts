@@ -16,6 +16,11 @@ export const positiveAmount = amount.positive();
 export const signedAmount = z.number().int().min(-MAX_AGOROT).max(MAX_AGOROT);
 /** A whole quantity typed on a line. */
 export const lineQty = z.number().int().min(1).max(MAX_QTY);
+/** Whole or fractional quantity (up to 3 decimals, e.g. 0.5, 0.25, 1.5, 2) for sales & sales returns. */
+export const fractionalQty = z.number().positive().max(MAX_QTY).refine(
+  (n) => Math.abs(Math.round(n * 1000) - n * 1000) < 1e-6,
+  'الكمية تقبل حتى 3 خانات عشرية فقط',
+);
 /** Exchange rate × 1,000,000 (ILS per unit): at most 1000 ₪ per unit. */
 export const rateMicro = z.number().int().positive().max(1_000_000_000);
 /** One payment line (box + amount in that box's currency). */

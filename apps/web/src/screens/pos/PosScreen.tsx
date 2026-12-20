@@ -25,6 +25,39 @@ const tryParse = (t: string) => {
   }
 };
 
+/** Inline quantity cell: allows whole or fractional quantities (e.g. 0.5, 0.25, 1.5, 2) and commits on blur/Enter. */
+function QtyCell({ value, factor, onCommit, onEnter }: { value: number; factor: number; onCommit: (v: number) => boolean; onEnter: () => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const normalized = text.trim().replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(',', '.');
+    const n = Number(normalized);
+    if (!normalized || !Number.isFinite(n) || n <= 0 || !onCommit(n)) {
+      setText(String(value));
+    }
+  };
+  return (
+    <div className="flex items-center gap-1">
+      <input
+        aria-label="الكمية" dir="ltr" inputMode="decimal" value={text}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); onEnter(); } }}
+        className="num h-10 w-20 rounded-lg border-2 border-transparent bg-transparent px-2 font-bold outline-none hover:border-border focus:border-primary focus:bg-surface"
+      />
+      {factor >= 2 && factor % 2 === 0 && (
+        <button type="button" title="نصف وحدة (0.5)" onClick={(e) => { e.stopPropagation(); onCommit(0.5); }}
+          className="rounded border border-border bg-canvas px-1.5 py-0.5 text-xs font-bold text-primary hover:bg-primary/10">½</button>
+      )}
+      {factor >= 4 && factor % 4 === 0 && (
+        <button type="button" title="ربع وحدة (0.25)" onClick={(e) => { e.stopPropagation(); onCommit(0.25); }}
+          className="rounded border border-border bg-canvas px-1.5 py-0.5 text-xs font-bold text-primary hover:bg-primary/10">¼</button>
+      )}
+    </div>
+  );
+}
+
 /** Inline amount cell: edits as text, commits on blur/Enter (commit may be refused → reverts). */
 function AmountCell({ value, onCommit, className, label }: { value: number; onCommit: (v: number) => Promise<boolean> | boolean; className?: string; label: string }) {
   const [text, setText] = useState(money(value));
@@ -504,9 +537,7 @@ export function PosScreen() {
                     </select>
                   </td>
                   <td className="px-3 py-1.5">
-                    <input aria-label="الكمية" dir="ltr" inputMode="numeric" value={l.qty} onFocus={(e) => e.currentTarget.select()}
-                      onChange={(e) => pos.setQty(i, Number(e.target.value))} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); focusScan(); } }}
-                      className="num h-10 w-20 rounded-lg border-2 border-transparent bg-transparent px-2 font-bold outline-none hover:border-border focus:border-primary focus:bg-surface" />
+                    <QtyCell value={l.qty} factor={u.factor} onCommit={(v) => pos.setQty(i, v)} onEnter={focusScan} />
                   </td>
                   <td className="px-3 py-1.5"><AmountCell label="السعر" value={l.unitPrice} onCommit={(v) => pos.setPrice(i, v)} /></td>
                   <td className="px-3 py-1.5"><AmountCell label="الخصم" value={l.discount} onCommit={(v) => pos.setDiscount(i, v)} /></td>

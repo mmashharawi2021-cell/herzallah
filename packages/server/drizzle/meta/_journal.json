@@ -78,6 +78,13 @@
       "when": 1797776059033,
       "tag": "0010_purchase_versioning",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797776948942,
+      "tag": "0011_fractional_selling",
+      "breakpoints": true
     }
   ]
 }

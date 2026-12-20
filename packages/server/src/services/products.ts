@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { assertAgorot, formatQty, matchesAll, normalizeArabic, toAsciiDigits, type Agorot } from '@herzallah/shared';
-import { auditLog, batches, categories, productUnits, products, settings, unitBarcodes } from '../db/schema';
+import { assertAgorot, formatQty, matchesAll, mulDivRound, normalizeArabic, toAsciiDigits, type Agorot } from '@herzallah/shared';
+import { auditLog, batches, categories, productUnits, products, settings, stockMovements, unitBarcodes } from '../db/schema';
 import { BusinessError, addDays, today, type DbLike } from './context';
 import { nextNumber } from './sequences';
 import { topUpBatches } from './stock';
@@ -442,6 +442,7 @@ export function findByBarcode(db: DbLike, barcode: string) {
 const MOVEMENT_LABELS: Record<string, string> = {
   opening: 'رصيد افتتاحي', purchase: 'شراء', purchase_return: 'مرتجع شراء', sale: 'بيع', sale_return: 'مرتجع بيع',
   sale_void: 'إلغاء فاتورة', damage: 'تلف', count: 'تسوية جرد', cost_variance: 'فرق تكلفة',
+  cost_adjust: 'تعديل تكلفة (خصم لاحق)', unit_rescale: 'تفعيل البيع بالكسور',
 };
 
 /** Item movement card: in / out / running balance (spec §13.8). Values only for the owner. */
@@ -619,4 +620,101 @@ export function toggleQuickPickPin(db: DbLike, productId: number, pinned: boolea
   db.insert(settings).values({ key: 'pos.quick_picks', value: updated, updatedAt: Date.now() })
     .onConflictDoUpdate({ target: settings.key, set: { value: updated, updatedAt: Date.now() } }).run();
   return getQuickPicks(db);
+}
+
+/**
+ * Owner-only (v1.6.0, Decision D9): enables fractional selling for an existing bulk/weight/volume product
+ * (e.g. chlorine currently tracked in base unit "كيلو" factor=1) by rescaling all units by `scale` (default 1000)
+ * and inserting a new base sub-unit (e.g. "غرام" or "مل", factor=1).
+ * Stock value, WAC per kg, historical invoices, and ledger remain 100% unchanged; a single zero-value
+ * `unit_rescale` stock movement keeps SUM(stock_movements.qty_base) === products.stock_qty.
+ */
+export function enableProductFractions(
+  db: DbLike,
+  input: { productId: number; subUnitName?: string; scale?: 100 | 1000; userId: number },
+): { productId: number; subUnitId: number; scale: number } {
+  const scale = input.scale ?? 1000;
+  const subUnitName = (input.subUnitName?.trim() || 'غرام').slice(0, 30);
+  if (scale !== 100 && scale !== 1000) throw new BusinessError('معامل التقسيم يجب أن يكون 100 أو 1000', 'product.rescale_invalid');
+
+  return db.transaction((tx) => {
+    const prod = tx.select().from(products).where(eq(products.id, input.productId)).get();
+    if (!prod) throw new BusinessError('الصنف غير موجود', 'product.not_found');
+
+    const openCount = tx.get<{ c: number }>(sql`
+      SELECT COUNT(*) AS c FROM stock_count_lines l
+      JOIN stock_count_sessions s ON s.id = l.session_id
+      WHERE l.product_id = ${prod.id} AND s.status = 'open'`).c;
+    if (openCount > 0) {
+      throw new BusinessError('يوجد جرد مفتوح يحتوي على هذا الصنف — أغلقه أو ألغه قبل تفعيل الكسور', 'product.open_count');
+    }
+
+    const units = tx.select().from(productUnits).where(eq(productUnits.productId, prod.id)).all();
+    const baseUnit = units.find((u) => u.factor === 1);
+    if (!baseUnit) throw new BusinessError('لا توجد وحدة أساسية لهذا الصنف', 'product.no_base_unit');
+    if (units.some((u) => u.factor >= scale)) {
+      throw new BusinessError('البيع بالكسور مفعّل مسبقاً على هذا الصنف', 'product.already_fractional');
+    }
+
+    // Rescale all existing units (largest factor first to avoid any unique index collision on (product_id, factor))
+    const sortedDesc = [...units].sort((a, b) => b.factor - a.factor);
+    for (const u of sortedDesc) {
+      const nextFactor = u.factor * scale;
+      if (!Number.isSafeInteger(nextFactor)) throw new BusinessError('معامل التحويل كبير جداً', 'product.rescale_overflow');
+      tx.update(productUnits).set({ factor: nextFactor }).where(eq(productUnits.id, u.id)).run();
+    }
+
+    // Insert new base sub-unit (factor = 1)
+    const subUnitId = tx.insert(productUnits).values({
+      productId: prod.id,
+      name: subUnitName,
+      factor: 1,
+      priceRetail: mulDivRound(baseUnit.priceRetail, 1, scale),
+      priceWholesale: mulDivRound(baseUnit.priceWholesale, 1, scale),
+      priceSuperWholesale: mulDivRound(baseUnit.priceSuperWholesale, 1, scale),
+      isDefaultSale: false,
+      isDefaultPurchase: false,
+      active: true,
+    }).returning({ id: productUnits.id }).get().id;
+
+    // Rescale stockQty, minStockBase, lastCostBaseQty (keeping stockValue and lastCostAgorot unchanged!)
+    const oldQty = prod.stockQty;
+    const newQty = oldQty * scale;
+    const newMin = prod.minStockBase * scale;
+    const newLastBaseQty = prod.lastCostBaseQty * scale;
+    tx.update(products).set({
+      stockQty: newQty,
+      minStockBase: newMin,
+      lastCostBaseQty: newLastBaseQty,
+    }).where(eq(products.id, prod.id)).run();
+
+    // Rescale all batches for this product
+    tx.run(sql`UPDATE batches SET qty_received = qty_received * ${scale}, qty_remaining = qty_remaining * ${scale} WHERE product_id = ${prod.id}`);
+
+    // Record zero-value unit_rescale movement so SUM(stock_movements.qty_base) === products.stock_qty
+    if (oldQty !== 0) {
+      tx.insert(stockMovements).values({
+        productId: prod.id,
+        type: 'unit_rescale',
+        refType: 'product',
+        refId: prod.id,
+        qtyBase: newQty - oldQty,
+        value: 0,
+        qtyAfter: newQty,
+        valueAfter: prod.stockValue,
+        userId: input.userId,
+      }).run();
+    }
+
+    tx.insert(auditLog).values({
+      userId: input.userId,
+      action: 'product.enable_fractions',
+      entity: 'product',
+      entityId: prod.id,
+      before: { baseUnit: baseUnit.name, stockQty: oldQty, stockValue: prod.stockValue },
+      after: { subUnitName, scale, stockQty: newQty, stockValue: prod.stockValue },
+    }).run();
+
+    return { productId: prod.id, subUnitId, scale };
+  });
 }

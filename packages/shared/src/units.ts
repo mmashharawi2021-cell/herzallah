@@ -1,10 +1,53 @@
-import { AmountError, assertPositiveInt } from './money';
+import { mulDivRound } from './digits';
+import { AmountError, assertAgorot, assertPositiveInt, type Agorot } from './money';
 
 export interface UnitDef {
   id: number;
   name: string;
   /** How many base units this unit contains. Base unit = 1. */
   factor: number;
+}
+
+/** Converts a positive decimal quantity (up to 3 decimals, e.g. 0.5, 0.25, 1.5, 2) to integer thousandths (qty_milli). */
+export function toQtyMilli(qty: number): number {
+  if (!Number.isFinite(qty) || qty <= 0) throw new AmountError('الكمية يجب أن تكون أكبر من صفر');
+  const milli = Math.round(qty * 1000);
+  if (milli <= 0 || !Number.isSafeInteger(milli) || Math.abs(milli - qty * 1000) > 1e-6) {
+    throw new AmountError('الكمية تقبل حتى 3 خانات عشرية فقط (مثل 0.5 أو 0.25)');
+  }
+  return milli;
+}
+
+export function fromQtyMilli(qtyMilli: number): number {
+  return qtyMilli / 1000;
+}
+
+/** Formats an integer or fractional quantity cleanly without trailing zeros (e.g. 500 -> "0.5", 2000 -> "2"). */
+export function formatQtyNumber(qty: number, qtyMilli?: number | null): string {
+  const n = qtyMilli != null ? qtyMilli / 1000 : qty;
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)));
+}
+
+/**
+ * Converts integer thousandths (qty_milli) of a unit with `factor` into integer base units.
+ * Refuses fractions that do not divide evenly into whole base units (e.g. 0.33 of a 12-pack).
+ */
+export function milliToBaseQty(qtyMilli: number, factor: number): number {
+  assertPositiveInt(qtyMilli, 'الكمية');
+  assertPositiveInt(factor, 'معامل التحويل');
+  const prod = qtyMilli * factor;
+  if (!Number.isSafeInteger(prod)) throw new AmountError('الكمية كبيرة جداً');
+  if (prod % 1000 !== 0) {
+    throw new AmountError(`الكمية ${qtyMilli / 1000} لا تساوي عدداً صحيحاً من الوحدة الأساسية (المعامل ${factor})`);
+  }
+  return prod / 1000;
+}
+
+/** Exact integer agorot line gross total for a fractional quantity (half-up). */
+export function milliLineTotal(unitPrice: Agorot, qtyMilli: number): Agorot {
+  assertAgorot(unitPrice, 'السعر');
+  assertPositiveInt(qtyMilli, 'الكمية');
+  return mulDivRound(unitPrice, qtyMilli, 1000);
 }
 
 export function toBaseQty(qty: number, factor: number): number {

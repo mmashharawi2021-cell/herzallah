@@ -1,6 +1,6 @@
-import { eq, sql } from 'drizzle-orm';
-import { allocate, assertAgorot, lineTotal as lineTotalOf, mulDivRound, sum, toBaseQty, type Agorot } from '@herzallah/shared';
-import { auditLog, cashTransactions, customers, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
+import { and, eq, sql } from 'drizzle-orm';
+import { allocate, assertAgorot, lineTotal as lineTotalOf, milliLineTotal, milliToBaseQty, mulDivRound, sum, toBaseQty, toQtyMilli, type Agorot } from '@herzallah/shared';
+import { auditLog, cashTransactions, customers, productUnits, returnItemBatches, salesInvoiceItems, salesInvoices, salesReturnItems, salesReturns } from '../db/schema';
 import { auditApprovals, authorize, OwnerApprovalRequired, verifyOwnerPin } from './authz';
 import { negativeBoxActions, recordCash, requireOpenSession, resolvePayments } from './cash';
 import { BusinessError, type DbLike } from './context';
@@ -69,8 +69,11 @@ export function postSalesReturn(
     let priceOverridden = false;
     const seen = new Set<number>();
     for (const line of input.lines) {
-      if (!Number.isSafeInteger(line.qty) || line.qty <= 0) throw new BusinessError('كمية المرتجع غير صالحة', 'return.qty');
+      if (!Number.isFinite(line.qty) || line.qty <= 0) throw new BusinessError('كمية المرتجع غير صالحة', 'return.qty');
+      const isFrac = !Number.isInteger(line.qty);
+      const qtyMilli = isFrac ? toQtyMilli(line.qty) : null;
       let productId: number, unitId: number, factor: number, baseQty: number, unitPrice: number, lineTotal: number, cogs: number;
+      let displayUnitId: number | null = null;
       let allocations: BatchAllocation[] = [];
       let invoiceItemId: number | null = null;
 
@@ -84,10 +87,14 @@ export function postSalesReturn(
           SELECT COALESCE(SUM(ri.base_qty),0) AS q, COALESCE(SUM(ri.cogs),0) AS c, COALESCE(SUM(ri.total),0) AS t
           FROM sales_return_items ri JOIN sales_returns sr ON sr.id = ri.return_id
           WHERE ri.invoice_item_id = ${it.id} AND sr.status = 'posted'`);
-        ({ productId, unitId, factor } = it);
-        baseQty = toBaseQty(line.qty, factor);
+        productId = it.productId;
+        const effectiveUnitId = it.displayUnitId ?? it.unitId;
+        const effectiveUnit = tx.select().from(productUnits).where(eq(productUnits.id, effectiveUnitId)).get();
+        unitId = effectiveUnitId;
+        factor = effectiveUnit?.factor ?? it.factor;
+        baseQty = qtyMilli != null ? milliToBaseQty(qtyMilli, factor) : toBaseQty(line.qty, factor);
         if (baseQty > it.baseQty - prev.q) {
-          throw new BusinessError(`الكمية المرتجعة أكبر من المتبقي في السطر ${it.lineNo} (المتبقي ${Math.floor((it.baseQty - prev.q) / factor)})`, 'return.too_much');
+          throw new BusinessError(`الكمية المرتجعة أكبر من المتبقي في السطر ${it.lineNo}`, 'return.too_much');
         }
         // Cumulative shares: this return gets share(returned so far + now) − share(returned so far), so partial returns
         // add up to the line exactly; the return that completes the line takes what is left after earlier refunds.
@@ -98,7 +105,7 @@ export function postSalesReturn(
         cogs = isLast ? it.cogs - prev.c : upTo(it.cogs, prev.q + baseQty) - upTo(it.cogs, prev.q);
         if (line.unitPrice !== undefined) {
           assertAgorot(line.unitPrice, 'سعر المرتجع');
-          const customTotal = lineTotalOf(line.unitPrice, line.qty);
+          const customTotal = qtyMilli != null ? milliLineTotal(line.unitPrice, qtyMilli) : lineTotalOf(line.unitPrice, line.qty);
           if (customTotal > defaultLineTotal) {
             throw new BusinessError('سعر مرتجع المبيعات لا يمكن أن يتجاوز صافي سعر الفاتورة', 'return.price_too_high');
           }
@@ -107,7 +114,7 @@ export function postSalesReturn(
           if (customTotal < defaultLineTotal) priceOverridden = true;
         } else {
           lineTotal = defaultLineTotal;
-          unitPrice = it.unitPrice;
+          unitPrice = it.displayUnitPrice ?? it.unitPrice;
         }
         invoiceItemId = it.id;
         // batches: restore into the batches this line consumed, minus what earlier posted returns already restored
@@ -130,7 +137,7 @@ export function postSalesReturn(
         productId = line.productId;
         unitId = unit.id;
         factor = unit.factor;
-        baseQty = toBaseQty(line.qty, factor);
+        baseQty = qtyMilli != null ? milliToBaseQty(qtyMilli, factor) : toBaseQty(line.qty, factor);
         const defaultPrice = tierPrice(unit, customer.priceTier);
         if (line.unitPrice !== undefined) {
           assertAgorot(line.unitPrice, 'سعر المرتجع');
@@ -139,7 +146,7 @@ export function postSalesReturn(
         } else {
           unitPrice = defaultPrice;
         }
-        lineTotal = lineTotalOf(unitPrice, line.qty);
+        lineTotal = qtyMilli != null ? milliLineTotal(unitPrice, qtyMilli) : lineTotalOf(unitPrice, line.qty);
         const p = tx.get<{ q: number; v: number; lc: number; lq: number }>(sql`SELECT stock_qty AS q, stock_value AS v, last_cost_agorot AS lc, last_cost_base_qty AS lq FROM products WHERE id = ${productId}`);
         // Never purchased and no purchase cost entered: restocking at zero value would dilute the average cost and
         // overstate later profit, so it is refused (a damaged return does not restock and is allowed).
@@ -150,8 +157,20 @@ export function postSalesReturn(
         allocations = [];
       }
 
+      let storedUnitId = unitId;
+      let storedFactor = factor;
+      let storedQty = line.qty;
+      if (qtyMilli != null) {
+        displayUnitId = unitId;
+        const baseUnit = tx.select().from(productUnits).where(and(eq(productUnits.productId, productId), eq(productUnits.factor, 1))).get();
+        storedUnitId = baseUnit?.id ?? unitId;
+        storedFactor = 1;
+        storedQty = baseQty;
+      }
+
       const itemId = tx.insert(salesReturnItems).values({
-        returnId, invoiceItemId, productId, unitId, factor, qty: line.qty, baseQty, unitPrice, total: lineTotal, cogs, toDamaged: !!line.toDamaged,
+        returnId, invoiceItemId, productId, unitId: storedUnitId, factor: storedFactor, qty: storedQty, qtyMilli, displayUnitId,
+        baseQty, unitPrice, total: lineTotal, cogs, toDamaged: !!line.toDamaged,
       }).returning({ id: salesReturnItems.id }).get().id;
       if (!line.toDamaged) {
         // returnStock puts any part without a known batch (free return, oversold sale) into a new batch
@@ -309,10 +328,22 @@ export function getReturnDetail(db: DbLike, id: number): ReturnDetail {
   if (!r) throw new BusinessError('المرتجع غير موجود', 'return.not_found');
   const customer = db.get<ReturnDetail['customer']>(sql`SELECT id, name, phone, is_walk_in AS isWalkIn FROM customers WHERE id = ${r.customerId}`);
   customer.isWalkIn = !!customer.isWalkIn;
-  const items = db.all<ReturnDetail['items'][number]>(sql`
-    SELECT p.name AS productName, u.name AS unitName, ri.factor, ri.qty, ri.unit_price AS unitPrice, ri.total, ri.to_damaged AS toDamaged
-    FROM sales_return_items ri JOIN products p ON p.id = ri.product_id JOIN product_units u ON u.id = ri.unit_id WHERE ri.return_id = ${id} ORDER BY ri.id`)
-    .map((i) => ({ ...i, toDamaged: !!i.toDamaged }));
+  const items = db.all<ReturnDetail['items'][number] & { qtyMilli?: number | null; displayUnitName?: string | null; displayFactor?: number | null }>(sql`
+    SELECT p.name AS productName, u.name AS unitName, ri.factor, ri.qty, ri.qty_milli AS qtyMilli,
+      du.name AS displayUnitName, du.factor AS displayFactor,
+      ri.unit_price AS unitPrice, ri.total, ri.to_damaged AS toDamaged
+    FROM sales_return_items ri
+    JOIN products p ON p.id = ri.product_id
+    JOIN product_units u ON u.id = ri.unit_id
+    LEFT JOIN product_units du ON du.id = ri.display_unit_id
+    WHERE ri.return_id = ${id} ORDER BY ri.id`)
+    .map(({ qtyMilli, displayUnitName, displayFactor, ...i }) => ({
+      ...i,
+      unitName: displayUnitName ?? i.unitName,
+      factor: displayFactor ?? i.factor,
+      qty: qtyMilli != null ? qtyMilli / 1000 : i.qty,
+      toDamaged: !!i.toDamaged,
+    }));
   const method = db.get<{ name: string } | undefined>(sql`
     SELECT m.name FROM cash_transactions t JOIN payment_methods m ON m.id = t.payment_method_id WHERE t.doc_type = 'sale_return' AND t.doc_id = ${id} LIMIT 1`);
   const { customerId: _, ...rest } = r;

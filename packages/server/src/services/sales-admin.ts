@@ -86,12 +86,23 @@ export function getSaleDetail(db: DbLike, invoiceId: number): SaleDetail {
   const customer = db.get<SaleDetail['customer']>(sql`
     SELECT id, name, phone, address, is_walk_in AS isWalkIn, price_tier AS priceTier, credit_limit AS creditLimit FROM customers WHERE id = ${inv.customerId}`);
   customer.isWalkIn = !!customer.isWalkIn;
-  const items = db.all<SaleDetail['items'][number]>(sql`
+  const items = db.all<SaleDetail['items'][number] & { qtyMilli?: number | null; displayUnitId?: number | null; displayUnitName?: string | null; displayFactor?: number | null; displayUnitPrice?: number | null }>(sql`
     SELECT it.id, it.line_no AS lineNo, it.product_id AS productId, p.name AS productName, p.code AS productCode, it.unit_id AS unitId,
-      pu.name AS unitName, it.factor, it.qty, it.base_qty AS baseQty, it.unit_price AS unitPrice, it.discount, it.total,
+      pu.name AS unitName, it.factor, it.qty, it.qty_milli AS qtyMilli,
+      it.display_unit_id AS displayUnitId, du.name AS displayUnitName, du.factor AS displayFactor, it.display_unit_price AS displayUnitPrice,
+      it.base_qty AS baseQty, it.unit_price AS unitPrice, it.discount, it.total,
       COALESCE((SELECT SUM(ri.base_qty) FROM sales_return_items ri JOIN sales_returns sr ON sr.id = ri.return_id WHERE ri.invoice_item_id = it.id AND sr.status = 'posted'), 0) AS returnedBase
-    FROM sales_invoice_items it JOIN products p ON p.id = it.product_id JOIN product_units pu ON pu.id = it.unit_id
-    WHERE it.invoice_id = ${invoiceId} ORDER BY it.line_no`);
+    FROM sales_invoice_items it
+    JOIN products p ON p.id = it.product_id
+    JOIN product_units pu ON pu.id = it.unit_id
+    LEFT JOIN product_units du ON du.id = it.display_unit_id
+    WHERE it.invoice_id = ${invoiceId} ORDER BY it.line_no`).map(({ qtyMilli, displayUnitId, displayUnitName, displayFactor, displayUnitPrice, ...it }) => {
+      if (qtyMilli != null && displayUnitId != null && displayUnitName != null && displayFactor != null && displayUnitPrice != null) {
+        const gross = Math.round((displayUnitPrice * qtyMilli) / 1000);
+        return { ...it, unitId: displayUnitId, unitName: displayUnitName, factor: displayFactor, qty: qtyMilli / 1000, unitPrice: displayUnitPrice, discount: Math.max(0, gross - it.total) };
+      }
+      return it;
+    });
   const payments = db.all<SaleDetail['payments'][number]>(sql`
     SELECT t.payment_method_id AS methodId, m.name AS method, m.kind, t.currency, t.foreign_amount AS amount, t.exchange_rate_micro AS rateMicro,
       t.ils_amount AS ilsAmount, t.reference

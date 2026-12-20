@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { percentOf } from '@herzallah/shared';
+import { mulDivRound, percentOf } from '@herzallah/shared';
 import { useAuth } from '@/auth/AuthContext';
 import { api } from '@/lib/api';
 import type { Customer, DraftView, Permissions, PriceTier, ProductRow, ProductUnit, QuickPickItem } from '@/lib/types';
@@ -43,7 +43,7 @@ let keySeq = 0;
 const newKey = () => `l${++keySeq}`;
 
 export const lineUnit = (l: PosLine) => l.product.units.find((u) => u.id === l.unitId)!;
-export const lineGross = (l: PosLine) => l.qty * l.unitPrice;
+export const lineGross = (l: PosLine) => mulDivRound(l.unitPrice, Math.round(l.qty * 1000), 1000);
 export const lineTotal = (l: PosLine) => lineGross(l) - l.discount;
 
 /**
@@ -182,9 +182,17 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
     return s.lines.length;
   };
 
-  const setQty = (i: number, qty: number) => {
-    if (!Number.isSafeInteger(qty) || qty < 1) return;
-    update((x) => ({ ...x, lines: x.lines.map((l, j) => (j === i ? { ...l, qty, discount: Math.min(l.discount, qty * l.unitPrice) } : l)) }));
+  const setQty = (i: number, qty: number): boolean => {
+    const l = stateRef.current.lines[i];
+    if (!l || !Number.isFinite(qty) || qty <= 0) return false;
+    const milli = Math.round(qty * 1000);
+    if (milli <= 0 || Math.abs(milli - qty * 1000) > 1e-6) return false;
+    const u = lineUnit(l);
+    if ((milli * u.factor) % 1000 !== 0) return false;
+    const cleanQty = milli / 1000;
+    const gross = mulDivRound(l.unitPrice, milli, 1000);
+    update((x) => ({ ...x, lines: x.lines.map((y, j) => (j === i ? { ...y, qty: cleanQty, discount: Math.min(y.discount, gross) } : y)) }));
+    return true;
   };
   const setUnit = (i: number, unitId: number) =>
     update((x) => ({
@@ -203,7 +211,7 @@ export function usePos(requestApproval: (actions: string[]) => Promise<string | 
     if (!l) return false;
     const list = tierPrice(lineUnit(l), stateRef.current.tier);
     if (price < list && !(await ensure('price.override'))) return false;
-    update((x) => ({ ...x, lines: x.lines.map((y, j) => (j === i ? { ...y, unitPrice: price, overridden: price !== list, discount: Math.min(y.discount, y.qty * price) } : y)) }));
+    update((x) => ({ ...x, lines: x.lines.map((y, j) => (j === i ? { ...y, unitPrice: price, overridden: price !== list, discount: Math.min(y.discount, mulDivRound(price, Math.round(y.qty * 1000), 1000)) } : y)) }));
     return true;
   };
   const setDiscount = async (i: number, discount: number) => {
