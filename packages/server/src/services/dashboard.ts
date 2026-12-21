@@ -75,7 +75,7 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = busin
   const tiers: PriceTier[] = ['retail', 'wholesale', 'super_wholesale'];
   const sales = tiers.map((tier) => salesRows.find((r) => r.tier === tier) ?? { tier, count: 0, total: 0, paid: 0, onAccount: 0 });
   const salesTotal = sales.reduce((a, s) => a + s.total, 0);
-  const ret = db.get<{ n: number; v: number | null }>(sql`SELECT COUNT(*) AS n, SUM(total) AS v FROM sales_returns WHERE created_at >= ${from} AND created_at < ${to}`);
+  const ret = db.get<{ n: number; v: number | null }>(sql`SELECT COUNT(*) AS n, SUM(total) AS v FROM sales_returns WHERE status = 'posted' AND created_at >= ${from} AND created_at < ${to}`);
   const returnsTotal = ret.v ?? 0;
 
   const session = getOpenSession(db);
@@ -125,7 +125,7 @@ export function getDashboard(db: DbLike, role: 'owner' | 'cashier', date = busin
   // goods put back on the shelf reverse their cost; damaged returns keep it as a loss
   const restockedCogs = db.get<{ v: number | null }>(sql`
     SELECT SUM(ri.cogs) AS v FROM sales_return_items ri JOIN sales_returns r ON r.id = ri.return_id
-    WHERE ri.to_damaged = 0 AND r.created_at >= ${from} AND r.created_at < ${to}`).v ?? 0;
+    WHERE r.status = 'posted' AND ri.to_damaged = 0 AND r.created_at >= ${from} AND r.created_at < ${to}`).v ?? 0;
   const grossProfit = salesTotal - returnsTotal - (cogs - restockedCogs);
 
   const balances = db.all<{ partyType: string; v: number }>(sql`

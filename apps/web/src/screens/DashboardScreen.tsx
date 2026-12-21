@@ -73,7 +73,7 @@ export function DashboardScreen() {
       </Card>}
 
       {/* KPIs */}
-      <section className={cn('grid gap-4', o ? 'grid-cols-2 xl:grid-cols-5' : 'grid-cols-2 xl:grid-cols-4')}>
+      <section className={cn('grid gap-4', o ? 'grid-cols-2 lg:grid-cols-3' : 'grid-cols-2 xl:grid-cols-4')}>
         <Kpi title="مبيعات اليوم" value={shekel(d.salesTotal)} icon={<Receipt className="size-5" />} tone="primary">
           {d.sales.map((s) => (
             <Line key={s.tier} label={`${TIER_LABELS[s.tier]} (${s.count})`} value={shekel(s.total)} />
@@ -81,11 +81,13 @@ export function DashboardScreen() {
         </Kpi>
         {o ? (
           <>
-            <Kpi title="صافي الربح اليوم" value={shekel(o.netProfit)} icon={<TrendingUp className="size-5" />} tone={o.netProfit < 0 ? 'danger' : 'primary'}>
-              <Line label="الربح الإجمالي" value={shekel(o.grossProfit)} />
-              <Line label="المصاريف" value={shekel(o.expenses)} />
+            <Kpi title="ربح المبيعات اليوم (قبل المصاريف)" value={shekel(o.grossProfit)} icon={<TrendingUp className="size-5" />} tone={o.grossProfit < 0 ? 'danger' : 'primary'}>
+              <Line label="صافي بعد المصاريف" value={shekel(o.netProfit)} />
               {o.costVariance !== 0 && <Line label="فروقات التكلفة" value={shekel(o.costVariance)} />}
               {o.stockAdjustments !== 0 && <Line label="تلف وفروقات جرد" value={shekel(o.stockAdjustments)} />}
+            </Kpi>
+            <Kpi title="مصاريف اليوم" value={shekel(o.expenses)} icon={<Receipt className="size-5" />}>
+              <div className="text-xs text-muted">تُخصم من الصندوق/المحفظة المختارة وتدخل في الصافي الشهري (السحوبات الشخصية من «سحب المالك»).</div>
             </Kpi>
             <Kpi title="الديون في السوق" value={shekel(o.receivables)} icon={<HandCoins className="size-5" />} tone="danger">
               <Line label="مبيعات اليوم الآجلة" value={shekel(d.sales.reduce((a, s) => a + s.onAccount, 0))} />

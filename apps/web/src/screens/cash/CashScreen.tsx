@@ -32,6 +32,7 @@ type Movement = {
   direction: 'in' | 'out'; currency: Currency; amount: number; ilsAmount: number; rateMicro: number;
   createdAt: number; userName: string; reference: string | null; documentNumber: number | null;
   category: string | null; expenseNotes: string | null; transferNotes: string | null;
+  partyName?: string | null;
   /** receipt / payment / expense rows: 'posted' or 'voided'. */
   status?: string | null;
 };
@@ -151,7 +152,11 @@ function CashEntry({ operation, boxes, onClose }: { operation: Operation; boxes:
   </>;
 }
 
-const movementNotes = (m: Movement) => m.expenseNotes || m.transferNotes || m.reference;
+const movementNotes = (m: Movement) => {
+  const manual = m.expenseNotes || m.transferNotes || m.reference;
+  if (m.partyName && manual) return `${m.partyName} — ${manual}`;
+  return manual || m.partyName || null;
+};
 const documentNumber = (m: Movement) => m.documentNumber ?? m.docId;
 
 export function CashScreen() {

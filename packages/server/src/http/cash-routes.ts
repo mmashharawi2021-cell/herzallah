@@ -17,7 +17,7 @@ import { positiveAmount, rateMicro } from './validation';
 const positive = z.number().int().positive();
 const notes = z.string().trim().max(500).optional();
 /** Box movements that reveal supplier dealings (purchase cost, supplier payments). A cashier sees them as neutral "admin" rows. */
-export const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_return', 'payment', 'payment_void'];
+export const SUPPLIER_CASH_TYPES = ['purchase', 'purchase_void', 'purchase_return', 'purchase_return_void', 'payment', 'payment_void'];
 export const MASKED_CASH_TYPE = 'admin';
 const movementFilter = z.object({ methodId: z.coerce.number().int().positive().optional(), type: z.string().max(40).optional() });
 
@@ -68,6 +68,14 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
         ${expenses.number}, ${boxTransfers.number}, ${salesInvoices.number}, ${salesReturns.number},
         ${vouchers.number}, ${purchaseInvoices.number}, ${purchaseReturns.number}
       )`,
+      partyName: sql<string | null>`coalesce(
+        (SELECT name FROM suppliers WHERE id = ${purchaseInvoices.supplierId}),
+        (SELECT name FROM suppliers WHERE id = ${purchaseReturns.supplierId}),
+        CASE WHEN ${vouchers.partyType} = 'supplier' THEN (SELECT name FROM suppliers WHERE id = ${vouchers.partyId})
+             WHEN ${vouchers.partyType} = 'customer' THEN (SELECT name FROM customers WHERE id = ${vouchers.partyId}) END,
+        (SELECT name FROM customers WHERE id = ${salesInvoices.customerId} AND is_walk_in = 0),
+        (SELECT name FROM customers WHERE id = ${salesReturns.customerId} AND is_walk_in = 0)
+      )`,
     }).from(m)
       .innerJoin(paymentMethods, eq(paymentMethods.id, m.paymentMethodId))
       .innerJoin(users, eq(users.id, m.userId))
@@ -78,8 +86,8 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
       .leftJoin(salesInvoices, and(inArray(m.docType, ['sale', 'sale_void']), eq(salesInvoices.id, m.docId)))
       .leftJoin(salesReturns, and(eq(m.docType, 'sale_return'), eq(salesReturns.id, m.docId)))
       .leftJoin(vouchers, and(inArray(m.docType, ['receipt', 'payment', 'receipt_void', 'payment_void']), eq(vouchers.id, m.docId)))
-      .leftJoin(purchaseInvoices, and(eq(m.docType, 'purchase'), eq(purchaseInvoices.id, m.docId)))
-      .leftJoin(purchaseReturns, and(eq(m.docType, 'purchase_return'), eq(purchaseReturns.id, m.docId)))
+      .leftJoin(purchaseInvoices, and(inArray(m.docType, ['purchase', 'purchase_void']), eq(purchaseInvoices.id, m.docId)))
+      .leftJoin(purchaseReturns, and(inArray(m.docType, ['purchase_return', 'purchase_return_void']), eq(purchaseReturns.id, m.docId)))
       .where(and(eq(m.sessionId, session.id),
         filter.methodId === undefined ? undefined : eq(m.paymentMethodId, filter.methodId),
         typeFilter))
@@ -87,8 +95,8 @@ export function registerCashRoutes(app: FastifyInstance, db: Db) {
     if (owner) return rows;
     // The amount stays (the drawer count must match reality); who/what/why stays with the owner.
     return rows.map((row) => SUPPLIER_CASH_TYPES.includes(row.type) ? {
-      ...row, type: MASKED_CASH_TYPE, docId: null, documentNumber: null, reference: null,
+      ...row, type: MASKED_CASH_TYPE, docId: null, documentNumber: null, reference: null, partyName: null,
       expenseNumber: null, transferNumber: null, category: null, expenseNotes: null, transferNotes: null,
-    } : OWNER_FUND_TYPES.includes(row.type) ? { ...row, transferNotes: null } : row);
+    } : OWNER_FUND_TYPES.includes(row.type) ? { ...row, transferNotes: null, partyName: null } : row);
   });
 }
