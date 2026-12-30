@@ -11,6 +11,7 @@ import { Select, stopEnter } from '@/components/ui/controls';
 import { DateInput } from '@/components/ui/date-input';
 import { Dialog, DialogActions } from '@/components/ui/dialog';
 import { ErrorText, Field, Input, SimilarNameHint } from '@/components/ui/field';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { nowHHMM, TimeInput } from '@/components/ui/time-input';
 import { useAskDialog } from '@/components/AskDialog';
 import { api, ApiError } from '@/lib/api';
@@ -342,16 +343,26 @@ export function ClearingDialog({ customerId, supplierId, onClose }: { customerId
       className="w-[min(820px,calc(100vw-32px))]">
       <div className="grid grid-cols-2 gap-4" onKeyDown={stopEnter}>
         <Field label="العميل (المحوِّل)" hint={c ? `عليه: ${shekel(c.balance)}` : undefined}>
-          <Select value={cId} onChange={(e) => setCId(e.target.value)}>
-            <option value="">— اختر العميل —</option>
-            {customers.data?.filter((x) => !x.isWalkIn).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </Select>
+          <SearchableSelect
+            value={cId}
+            onChange={setCId}
+            placeholder="— اختر العميل —"
+            searchPlaceholder="ابحث عن العميل…"
+            options={(customers.data ?? []).filter((x) => !x.isWalkIn).map((x) => ({
+              value: String(x.id), label: x.name, sublabel: `عليه ${shekel(x.balance)}`, keywords: `${x.phone ?? ''} ${x.code}`,
+            }))}
+          />
         </Field>
         <Field label="المورد (المستفيد)" hint={s ? `له: ${shekel(s.balance)}` : undefined}>
-          <Select value={sId} onChange={(e) => setSId(e.target.value)}>
-            <option value="">— اختر المورد —</option>
-            {suppliers.data?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </Select>
+          <SearchableSelect
+            value={sId}
+            onChange={setSId}
+            placeholder="— اختر المورد —"
+            searchPlaceholder="ابحث عن المورد…"
+            options={(suppliers.data ?? []).map((x) => ({
+              value: String(x.id), label: x.name, sublabel: `له ${shekel(x.balance)}`, keywords: x.phone ?? '',
+            }))}
+          />
         </Field>
         <Field label="المبلغ ₪"><Input data-autofocus="" dir="ltr" className="text-right num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
         <Field label="رقم الحوالة (اختياري)"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
@@ -480,16 +491,23 @@ export function PartyTransferDialog({
     >
       <div className="grid grid-cols-2 gap-4" onKeyDown={stopEnter}>
         <Field label={`من ${label}`} hint={fromParty ? `الرصيد الحالي: ${shekel(fromParty.balance)}` : undefined}>
-          <Select value={fromId} onChange={(e) => setFromId(e.target.value)} disabled={Boolean(referenceInvoiceId)}>
-            <option value="">— اختر {label} —</option>
-            {list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </Select>
+          <SearchableSelect
+            value={fromId}
+            onChange={setFromId}
+            disabled={Boolean(referenceInvoiceId)}
+            placeholder={`— اختر ${label} —`}
+            searchPlaceholder={`ابحث عن ${label}…`}
+            options={list.map((x) => ({ value: String(x.id), label: x.name, sublabel: shekel(x.balance), keywords: x.phone ?? '' }))}
+          />
         </Field>
         <Field label={`إلى ${label}`} hint={toParty ? `الرصيد الحالي: ${shekel(toParty.balance)}` : undefined}>
-          <Select value={toId} onChange={(e) => setToId(e.target.value)}>
-            <option value="">— اختر {label} —</option>
-            {list.filter((x) => x.id !== Number(fromId)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </Select>
+          <SearchableSelect
+            value={toId}
+            onChange={setToId}
+            placeholder={`— اختر ${label} —`}
+            searchPlaceholder={`ابحث عن ${label}…`}
+            options={list.filter((x) => x.id !== Number(fromId)).map((x) => ({ value: String(x.id), label: x.name, sublabel: shekel(x.balance), keywords: x.phone ?? '' }))}
+          />
         </Field>
         <Field label="المبلغ ₪"><Input data-autofocus="" dir="ltr" className="text-right num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
         <Field label="رقم مرجعي (اختياري)"><Input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>

@@ -130,7 +130,15 @@ export class BackupManager {
   /** A restore is staged: nothing may be uploaded from the database that is about to be replaced. */
   restorePending = false;
 
-  constructor(readonly db: Db, readonly sqlite: Database.Database, readonly dbFile: string) {}
+  constructor(
+    readonly db: Db,
+    readonly sqlite: Database.Database,
+    readonly dbFile: string,
+    private readonly fixedLocalFolder?: string,
+  ) {}
+
+  isLocalFolderLocked() { return Boolean(this.fixedLocalFolder); }
+  effectiveLocalFolder() { return this.folder(); }
 
   private storedConfig() {
     return this.db.select().from(settings).where(eq(settings.key, 'backup')).get()?.value as Partial<BackupConfig> | undefined;
@@ -141,7 +149,7 @@ export class BackupManager {
     // the key lives in the OS-encrypted store on the desktop; SQLite holds it only where that store does not exist
     const key = (this.keyStoreReady() ? this.keyStore!.load() : null) ?? value?.supabase?.key ?? null;
     return {
-      localFolder: value?.localFolder ?? null,
+      localFolder: this.fixedLocalFolder ? path.resolve(this.fixedLocalFolder) : (value?.localFolder ?? null),
       keep: KEEP_LOCAL,
       supabase: { url: value?.supabase?.url ?? null, key, bucket: value?.supabase?.bucket ?? 'backups', enabled: value?.supabase?.enabled ?? false },
     };
@@ -149,10 +157,10 @@ export class BackupManager {
 
   setConfig(config: BackupConfig, passphrase?: string) {
     if (passphrase) this.unlock(passphrase);
-    let stored = config;
+    let stored: BackupConfig = this.fixedLocalFolder ? { ...config, localFolder: null } : config;
     if (this.keyStoreReady()) {
       if (config.supabase.key && config.supabase.key !== this.keyStore!.load()) this.keyStore!.save(config.supabase.key);
-      stored = { ...config, supabase: { ...config.supabase, key: null } };
+      stored = { ...stored, supabase: { ...stored.supabase, key: null } };
     }
     this.writeConfig(stored);
   }
@@ -298,8 +306,56 @@ export class BackupManager {
   }
 
   private folder() {
+    if (this.fixedLocalFolder) return path.resolve(this.fixedLocalFolder);
     const configured = this.getConfig().localFolder?.trim();
     return path.resolve(configured || path.join(path.dirname(this.dbFile), 'backups'));
+  }
+
+  /** Ensures the built-in backup folder exists on startup and creates today's local copy if none exists yet. */
+  ensureInitialLocalBackup() {
+    try {
+      const folder = this.folder();
+      fs.mkdirSync(folder, { recursive: true });
+      const d = new Date();
+      const todayStamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+      const files = fs.readdirSync(folder);
+      const hasToday = files.some((f) => f.startsWith(`herzallah-${todayStamp}-`) && f.endsWith('.db'));
+      if (!hasToday) this.createLocal('herzallah', false);
+    } catch { /* startup must never fail if the backup folder is temporarily unavailable */ }
+  }
+
+  /** Verifies the newest local backup file in the built-in folder (integrity_check + row counts) without touching live data. */
+  verifyLatestLocal() {
+    const folder = this.folder();
+    if (!fs.existsSync(folder)) throw new BusinessError('مجلد النسخ الاحتياطي غير موجود بعد', 'backup.not_found');
+    const files = fs.readdirSync(folder)
+      .filter((f) => f.endsWith('.db'))
+      .map((name) => {
+        const full = path.join(folder, name);
+        const st = fs.statSync(full);
+        return { name, full, sizeBytes: st.size, mtimeMs: st.mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const latest = files[0];
+    if (!latest) throw new BusinessError('لا توجد نسخة احتياطية محلية للفحص بعد — اضغط «نسخة احتياطية الآن»', 'backup.not_found');
+    sqliteIsValid(latest.full);
+    const copy = new Database(latest.full, { readonly: true, fileMustExist: true });
+    try {
+      const productsCount = (copy.prepare('SELECT COUNT(*) FROM products').pluck().get() as number) ?? 0;
+      const invoicesCount = (copy.prepare("SELECT COUNT(*) FROM sales_invoices WHERE status = 'posted'").pluck().get() as number) ?? 0;
+      return {
+        ok: true as const,
+        folder,
+        fileName: latest.name,
+        filePath: latest.full,
+        sizeBytes: latest.sizeBytes,
+        mtimeMs: latest.mtimeMs,
+        productsCount,
+        invoicesCount,
+      };
+    } finally {
+      copy.close();
+    }
   }
 
   createLocal(prefix = 'herzallah', autoSync = true) {

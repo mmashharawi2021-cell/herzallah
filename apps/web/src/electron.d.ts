@@ -29,6 +29,7 @@ declare global {
       printHtml(input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }): Promise<void>;
       savePdf(input: { html: string; defaultFilename: string }): Promise<{ saved: boolean; filePath?: string }>;
       openExternal(url: string): Promise<void>;
+      openBackupFolder?(): Promise<void>;
       getUpdateState(): Promise<UpdateState>;
       checkForUpdates(): Promise<{ status: 'checked' | 'offline' | 'development' }>;
       startUpdateDownload(): Promise<string[]>;

@@ -101,4 +101,41 @@ describe('encrypted backups and settings', () => {
     expect(JSON.stringify(dashboard)).not.toContain('service-secret');
     expect(dashboard.backup).toMatchObject({ supabase: { bucket: 'private-backups', enabled: true, keyConfigured: true } });
   });
+
+  it('locks fixedLocalFolder (Documents) against user edits, auto-creates today backup, and verifies latest backup integrity', async () => {
+    const fixedDir = path.join(dir, 'Documents', 'حرز الله - عالم النظافة', 'Backups');
+    const lockedMgr = new BackupManager(db, sqlite, dbFile, fixedDir);
+    expect(lockedMgr.isLocalFolderLocked()).toBe(true);
+    expect(lockedMgr.effectiveLocalFolder()).toBe(path.resolve(fixedDir));
+
+    // Attempting to override localFolder via setConfig is ignored
+    lockedMgr.setConfig({
+      localFolder: path.join(dir, 'evil-override'),
+      keep: 30,
+      supabase: { url: null, key: null, bucket: 'backups', enabled: false },
+    });
+    expect(lockedMgr.effectiveLocalFolder()).toBe(path.resolve(fixedDir));
+
+    // ensureInitialLocalBackup creates the Documents subfolder and writes a valid today .db backup
+    lockedMgr.ensureInitialLocalBackup();
+    expect(fs.existsSync(fixedDir)).toBe(true);
+    const verified = lockedMgr.verifyLatestLocal();
+    expect(verified.ok).toBe(true);
+    expect(verified.folder).toBe(path.resolve(fixedDir));
+    expect(verified.fileName.endsWith('.db')).toBe(true);
+    expect(verified.productsCount).toBeGreaterThan(0);
+
+    // HTTP route /api/backup/verify-latest is owner-only
+    const lockedApp = buildApp(db, { backupManager: lockedMgr });
+    try {
+      const ownerLogin = (await lockedApp.inject({ method: 'POST', url: '/api/auth/login', payload: { userId: 1, pin: DEFAULT_PINS.owner } })).json() as { token: string };
+      const cashierLogin = (await lockedApp.inject({ method: 'POST', url: '/api/auth/login', payload: { userId: 2, pin: DEFAULT_PINS.cashier } })).json() as { token: string };
+      expect((await lockedApp.inject({ method: 'POST', url: '/api/backup/verify-latest', headers: { authorization: `Bearer ${cashierLogin.token}` } })).statusCode).toBe(403);
+      const res = await lockedApp.inject({ method: 'POST', url: '/api/backup/verify-latest', headers: { authorization: `Bearer ${ownerLogin.token}` } });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().ok).toBe(true);
+    } finally {
+      await lockedApp.close();
+    }
+  });
 });

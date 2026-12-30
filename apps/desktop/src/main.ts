@@ -217,6 +217,11 @@ function registerIpc() {
     if (!['https:', 'http:'].includes(parsed.protocol)) throw new Error('رابط غير مسموح');
     await shell.openExternal(parsed.toString());
   });
+  ipcMain.handle('backup:open-folder', async () => {
+    const folder = path.join(app.getPath('documents'), 'حرز الله - عالم النظافة', 'Backups');
+    fs.mkdirSync(folder, { recursive: true });
+    await shell.openPath(folder);
+  });
   ipcMain.handle('printers:list', async () => mainWindow?.webContents.getPrintersAsync() ?? []);
   ipcMain.handle('print:html', async (_event, input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }) => {
     const { win, loaded } = renderWindow(input.html);
@@ -300,7 +305,9 @@ async function createWindow() {
   const passphraseStore = createSafeStoragePassphraseStore(path.join(app.getPath('userData'), 'backup-passphrase.bin'), safeStorage);
   // The Supabase key (3.3) is kept the same way; an older key saved in SQLite is moved here at start.
   const cloudKeyStore = createSafeStorageSecretStore(path.join(app.getPath('userData'), 'supabase-key.bin'), safeStorage);
-  localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged, passphraseStore, cloudKeyStore, launchToken });
+  // Built-in locked local backup folder inside Documents (cannot be changed or disabled by the user).
+  const fixedBackupFolder = path.join(app.getPath('documents'), 'حرز الله - عالم النظافة', 'Backups');
+  localServer = await startServer({ dbFile, migrationsFolder, logger: !app.isPackaged, passphraseStore, cloudKeyStore, launchToken, fixedBackupFolder });
   lockPermissions();
   registerIpc();
   // Sized from the real screen: a 1366 × 768 laptop at 125 % leaves only ~1093 × 575 DIPs, smaller than the old

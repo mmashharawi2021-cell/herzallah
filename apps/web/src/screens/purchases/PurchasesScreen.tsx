@@ -10,6 +10,7 @@ import { Card, CardHeader } from '@/components/ui/card';
 import { Badge, Select, stopEnter, Tabs } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/dialog';
 import { ErrorText, Field, Input } from '@/components/ui/field';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { api, ApiError, downloadFile } from '@/lib/api';
 import { useAskDialog } from '@/components/AskDialog';
 import { withBoxConfirm } from '@/lib/box-confirm';
@@ -329,10 +330,18 @@ function PurchaseForm({ editing, onCancelEdit }: { editing: PurchaseDetail | nul
         <div className="grid grid-cols-4 gap-4">
           <div className="col-span-2">
             <Field label="المورد *">
-              <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                <option value="">— اختر المورد —</option>
-                {suppliers.data?.map((s) => <option key={s.id} value={s.id}>{s.name} (له {formatShekel(s.balance)} ₪)</option>)}
-              </Select>
+              <SearchableSelect
+                value={supplierId}
+                onChange={setSupplierId}
+                placeholder="— اختر المورد —"
+                searchPlaceholder="ابحث عن المورد بالاسم أو الهاتف…"
+                options={(suppliers.data ?? []).map((s) => ({
+                  value: String(s.id),
+                  label: s.name,
+                  sublabel: `له ${formatShekel(s.balance)} ₪`,
+                  keywords: s.phone ?? '',
+                }))}
+              />
             </Field>
           </div>
           <Field label="رقم فاتورة المورد"><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} /></Field>
@@ -865,7 +874,20 @@ function FreePurchaseReturn() {
   return (
     <Card className="max-w-4xl space-y-4 p-5" onKeyDown={stopEnter}>
       <p className="text-muted">لإرجاع بضاعة لمورد دون تحديد فاتورة الشراء. تُحسب القيمة بآخر سعر شراء للصنف.</p>
-      <Field label="المورد"><Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}><option value="">— اختر المورد —</option>{suppliers.data?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></Field>
+      <Field label="المورد">
+        <SearchableSelect
+          value={supplierId}
+          onChange={setSupplierId}
+          placeholder="— اختر المورد —"
+          searchPlaceholder="ابحث عن المورد بالاسم أو الهاتف…"
+          options={(suppliers.data ?? []).map((s) => ({
+            value: String(s.id),
+            label: s.name,
+            sublabel: `له ${formatShekel(s.balance)} ₪`,
+            keywords: s.phone ?? '',
+          }))}
+        />
+      </Field>
       <ProductPicker onPick={(p, unitId) => setLines((ls) => [...ls, { product: p, unitId: unitId ?? p.units[p.units.length - 1]!.id, qty: '1' }])} />
       {lines.map((l, k) => (
         <div key={k} className="flex items-center gap-3">

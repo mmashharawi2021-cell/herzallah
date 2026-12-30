@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   printHtml: (input: { html: string; printerName?: string; silent: boolean; pageSize: '80mm' | 'A4' }) => ipcRenderer.invoke('print:html', input),
   savePdf: (input: { html: string; defaultFilename: string }) => ipcRenderer.invoke('pdf:save', input),
   openExternal: (url: string) => ipcRenderer.invoke('external:open', url),
+  openBackupFolder: () => ipcRenderer.invoke('backup:open-folder'),
   getUpdateState: () => ipcRenderer.invoke('updater:state'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   startUpdateDownload: () => ipcRenderer.invoke('updater:download'),

@@ -50,6 +50,10 @@ export function registerSettingsRoutes(
     return result;
   });
 
+  app.post('/api/backup/verify-latest', (req) => {
+    requireOwner(req);
+    return requireBackup(backupManager).verifyLatestLocal();
+  });
   app.get('/api/settings', (req) => {
     requireOwner(req);
     const dashboard = getSettingsDashboard(db);
@@ -57,7 +61,16 @@ export function registerSettingsRoutes(
     const saved = backupManager?.savedPassphraseState() ?? { secureStorageAvailable: false, hasSavedPassphrase: false };
     const key = backupManager?.cloudKeyState();
     const supabase = key ? { ...dashboard.backup.supabase, ...key } : dashboard.backup.supabase;
-    return { ...dashboard, backup: { ...dashboard.backup, supabase, ...saved } };
+    return {
+      ...dashboard,
+      backup: {
+        ...dashboard.backup,
+        localFolder: backupManager?.effectiveLocalFolder() ?? dashboard.backup.localFolder,
+        localFolderLocked: backupManager?.isLocalFolderLocked() ?? false,
+        supabase,
+        ...saved,
+      },
+    };
   });
   /** Owner: remember the encryption passphrase on this computer (Electron safeStorage) for the automatic backup. */
   app.put('/api/settings/backup/saved-passphrase', (req) => {

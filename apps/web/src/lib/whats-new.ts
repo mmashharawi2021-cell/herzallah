@@ -19,7 +19,7 @@ export interface WhatsNewRelease {
   features: WhatsNewFeature[];
 }
 
-export const CURRENT_WHATS_NEW_VERSION = '1.6.3';
+export const CURRENT_WHATS_NEW_VERSION = '1.7.0';
 
 /**
  * سجل التحديثات والميزات الجديدة (يعمل أوفلاين بالكامل).
@@ -27,10 +27,30 @@ export const CURRENT_WHATS_NEW_VERSION = '1.6.3';
  */
 export const WHATS_NEW_RELEASES: WhatsNewRelease[] = [
   {
-    version: '1.6.3',
-    date: '21/12/2026',
-    headline: 'فصل ربح المبيعات اليومي عن المصاريف اليومية + إظهار اسم المورد والعميل في الصندوق',
+    version: '1.7.0',
+    date: '30/12/2026',
+    headline: 'بحث فوري داخل القوائم المنسدلة + نسخ احتياطي مدمج وثابت في المستندات',
     features: [
+      {
+        id: 'v170.searchable_dropdowns',
+        title: 'خانة بحث فوري داخل القوائم المنسدلة الطويلة',
+        summary: 'عند اختيار المورد في المشتريات أو العميل/المورد في المقاصة والتحويل والتقارير، يمكنك الآن الكتابة مباشرة داخل القائمة فيختفي باقي العناصر وتصل للاسم فوراً.',
+        example: 'المشتريات ← اضغط قائمة «المورد» واكتب أي جزء من اسمه أو رقمه.',
+        screen: 'purchases',
+        screenLabel: 'فتح المشتريات',
+        role: 'owner',
+        tag: 'المشتريات',
+      },
+      {
+        id: 'v170.fixed_documents_backup',
+        title: 'النسخ الاحتياطي المدمج والثابت في مجلد المستندات + أرشيف سحابي يومي',
+        summary: 'أصبح النسخ المحلي مدمجاً وثابتاً تلقائياً داخل Documents\\حرز الله - عالم النظافة\\Backups (لا يتعطل ولا يُعدّل خطأً)، مع زر «فحص سلامة آخر نسخة» ورفع أرشيف يومي مستقل على السحابة.',
+        example: 'الإعدادات ← النسخ الاحتياطي ← اضغط «فتح المجلد» أو «فحص سلامة آخر نسخة».',
+        screen: 'settings',
+        screenLabel: 'فتح النسخ الاحتياطي',
+        role: 'owner',
+        tag: 'الحسابات',
+      },
       {
         id: 'v163.dashboard_split',
         title: 'بطاقة «ربح المبيعات اليوم» منفصلة عن «مصاريف اليوم»',

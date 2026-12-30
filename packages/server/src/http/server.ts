@@ -28,11 +28,14 @@ export async function startServer(opts: {
   cloudKeyStore?: SecretStore;
   /** Desktop: per-launch secret the window sends with every request (3.2). */
   launchToken?: string;
+  /** Desktop: fixed built-in local backup folder inside Documents (cannot be changed by user). */
+  fixedBackupFolder?: string;
 }) {
   const { db, sqlite } = openShopDatabase(opts);
-  const backups = new BackupManager(db, sqlite, opts.dbFile);
+  const backups = new BackupManager(db, sqlite, opts.dbFile, opts.fixedBackupFolder);
   if (opts.cloudKeyStore) backups.attachKeyStore(opts.cloudKeyStore); // moves an older plain-text key out of SQLite
   if (opts.passphraseStore) backups.attachPassphraseStore(opts.passphraseStore); // auto backup works right after a restart
+  backups.ensureInitialLocalBackup();
   backups.startBackgroundSync();
   const autoBackup = new AutoBackupScheduler(backups);
   const app = buildApp(db, { logger: opts.logger, backupManager: backups, autoBackup, launchToken: opts.launchToken });
