@@ -12,6 +12,8 @@
     "start": "npm run build && electron .",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "dist": "npm run build && npm run rebuild:native && electron-builder --win nsis",
+    "stage:updates": "npm run build && npm run rebuild:native && electron-builder --win nsis --config scripts/stage-updates.cjs --publish never",
+    "test:updates": "node --test scripts/stage-updates.test.cjs",
     "package:win": "electron-builder --win nsis --publish never",
     "release:github": "electron-builder --win nsis --publish always"
   },

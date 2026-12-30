@@ -35,3 +35,13 @@ Thumbs.db
 
 # local Claude Code permissions (per machine, never committed)
 .claude/settings.local.json
+
+# Private activation files and local signing material
+*.lic
+*.dpapi
+*.pfx
+*.p12
+*.key
+*.pem
+activation-device.bin
+.mashharawi-v2/
