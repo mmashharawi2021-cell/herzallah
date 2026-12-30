@@ -138,4 +138,62 @@ describe('encrypted backups and settings', () => {
       await lockedApp.close();
     }
   });
+
+  it('imports a .hzcloud file (owner-only), rejects placeholders, and never exposes secrets', async () => {
+    const validPayload = {
+      url: 'https://fcrmtjsgbruilkwpigmtx.supabase.co',
+      bucket: 'backups',
+      key: 'sb_secret_test_real_key_value_123456',
+      passphrase: 'strong-cloud-passphrase-2026',
+    };
+
+    // Cashier is blocked
+    const cashierRes = await app.inject({
+      method: 'POST',
+      url: '/api/settings/backup/import-cloud-file',
+      headers: cashier,
+      payload: validPayload,
+    });
+    expect(cashierRes.statusCode).toBe(403);
+
+    // Placeholders are rejected
+    const placeholderRes = await app.inject({
+      method: 'POST',
+      url: '/api/settings/backup/import-cloud-file',
+      headers: owner,
+      payload: {
+        url: 'https://fcrmtjsgbruilkwpigmtx.supabase.co',
+        bucket: 'backups',
+        key: 'ضع_مفتاح_Supabase_السري_هنا',
+        passphrase: 'ضع_كلمة_مرور_التشفير_هنا_8_أحرف_فأكثر',
+      },
+    });
+    expect(placeholderRes.statusCode).toBe(400);
+    expect(placeholderRes.json().error.code).toBe('backup.cloud_placeholder');
+
+    // Valid file configures cloud sync, unlocks session, audits, and never leaks secrets
+    const okRes = await app.inject({
+      method: 'POST',
+      url: '/api/settings/backup/import-cloud-file',
+      headers: owner,
+      payload: validPayload,
+    });
+    expect(okRes.statusCode).toBe(200);
+    const body = okRes.json();
+    expect(body.ok).toBe(true);
+    expect(body.keyConfigured).toBe(true);
+    expect(JSON.stringify(body)).not.toContain('sb_secret_test_real_key_value_123456');
+    expect(JSON.stringify(body)).not.toContain('strong-cloud-passphrase-2026');
+
+    const dashboard = (await app.inject({ url: '/api/settings', headers: owner })).json();
+    expect(dashboard.backup.supabase).toMatchObject({
+      url: 'https://fcrmtjsgbruilkwpigmtx.supabase.co',
+      bucket: 'backups',
+      enabled: true,
+      keyConfigured: true,
+    });
+    expect(JSON.stringify(dashboard)).not.toContain('sb_secret_test_real_key_value_123456');
+    expect(JSON.stringify(dashboard)).not.toContain('strong-cloud-passphrase-2026');
+    expect(sqlite.prepare("SELECT COUNT(*) FROM audit_log WHERE action='backup.cloud_file_imported'").pluck().get()).toBe(1);
+  });
 });

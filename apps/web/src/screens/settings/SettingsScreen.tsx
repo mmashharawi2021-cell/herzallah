@@ -1,11 +1,10 @@
 import { formatScaled, parseRate, toAsciiDigits } from '@herzallah/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CloudUpload, DatabaseBackup, FolderOpen, ImageUp, KeyRound, Lock, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Store, Users } from 'lucide-react';
+import { AlertTriangle, CloudUpload, DatabaseBackup, FileKey2, FolderOpen, ImageUp, KeyRound, Lock, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Store, Users, Wifi, WifiOff } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type ReactNode } from 'react';
 import { useAskDialog } from '@/components/AskDialog';
 import { SETTINGS_TAB_KEY } from '@/components/SyncStatusIndicator';
 import { CloudRestoreSection } from './CloudRestore';
-import { SavedPassphraseSection } from './SavedPassphrase';
 import { UiZoomSection } from './UiZoom';
 import { UpdateAvailableNotice } from './UpdateNotice';
 import { PricingSection } from './Pricing';
@@ -87,21 +86,133 @@ function PaymentSettings({data}:{data:SettingsData}){
 }
 
 function BackupSettings({data,focusCloud}:{data:SettingsData;focusCloud:boolean}){
-  const qc=useQueryClient();const history=useQuery({queryKey:['backups'],queryFn:()=>api<BackupRow[]>('/api/backups')});const [cloud,setCloud]=useState({url:data.backup.supabase.url??'',key:'',bucket:data.backup.supabase.bucket,enabled:data.backup.supabase.enabled,passphrase:''});const [resetPin,setResetPin]=useState('');const [actionError,setActionError]=useState<unknown>();const [message,setMessage]=useState('');const ask=useAskDialog();
+  const qc=useQueryClient();
+  const history=useQuery({queryKey:['backups'],queryFn:()=>api<BackupRow[]>('/api/backups')});
+  const syncStatus=useQuery({queryKey:['backup-sync-status'],queryFn:()=>api<{status:'synced'|'syncing'|'local_only'|'unconfigured';lastLocalAt:number|null;lastCloudAt:number|null;lastError?:string|null;locked?:boolean}>('/api/backup/sync-status'),refetchInterval:10_000});
+  const [online,setOnline]=useState(()=>typeof navigator==='undefined'?true:navigator.onLine);
+  useEffect(()=>{const on=()=>setOnline(true);const off=()=>setOnline(false);window.addEventListener('online',on);window.addEventListener('offline',off);return()=>{window.removeEventListener('online',on);window.removeEventListener('offline',off)}},[]);
+  const [histTab,setHistTab]=useState<'local'|'cloud'>(focusCloud?'cloud':'local');
+  const [restoreOpen,setRestoreOpen]=useState(focusCloud);
+  const [resetOpen,setResetOpen]=useState(false);
+  const [resetPin,setResetPin]=useState('');
+  const [actionError,setActionError]=useState<unknown>();
+  const [message,setMessage]=useState('');
+  const ask=useAskDialog();
   const askPassphrase=()=>ask.prompt({title:'كلمة مرور فك التشفير',message:'اكتب كلمة المرور التي شُفّرت بها النسخة.',label:'كلمة المرور',type:'password',confirmLabel:'متابعة'});
-  useEffect(()=>{setCloud(c=>({...c,url:data.backup.supabase.url??'',bucket:data.backup.supabase.bucket,enabled:data.backup.supabase.enabled}))},[data]);const refresh=()=>{void qc.invalidateQueries({queryKey:['settings']});void qc.invalidateQueries({queryKey:['backups']})};
-  const config=useMutation({mutationFn:()=>api('/api/settings/backup',{method:'PUT',body:{localFolder:null,supabase:{url:cloud.url||null,key:cloud.key||undefined,bucket:cloud.bucket,enabled:cloud.enabled},passphrase:cloud.passphrase||undefined}}),onSuccess:()=>{setMessage('تم حفظ إعدادات النسخ السحابي');setCloud(c=>({...c,key:'',passphrase:''}));refresh()}});
-  const backup=useMutation({mutationFn:()=>api('/api/backups',{body:{passphrase:cloud.passphrase||undefined}}),onSuccess:()=>{setMessage('تم إنشاء نسخة محلية سليمة داخل مجلد النسخ المدمج');refresh()}});
-  const verify=useMutation({mutationFn:()=>api<{ok:true;fileName:string;sizeBytes:number;productsCount:number;invoicesCount:number}>('/api/backup/verify-latest',{body:{}}),onSuccess:(r)=>{setActionError(undefined);setMessage(`آخر نسخة سليمة 100% (${r.fileName} · ${Math.ceil(r.sizeBytes/1024)} KB · ${r.productsCount} صنف · ${r.invoicesCount} فاتورة)`);},onError:(e)=>setActionError(e)});
-  const sync=useMutation({mutationFn:()=>api('/api/backups/sync',{body:{passphrase:cloud.passphrase||undefined}}),onSuccess:()=>{setMessage('تم رفع النسخة المشفرة إلى Supabase');refresh()}});
-  // Wrong passphrase / damaged file: show the server's Arabic message instead of an unhandled rejection.
+  const refresh=()=>{void qc.invalidateQueries({queryKey:['settings']});void qc.invalidateQueries({queryKey:['backups']});void qc.invalidateQueries({queryKey:['backup-sync-status']})};
+  const backup=useMutation({mutationFn:()=>api('/api/backups',{body:{}}),onSuccess:()=>{setActionError(undefined);setMessage('تم إنشاء نسخة محلية سليمة داخل مجلد النسخ المدمج');refresh()}});
+  const verify=useMutation({mutationFn:()=>api<{ok:true;fileName:string;sizeBytes:number;productsCount:number;invoicesCount:number}>('/api/backup/verify-latest',{body:{}}),onSuccess:(r)=>{setActionError(undefined);setMessage(`آخر نسخة سليمة 100% (${r.fileName} · ${Math.ceil(r.sizeBytes/1024)} KB · ${r.productsCount} صنف · ${r.invoicesCount} فاتورة)`)},onError:(e)=>setActionError(e)});
+  const syncNow=useMutation({mutationFn:()=>api('/api/backup/sync-now',{body:{}}),onSuccess:()=>{setActionError(undefined);setMessage('تم إرسال طلب المزامنة السحابية الآن');refresh()},onError:(e)=>setActionError(e)});
+  const importCloudFile=async(event:ChangeEvent<HTMLInputElement>)=>{
+    const input=event.target;const file=input.files?.[0];if(!file)return;
+    setActionError(undefined);setMessage('');
+    try{
+      const parsed=JSON.parse(await file.text()) as {url?:string;bucket?:string;key?:string;passphrase?:string};
+      await api('/api/settings/backup/import-cloud-file',{body:{url:parsed.url??'',bucket:parsed.bucket||'backups',key:parsed.key??'',passphrase:parsed.passphrase??''}});
+      setMessage('تم تفعيل النسخ السحابي المشفر من الملف بنجاح وبدأت المزامنة تلقائياً.');
+      refresh();
+    }catch(e){
+      setActionError(e instanceof ApiError?e:new Error('ملف إعداد السحابة غير صالح — تأكد من اختيار ملف .hzcloud صحيح'));
+    }finally{input.value=''}
+  };
   const restore=async(row:BackupRow)=>{if(!(await ask.confirm({title:'استعادة نسخة',message:'سيتم إنشاء نسخة أمان ثم جدولة الاستعادة عند إعادة تشغيل البرنامج. هل تتابع؟',confirmLabel:'متابعة الاستعادة'})))return;setActionError(undefined);setMessage('');let passphrase:string|undefined;if(row.kind==='cloud'){const p=await askPassphrase();if(p===null)return;passphrase=p}try{const result=await api<{restartRequired:boolean}>(`/api/backups/${row.id}/restore`,{body:{passphrase}});if(result.restartRequired)setMessage('تمت جدولة الاستعادة. أغلق البرنامج وافتحه لتطبيقها.');refresh()}catch(e){setActionError(e)}};
-  const upload=async(event:ChangeEvent<HTMLInputElement>)=>{const input=event.target;const file=input.files?.[0];if(!file)return;setActionError(undefined);setMessage('');try{const encrypted=file.name.endsWith('.enc');let passphrase:string|undefined;if(encrypted){const p=await askPassphrase();if(p===null)return;passphrase=p}await api('/api/backups/restore-upload',{body:{file:await fileToBase64(file),encrypted,passphrase}});setMessage('تمت جدولة الاستعادة من الملف. أعد تشغيل البرنامج.');refresh()}catch(e){setActionError(e)}finally{input.value=''}};
-  const reset=useMutation({mutationFn:()=>api('/api/demo/reset',{body:{ownerPin:resetPin,confirmation:'مسح البيانات التجريبية'}}),onSuccess:()=>{setMessage('تم مسح البيانات التجريبية. النظام جاهز للعمل الفعلي.');setResetPin('');void qc.invalidateQueries()}});
-  return <div className="space-y-4">{window.electronAPI&&<Section title="تحديث البرنامج"><UpdateAvailableNotice/><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-muted">يتحقق النظام من إصدارات GitHub الرسمية، ويُنشئ نسخة أمان مستقلة قبل أي تثبيت.</p><Button variant="outline" onClick={async()=>{setMessage('جارٍ التحقق من التحديثات…');try{const result=await window.electronAPI!.checkForUpdates();setMessage(result.status==='offline'?'لا يوجد اتصال بالإنترنت حالياً':'تم التحقق من آخر إصدار')}catch(error){setMessage(errorText(error))}}}><RefreshCw className="size-5"/>التحقق من التحديثات</Button></div></Section>}<Section title="النسخ المحلي المدمج (ثابت وتلقائي)"><div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5"><div className="flex flex-wrap items-center justify-between gap-2"><span className="flex items-center gap-2 font-extrabold text-primary"><Lock className="size-4"/>مجلد النسخ الاحتياطي المدمج (غير قابل للتعديل)</span>{window.electronAPI?.openBackupFolder&&<Button size="md" variant="outline" onClick={()=>void window.electronAPI!.openBackupFolder!()}><FolderOpen className="size-4"/>فتح المجلد</Button>}</div><div dir="ltr" className="mt-2 select-all rounded-lg border border-border bg-surface px-3 py-2 text-left font-mono text-sm font-bold text-ink">{data.backup.localFolder??'Documents\\حرز الله - عالم النظافة\\Backups'}</div></div><p className="mt-2 text-muted">ينسخ البرنامج تلقائياً داخل مجلد المستندات عند بدء اليوم وعند إغلاق اليوم وعند إغلاق البرنامج، ويحتفظ بآخر 30 نسخة مفحوصة ومجرّدة من المفاتيح السرية.</p><div className="mt-4 flex flex-wrap gap-2"><Button onClick={()=>backup.mutate()} disabled={backup.isPending}><DatabaseBackup className="size-5"/>نسخة احتياطية الآن</Button><Button variant="outline" onClick={()=>verify.mutate()} disabled={verify.isPending}><ShieldCheck className="size-5"/>فحص سلامة آخر نسخة</Button><label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl border-2 border-border bg-surface px-4 font-bold hover:border-primary"><RotateCcw className="size-5"/>استعادة من ملف<input className="hidden" type="file" accept=".db,.enc" onChange={e=>void upload(e)}/></label></div></Section>
-    <Section title="النسخ السحابي المشفر — Supabase Storage"><div className="rounded-xl bg-warn-bg p-3 font-bold text-warn">استخدم حاوية خاصة Private. كلمة مرور التشفير لا تُحفظ في قاعدة البيانات، واحفظها في مكان آمن لأن الاستعادة مستحيلة بدونها.</div><div className="mt-4 grid gap-4 md:grid-cols-2"><Field label="رابط مشروع Supabase"><Input dir="ltr" value={cloud.url} onChange={e=>setCloud({...cloud,url:e.target.value})} placeholder="https://project.supabase.co"/></Field><Field label={`المفتاح السري لمشروع Supabase${data.backup.supabase.keyConfigured?(data.backup.supabase.keyInSecureStorage?' — محفوظ بحماية ويندوز':' — محفوظ'):''}`}><Input dir="ltr" type="password" value={cloud.key} onChange={e=>setCloud({...cloud,key:e.target.value})} placeholder={data.backup.supabase.keyConfigured?'اتركه فارغاً للاحتفاظ بالمحفوظ':'المفتاح السري للخادم'}/></Field><Field label="اسم الحاوية الخاصة"><Input value={cloud.bucket} onChange={e=>setCloud({...cloud,bucket:e.target.value})}/></Field><Field label="كلمة مرور التشفير لهذه الجلسة"><Input type="password" value={cloud.passphrase} onChange={e=>setCloud({...cloud,passphrase:e.target.value})}/></Field></div><label className="mt-4 flex items-center gap-2 font-bold"><input type="checkbox" checked={cloud.enabled} onChange={e=>setCloud({...cloud,enabled:e.target.checked})}/>تفعيل المزامنة السحابية التلقائية عند توفر الإنترنت</label><div className="mt-4 flex gap-2"><Button variant="pay" onClick={()=>config.mutate()} disabled={config.isPending}><Save className="size-5"/>حفظ الإعدادات</Button><Button variant="outline" onClick={()=>sync.mutate()} disabled={sync.isPending}><CloudUpload className="size-5"/>مزامنة الآن</Button></div><Status error={config.error||sync.error}/></Section>
-    <SavedPassphraseSection state={{secureStorageAvailable:!!data.backup.secureStorageAvailable,hasSavedPassphrase:!!data.backup.hasSavedPassphrase}}/>
-    <CloudRestoreSection configured={data.backup.supabase.enabled&&!!data.backup.supabase.url&&!!data.backup.supabase.keyConfigured} focus={focusCloud}/>
-    <Section title="سجل النسخ الاحتياطية"><div className="overflow-x-auto"><table className="w-full"><thead className="bg-bar text-white"><tr><th className="px-3 py-2 text-start">الوقت</th><th className="px-3 py-2 text-start">النوع</th><th className="px-3 py-2 text-start">الحالة</th><th className="px-3 py-2 text-start">الحجم</th><th></th></tr></thead><tbody>{history.data?.map(row=><tr key={row.id} className="border-b border-border"><td className="px-3 py-2"><span className="num">{dateText(new Date(row.createdAt).toLocaleDateString('en-CA'))} {timeText(row.createdAt)}</span></td><td className="px-3 py-2">{row.kind==='local'?'محلي':'سحابي مشفر'}</td><td className="px-3 py-2">{row.status==='ok'?'ناجح':row.status==='pending'?'جارٍ الرفع':`فشل: ${row.error??''}`}</td><td className="px-3 py-2"><span className="num">{row.sizeBytes?`${Math.ceil(row.sizeBytes/1024)} KB`:'—'}</span></td><td className="px-3 py-2">{row.status==='ok'&&<Button variant="outline" onClick={()=>void restore(row)}>استعادة</Button>}</td></tr>)}</tbody></table></div></Section>
-    <Section title="مسح البيانات التجريبية والبدء"><div className="rounded-xl bg-danger/10 p-4 text-danger"><b>تحذير:</b> يمسح هذا الإجراء المنتجات والحركات والفواتير التجريبية نهائياً. يتوقف الزر عن العمل بعد المسح الأول.</div><div className="mt-4 flex max-w-xl gap-2"><Input className="num" type="password" inputMode="numeric" placeholder="رمز المالك للتأكيد" value={resetPin} onChange={e=>setResetPin(e.target.value)}/><Button variant="danger" disabled={!resetPin||reset.isPending} onClick={async()=>{if(await ask.confirm({title:'تأكيد نهائي',message:'مسح كل البيانات التجريبية والبدء الفعلي؟',confirmLabel:'مسح البيانات',danger:true}))reset.mutate()}}>مسح البيانات التجريبية والبدء</Button></div><Status error={reset.error}/></Section><Status message={message} error={backup.error??actionError}/>{ask.dialog}</div>
+  const upload=async(event:ChangeEvent<HTMLInputElement>)=>{const input=event.target;const file=input.files?.[0];if(!file)return;setActionError(undefined);setMessage('');try{if(!(await ask.confirm({title:'تأكيد الاستعادة من ملف',message:`هل تريد فعلاً استعادة قاعدة البيانات من الملف «${file.name}»؟ سيتم حفظ نسخة أمان أولاً وتُطبّق الاستعادة عند إعادة تشغيل البرنامج.`,confirmLabel:'نعم، استعادة الآن',danger:true})))return;const encrypted=file.name.endsWith('.enc');let passphrase:string|undefined;if(encrypted){const p=await askPassphrase();if(p===null)return;passphrase=p}await api('/api/backups/restore-upload',{body:{file:await fileToBase64(file),encrypted,passphrase}});setMessage('تمت جدولة الاستعادة من الملف. أعد تشغيل البرنامج.');refresh()}catch(e){setActionError(e)}finally{input.value=''}};
+  const reset=useMutation({mutationFn:()=>api('/api/demo/reset',{body:{ownerPin:resetPin,confirmation:'مسح البيانات التجريبية'}}),onSuccess:()=>{setMessage('تم مسح البيانات التجريبية. النظام جاهز للعمل الفعلي.');setResetPin('');setResetOpen(false);void qc.invalidateQueries()}});
+
+  const cloudConfigured=data.backup.supabase.enabled&&!!data.backup.supabase.url&&!!data.backup.supabase.keyConfigured;
+  const st=syncStatus.data;
+  const localRows=(history.data??[]).filter(r=>r.kind==='local').slice(0,15);
+
+  return <div className="space-y-4">
+    <Status message={message} error={backup.error??actionError}/>
+
+    {/* 1. النسخ المحلي المدمج */}
+    <Section title="النسخ المحلي المدمج (ثابت وتلقائي)">
+      <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-2 font-extrabold text-primary"><Lock className="size-4"/>مجلد النسخ الاحتياطي المدمج داخل المستندات</span>
+          {window.electronAPI?.openBackupFolder&&<Button size="md" variant="outline" onClick={()=>void window.electronAPI!.openBackupFolder!()}><FolderOpen className="size-4"/>فتح المجلد</Button>}
+        </div>
+        <div dir="ltr" className="mt-2 select-all rounded-lg border border-border bg-surface px-3 py-2 text-left font-mono text-sm font-bold text-ink">{data.backup.localFolder??'Documents\\حرز الله - عالم النظافة\\Backups'}</div>
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button onClick={()=>backup.mutate()} disabled={backup.isPending}><DatabaseBackup className="size-5"/>نسخة احتياطية الآن</Button>
+        <Button variant="outline" onClick={()=>verify.mutate()} disabled={verify.isPending}><ShieldCheck className="size-5"/>فحص سلامة آخر نسخة</Button>
+      </div>
+    </Section>
+
+    {/* 2. النسخ السحابي المشفر (مدمج ومختصر) */}
+    <Section title="النسخ السحابي المشفر">
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="flex items-center gap-3 rounded-xl border border-border bg-canvas px-4 py-3">
+          {online?<Wifi className="size-6 shrink-0 text-pay"/>:<WifiOff className="size-6 shrink-0 text-danger"/>}
+          <div>
+            <div className="text-sm font-bold text-muted">حالة الاتصال بالإنترنت</div>
+            <div className={`text-base font-extrabold ${online?'text-pay':'text-danger'}`}>{online?'متصل بالإنترنت':'غير متصل بالإنترنت'}</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-3 rounded-xl border border-border bg-canvas px-4 py-3">
+          <CloudUpload className={`size-6 shrink-0 ${st?.status==='synced'?'text-pay':st?.status==='syncing'?'text-primary':'text-warn'}`}/>
+          <div>
+            <div className="text-sm font-bold text-muted">حالة مزامنة البيانات والتعديلات</div>
+            <div className="text-base font-extrabold text-ink">
+              {!cloudConfigured?'غير مفعّل بعد — أضف ملف تشفير السحابة':st?.status==='synced'?'تمت مزامنة جميع التعديلات والإضافات':st?.status==='syncing'?'جارٍ المزامنة الآن…':st?.locked?'بانتظار ملف التشفير أو كلمة المرور':'محفوظ محلياً — بانتظار المزامنة'}
+            </div>
+            {st?.lastCloudAt&&<div className="text-xs text-muted">آخر مزامنة: <span className="num">{dateText(new Date(st.lastCloudAt).toLocaleDateString('en-CA'))} {timeText(st.lastCloudAt)}</span></div>}
+            {st?.lastError&&<div className="text-xs font-bold text-danger">{st.lastError}</div>}
+          </div>
+        </div>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {cloudConfigured&&<Button variant="pay" onClick={()=>syncNow.mutate()} disabled={syncNow.isPending||!online}><CloudUpload className="size-5"/>مزامنة الآن</Button>}
+        <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl border-2 border-border bg-surface px-4 font-bold hover:border-primary">
+          <FileKey2 className="size-5 text-primary"/>
+          <span>{cloudConfigured?'تحديث ملف تشفير السحابة (.hzcloud)':'إضافة ملف تشفير السحابة (.hzcloud)'}</span>
+          <input className="hidden" type="file" accept=".hzcloud,.json" onChange={e=>void importCloudFile(e)}/>
+        </label>
+      </div>
+      <p className="mt-3 text-sm font-bold text-muted">البرنامج يرفع النسخ تلقائياً فقط ولا يستعيد أي نسخة احتياطية أبداً إلا بطلبك الصريح وتأكيدك.</p>
+    </Section>
+
+    {/* 3. الاستعادة اليدوية (مغلقة افتراضياً — لا تُفتح إلا بطلب صريح) */}
+    <Card className="p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-extrabold text-primary">استعادة نسخة احتياطية (يدوياً فقط)</h2>
+          <p className="text-sm text-muted">لا تتم أي استعادة تلقائية؛ افتح هذا القسم فقط إذا أردت استرجاع نسخة سابقة.</p>
+        </div>
+        <Button variant="outline" onClick={()=>setRestoreOpen(v=>!v)}>
+          <RotateCcw className="size-4"/>
+          {restoreOpen?'إخفاء قسم الاستعادة':'فتح خيارات الاستعادة'}
+        </Button>
+      </div>
+      {restoreOpen&&<div className="mt-4 border-t border-border pt-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex gap-2">
+            <Button size="md" variant={histTab==='local'?'primary':'outline'} onClick={()=>setHistTab('local')}>النسخ المحلية ({localRows.length})</Button>
+            {cloudConfigured&&<Button size="md" variant={histTab==='cloud'?'primary':'outline'} onClick={()=>setHistTab('cloud')}>النسخ السحابية</Button>}
+          </div>
+          <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border-2 border-border bg-surface px-3.5 text-sm font-bold hover:border-primary"><RotateCcw className="size-4"/>استعادة من ملف خارجي<input className="hidden" type="file" accept=".db,.enc" onChange={e=>void upload(e)}/></label>
+        </div>
+        {histTab==='local'?(
+          <div className="overflow-x-auto"><table className="w-full"><thead className="bg-bar text-white"><tr><th className="px-3 py-2 text-start">الوقت</th><th className="px-3 py-2 text-start">الحالة</th><th className="px-3 py-2 text-start">الحجم</th><th></th></tr></thead><tbody>{localRows.map(row=><tr key={row.id} className="border-b border-border"><td className="px-3 py-2"><span className="num">{dateText(new Date(row.createdAt).toLocaleDateString('en-CA'))} {timeText(row.createdAt)}</span></td><td className="px-3 py-2">{row.status==='ok'?'ناجح':`فشل: ${row.error??''}`}</td><td className="px-3 py-2"><span className="num">{row.sizeBytes?`${Math.ceil(row.sizeBytes/1024)} KB`:'—'}</span></td><td className="px-3 py-2">{row.status==='ok'&&<Button variant="outline" onClick={()=>void restore(row)}>استعادة</Button>}</td></tr>)}</tbody></table>{localRows.length===0&&<p className="p-4 text-center text-muted">لا توجد نسخ محلية مسجلة بعد</p>}</div>
+        ):(
+          <CloudRestoreSection configured={cloudConfigured} focus={focusCloud}/>
+        )}
+      </div>}
+    </Card>
+
+    {/* 4. التحديث ومسح التجريبي (مضغوط في الأسفل) */}
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+      {window.electronAPI?(
+        <div className="flex flex-wrap items-center gap-3">
+          <UpdateAvailableNotice/>
+          <Button variant="outline" onClick={async()=>{setMessage('جارٍ التحقق من التحديثات…');try{const result=await window.electronAPI!.checkForUpdates();setMessage(result.status==='offline'?'لا يوجد اتصال بالإنترنت حالياً':'تم التحقق من آخر إصدار')}catch(error){setMessage(errorText(error))}}}><RefreshCw className="size-4"/>التحقق من التحديثات</Button>
+        </div>
+      ):<span/>}
+      <Button variant="ghost" className="text-danger" onClick={()=>setResetOpen(v=>!v)}>مسح البيانات التجريبية والبدء</Button>
+    </div>
+    {resetOpen&&<Section title="مسح البيانات التجريبية والبدء"><div className="rounded-xl bg-danger/10 p-4 text-danger"><b>تحذير:</b> يمسح هذا الإجراء المنتجات والحركات والفواتير التجريبية نهائياً. يتوقف الزر عن العمل بعد المسح الأول.</div><div className="mt-4 flex max-w-xl gap-2"><Input className="num" type="password" inputMode="numeric" placeholder="رمز المالك للتأكيد" value={resetPin} onChange={e=>setResetPin(e.target.value)}/><Button variant="danger" disabled={!resetPin||reset.isPending} onClick={async()=>{if(await ask.confirm({title:'تأكيد نهائي',message:'مسح كل البيانات التجريبية والبدء الفعلي؟',confirmLabel:'مسح البيانات',danger:true}))reset.mutate()}}>مسح البيانات التجريبية والبدء</Button></div><Status error={reset.error}/></Section>}
+    {ask.dialog}
+  </div>;
 }

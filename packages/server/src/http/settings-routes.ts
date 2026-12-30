@@ -54,6 +54,41 @@ export function registerSettingsRoutes(
     requireOwner(req);
     return requireBackup(backupManager).verifyLatestLocal();
   });
+  /** Owner: import encrypted-cloud config file (.hzcloud / .json) — stores key & passphrase in OS safeStorage only. */
+  app.post('/api/settings/backup/import-cloud-file', (req) => {
+    requireOwner(req);
+    const body = z.object({
+      url: z.string().trim().url('رابط Supabase غير صالح'),
+      bucket: z.string().trim().min(1).max(80).default('backups'),
+      key: z.string().trim().min(10, 'مفتاح Supabase غير صالح').max(500),
+      passphrase: z.string().min(8, 'كلمة مرور التشفير يجب أن تكون 8 أحرف على الأقل').max(500),
+    }).parse(req.body);
+    if (body.key.includes('ضع_') || body.passphrase.includes('ضع_')) {
+      throw new BusinessError('افتح ملف الإعداد وضع المفتاح السري وكلمة مرور التشفير الحقيقية أولاً', 'backup.cloud_placeholder');
+    }
+    const manager = requireBackup(backupManager);
+    const prev = manager.getConfig();
+    manager.setConfig({
+      localFolder: prev.localFolder,
+      keep: prev.keep,
+      supabase: { url: body.url, key: body.key, bucket: body.bucket, enabled: true },
+    }, body.passphrase);
+    if (manager.savedPassphraseState().secureStorageAvailable) {
+      manager.rememberPassphrase(body.passphrase);
+    }
+    db.insert(auditLog).values({
+      userId: req.user!.id,
+      action: 'backup.cloud_file_imported',
+      entity: 'setting',
+      note: 'تم تفعيل النسخ السحابي من ملف الإعداد وحفظ المفاتيح بحماية النظام',
+    }).run();
+    if (autoBackup) autoBackup.syncNow().catch(() => undefined);
+    return {
+      ok: true,
+      ...manager.cloudKeyState(),
+      ...manager.savedPassphraseState(),
+    };
+  });
   app.get('/api/settings', (req) => {
     requireOwner(req);
     const dashboard = getSettingsDashboard(db);

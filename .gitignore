@@ -19,6 +19,8 @@ backup/
 # secrets
 .env
 .env.*
+dont/
+*.hzcloud
 
 # brainstorming companion scratch
 .superpowers/
